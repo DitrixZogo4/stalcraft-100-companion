@@ -93,7 +93,7 @@
 **Последствия:** проект стартует на актуальных поддерживаемых версиях; в CI добавляется проверка версий/engine.
 
 ## ADR-0015 · Историческая неизменяемость контента: ревизии сущностей + снимки гайдов
-**Статус:** proposed · **Дата:** 2026-12-16 · **Дополняет ADR-0005** · **Дополнено:** ADR-0025 (связи/условия), ADR-0023 (кампании наград)
+**Статус:** proposed · **Дата:** 2026-12-16 · **Дополняет ADR-0005** · **Дополнено:** ADR-0025 (связи/условия), ADR-0023 (кампании наград), ADR-0030 (обязательный источник ревизии), ADR-0032 (историческая точность ссылок)
 **Контекст:** изменение контента после патча не должно менять уже опубликованные гайды.
 **Решение (двухуровневое):**
 1. Каждая изменяемая контентная сущность имеет стабильную идентичность и таблицу неизменяемых ревизий (`*_revisions`, append-only) с `revision_no`, `game_version_id`, `source_id`, `created_at`, `change_event_id`, `is_current` (частичный уникальный индекс — одна текущая ревизия).
@@ -146,7 +146,7 @@
 ---
 
 ## ADR-0022 · Строгие CHECK-ограничения соответствия `item_type` и FK
-**Статус:** proposed · **Дата:** 2026-12-16 · **Дополняет ADR-0016**
+**Статус:** proposed · **Дата:** 2026-12-16 · **Дополняет ADR-0016** · **Уточнено:** ADR-0033 (CHECK для `note` в `guide_version_items`)
 **Контекст:** второго ревью недостаточно проверки `num_nonnulls(...) = 1`: она допускает неверные комбинации (например, `item_type='quest'` с заполненным `map_marker_revision_id`).
 **Решение:** для `guide_version_items` и `checklist_items` вводятся строгие CHECK-ограничения, привязанные к `item_type`:
 - `guide_version_items`: `quest → только quest_revision_id`, `quest_step → только quest_step_revision_id`, `dialogue_option → только dialogue_option_revision_id`, `map_marker → только map_marker_revision_id`, `collectible → только collectible_revision_id`, `reward_campaign → только reward_campaign_revision_id`, `note → все FK NULL и note IS NOT NULL`.
@@ -155,7 +155,7 @@
 **Последствия:** БД сама гарантирует корректность типизированных ссылок; ошибочные комбинации отклоняются на уровне схемы, а не только приложением.
 
 ## ADR-0023 · Неизменяемость кампаний наград: содержимое привязано к ревизии, статус вычисляется
-**Статус:** proposed · **Дата:** 2026-12-16 · **Дополняет/перерабатывает ADR-0017**
+**Статус:** proposed · **Дата:** 2026-12-16 · **Дополняет/перерабатывает ADR-0017** · **Дополнено:** ADR-0031 (составной FK ревизии кампании в историях получений)
 **Контекст:** второго ревью: изменение условий кампании (состав, правила, регион, промокод) не должно менять старые версии; история получений должна оставаться связанной со стабильной идентичностью кампании; `expired` не должен требовать изменения неизменяемой ревизии.
 **Решение:**
 - `reward_campaigns` — только стабильная идентичность (`id`, `slug`, `kind`).
@@ -179,7 +179,7 @@
 **Последствия:** однозначная семантика правил и статусов; нет дублирования; все проверки покрываются unit- и integration-тестами.
 
 ## ADR-0025 · Полнота исторических ревизий: связи и условия версионируются, ревизия получает источник и дату
-**Статус:** proposed · **Дата:** 2026-12-16 · **Дополняет ADR-0015**
+**Статус:** proposed · **Дата:** 2026-12-16 · **Дополняет ADR-0015** · **Уточнено:** ADR-0030 (`source_id NOT NULL` + `manual_owner_observation`)
 **Контекст:** второго ревью: `quest_edges` и `step_conditions` (и аналогичные изменяемые данные) не имели ревизий; требовалось, чтобы новая ревизия получала источник и дату, а связанные гайды — `needs_review`.
 **Решение:**
 - `quest_edges` и `step_conditions` разделены на таблицы идентичности и неизменяемые ревизии `quest_edge_revisions` / `step_condition_revisions` (шаблон §5.0 `DATA_MODEL.md`).
@@ -218,3 +218,40 @@
 **Проверка 2026-12-16 через GitHub API:** `branches/main` → `protected: false`; `rulesets` и `rules/branches/main` → `403 Upgrade to GitHub Pro or make this repository public to enable this feature`; репозиторий приватный.
 **Решение:** зафиксировать, что **`main` технически не защищена**; правило «не изменять `main` без разрешения владельца, работать через ветку и PR» является **организационным контролем** (обязательство исполнителя + проверка владельцем). В документации не использовать формулировку «main защищена». При включении GitHub Pro/Team или смене видимости — включить ruleset/branch protection и обновить ADR/документацию.
 **Последствия:** документация соответствует реальности; после этапа 0 владелец может решить вопрос технической защиты (апгрейд плана или осознанное сохранение организационного контроля).
+
+---
+
+## ADR-0030 · Обязательный источник каждой ревизии (`source_id NOT NULL`, `ON DELETE RESTRICT`) и seed `manual_owner_observation`
+**Статус:** proposed · **Дата:** 2026-12-16 · **Дополняет ADR-0025**
+**Контекст:** третьего ревью: в `DATA_MODEL.md` §5.0 `source_id` допускал NULL и `ON DELETE SET NULL`, хотя ADR-0025 требует источник для каждой ревизии; происхождение исторических ревизий должно быть неизменяемым.
+**Решение:**
+- В шаблоне ревизий (§5.0): `source_id uuid NOT NULL REFERENCES sources(id) ON DELETE RESTRICT`; изменение `source_id` и удаление строки ревизии запрещены триггером; источники, на которые есть ссылки, физически не удаляются (только `is_active = false`), seed-источник защищён от удаления/деактивации.
+- Вводится обязательный seed-источник `manual_owner_observation` (`source_type = owner_observation`, `tier = 3`, `url = manual://owner-observation`, `fetch_config = {"manual": true}`) — для ручных наблюдений владельца. Доказательства обязательны и для него (`claim_sources` с `source_id = manual_owner_observation`, `locator`/`quote`), а статус утверждения, подтверждённого только им, не выше `community`.
+- `reward_campaign_revisions` также имеет `source_id NOT NULL` + `RESTRICT`.
+**Последствия:** ни одна ревизия не может существовать без источника; историческое происхождение ревизий неизменяемо; ручной ввод легален и прослеживаем. Согласовано с `DATA_MODEL.md` §4/§5.0/§8.1, `TASKS.md` (T-102, T-202, T-301), `FEATURE_MATRIX.md`, `SOURCES.md`.
+
+## ADR-0031 · Составной FK принадлежности ревизии кампании в историях получения наград
+**Статус:** proposed · **Дата:** 2026-12-16 · **Дополняет ADR-0023**
+**Контекст:** третьего ревью: в `account_reward_claims` и `character_reward_claims` одновременно есть `campaign_id` и `campaign_revision_id`, но не гарантировано, что ревизия принадлежит указанной кампании.
+**Решение:**
+- `reward_campaign_revisions`: добавить `UNIQUE (id, campaign_id)`.
+- В `account_reward_claims` и `character_reward_claims`: составной FK `(campaign_revision_id, campaign_id) REFERENCES reward_campaign_revisions (id, campaign_id) ON DELETE RESTRICT` (в дополнение к FK `campaign_id → reward_campaigns`).
+- Отрицательный integration-тест (T-606): ревизия кампании B не может быть записана в историю кампании A — ожидается ошибка FK `23503`; положительный тест: ревизия своей кампании записывается.
+**Последствия:** БД гарантирует, что история получения ссылается на ревизию именно той кампании; ручные/сервисные ошибки сопоставления исключены.
+
+## ADR-0032 · Историческая точность игровых ссылок: конкретные ревизии в контенте, стабильные id в прогрессе
+**Статус:** proposed · **Дата:** 2026-12-16 · **Дополняет ADR-0015**
+**Контекст:** третьего ревью: `reward_items.item_id`, `choice_consequence_revisions.target_*` и `character_choices` ссылались на стабильные идентичности, из-за чего старые версии могли «переехать» на новые редакции; в `character_choices` не сохранялись конкретные редакции узла и варианта.
+**Решение:**
+- `reward_items.item_id` заменён на `item_revision_id` (FK → `item_revisions`, `CHECK reward_type <> 'item' OR item_revision_id IS NOT NULL`).
+- `step_reward_revisions.item_id` заменён на `item_revision_id`.
+- `choice_consequence_revisions`: `target_quest_id`/`target_step_id`/`target_item_id` заменены на `target_quest_revision_id`/`target_step_revision_id`/`target_item_revision_id` (CHECK `num_nonnulls(...) <= 1`).
+- `character_choices`: добавлены `dialogue_node_revision_id` и `dialogue_option_revision_id` (NOT NULL) + составные FK `(dialogue_node_revision_id, dialogue_node_id) → dialogue_node_revisions(id, node_id)` и `(dialogue_option_revision_id, dialogue_option_id) → dialogue_option_revisions(id, option_id)` (для этого добавлены `UNIQUE (id, node_id)` и `UNIQUE (id, option_id)` в таблицы ревизий) и сохранён составной FK `(dialogue_option_id, dialogue_node_id) → dialogue_options(id, node_id)`.
+- Намеренно стабильные ссылки (прогресс персонажа: `character_quest_status.quest_id`, `character_step_progress.step_id`, `character_markers.marker_id`, `character_collectibles.collectible_id`, `checklist_items.*`; ссылки ревизии на родителя; `map_marker_revisions` → задание/шаг/коллекция) обоснованы в `DATA_MODEL.md` §5.1: это идентичность/состояние, а историческая неизменяемость обеспечивается `content_snapshot` и ревизиями.
+**Последствия:** старые гайды и прохождения сохраняют исходное содержание (текст реплик, варианты, последствия, состав наград); новые ревизии не переписывают прошлые выборы.
+
+## ADR-0033 · Уточнённый CHECK для `note` в `guide_version_items`
+**Статус:** proposed · **Дата:** 2026-12-16 · **Дополняет ADR-0022**
+**Контекст:** третьего ревью: для не-`note` типов `note` мог быть заполнен; требуется явно запретить.
+**Решение:** CHECK `guide_version_items_type_ref_chk` дополнен: для `item_type = 'note'` — все FK NULL и `note IS NOT NULL`; для всех остальных `item_type` — соответствующий единственный FK NOT NULL, все прочие FK NULL и `note IS NULL`. Тест-кейсы расширены: положительные P1–P7 и отрицательные N1–N13 (`DATA_MODEL.md` §6), включая `quest + note='x'`, `quest_step + note='x'`, `note` с `note IS NULL`, `note` с любым FK.
+**Последствия:** неоднозначные комбинации `note` и ссылок отклоняются на уровне БД; тесты покрывают положительные и отрицательные случаи.

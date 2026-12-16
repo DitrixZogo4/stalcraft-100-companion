@@ -1,6 +1,6 @@
 # ARCHITECTURE — STALCRAFT 100% COMPANION
 
-> Статус: **ревизия 3 (после второго независимого ревью PR #1)** — предложение на согласование владельцу. Код ещё не создан. Решения зафиксированы в `DECISIONS.md`; до утверждения владельцем помечены как `proposed`.
+> Статус: **ревизия 4 (точечные исправления по итогам третьего независимого ревью PR #1)** — предложение на согласование владельцу. Код ещё не создан. Решения зафиксированы в `DECISIONS.md`; до утверждения владельцем помечены как `proposed`.
 >
 > Версии компонентов проверены по официальным источникам **2026-12-16** (npm registry, nodejs.org, postgresql.org, nextjs.org/support-policy). Версии в документации — ориентир; в проекте фиксируются lockfile и автоматические обновления.
 
@@ -111,10 +111,11 @@ scripts/               # служебные скрипты (импорт, про
 
 ### 4.1 Двухуровневая защита истории
 
-1. **Версионирование всех изменяемых сущностей.** Стабильная идентичность + неизменяемые ревизии (`*_revisions`, append-only) реализованы для: заданий (`quest_revisions`), шагов (`quest_step_revisions`), **связей заданий (`quest_edge_revisions`)**, **условий шагов (`step_condition_revisions`)**, наград шагов (`step_reward_revisions`), диалоговых узлов (`dialogue_node_revisions`), вариантов (`dialogue_option_revisions`), последствий (`choice_consequence_revisions`), маркеров (`map_marker_revisions`), коллекций (`collectible_revisions`), предметов (`item_revisions`), фракций (`faction_revisions`), кампаний наград (`reward_campaign_revisions`). Каждая ревизия получает `source_id`, `created_at`, `change_event_id`, `change_summary`; текущая — `is_current = true` (частичный уникальный индекс). Ревизии не редактируются и не удаляются.
+1. **Версионирование всех изменяемых сущностей.** Стабильная идентичность + неизменяемые ревизии (`*_revisions`, append-only) реализованы для: заданий (`quest_revisions`), шагов (`quest_step_revisions`), **связей заданий (`quest_edge_revisions`)**, **условий шагов (`step_condition_revisions`)**, наград шагов (`step_reward_revisions`), диалоговых узлов (`dialogue_node_revisions`), вариантов (`dialogue_option_revisions`), последствий (`choice_consequence_revisions`), маркеров (`map_marker_revisions`), коллекций (`collectible_revisions`), предметов (`item_revisions`), фракций (`faction_revisions`), кампаний наград (`reward_campaign_revisions`). Каждая ревизия имеет **`source_id NOT NULL` с `ON DELETE RESTRICT`** (для ручных наблюдений владельца — обязательный seed-источник `manual_owner_observation`), `created_at`, `change_event_id`, `change_summary`; текущая — `is_current = true` (частичный уникальный индекс). Ревизии не редактируются и не удаляются; происхождение исторических ревизий неизменяемо.
 2. **Неизменяемый снимок в версии гайда.** `guide_versions.content_snapshot` (JSONB) — полностью материализованный гайд на момент публикации (шаги, диалоги, последствия, награды, условия, связи, координаты, достоверность, ссылки на источники). `guide_version_items` ссылаются на конкретные ревизии. Отображение опубликованного гайда читает **только** `content_snapshot`.
+3. **Историческая точность ссылок.** Внутри исторического контента ссылки пиннят конкретные ревизии: `step_reward_revisions.item_revision_id`, `choice_consequence_revisions.target_*_revision_id`, `reward_items.item_revision_id`, `character_choices.dialogue_node_revision_id`/`dialogue_option_revision_id` (плюс составные FK согласованности узла/варианта/прохождения). Намеренно стабильные ссылки (прогресс персонажа, идентичность родителя) перечислены и обоснованы в `DATA_MODEL.md` §5.1.
 
-**Строгие ограничения БД:** `guide_version_items` и `checklist_items` проверяют не просто «ровно одну ссылку», а соответствие `item_type` конкретному FK (точные SQL CHECK и тесты неверных комбинаций — `DATA_MODEL.md` §6, §9).
+**Строгие ограничения БД:** `guide_version_items` и `checklist_items` проверяют не просто «ровно одну ссылку», а соответствие `item_type` конкретному FK; для `note` — все FK NULL и `note IS NOT NULL`, для остальных типов — единственный соответствующий FK NOT NULL, прочие FK NULL и `note IS NULL` (точные SQL CHECK и положительные/отрицательные тесты P1–P7/N1–N13 — `DATA_MODEL.md` §6, §9).
 
 ### 4.2 Как выглядит старый гайд после нескольких патчей
 
@@ -155,6 +156,7 @@ scripts/               # служебные скрипты (импорт, про
 - Утверждения привязываются к ревизиям заданий, шагов, диалогов, последствий, наград, связей, условий, маркеров, коллекций, **предметов**, **фракций**, кампаний наград.
 - Один источник может дать несколько доказательств одного утверждения (разные фрагменты/снимки/локаторы) — `claim_sources` не имеет уникальности по паре (claim, source).
 - Если у доказательства указан `snapshot_id`, он обязан принадлежать тому же `source_id` (составной FK `(snapshot_id, source_id)`).
+- Ручные наблюдения владельца фиксируются через обязательный seed-источник `manual_owner_observation` (tier 3, `source_type = owner_observation`); подтверждение только таким источником не может быть выше `community`.
 - Противоречие источников → `DISPUTED` + задача на ручную проверку; в UI показываются обе версии.
 - В интерфейсе статусы отображаются явно (бейджи + пояснение).
 
@@ -267,7 +269,7 @@ MapLibre GL JS — только движок рендера. Источник к
 | Статический анализ | Типы, линт, форматирование | `tsc --noEmit`, ESLint, Prettier | каждый PR |
 | Unit | Доменные правила: достоверность, версионирование, расчёт прогресса, правила и статусная машина наград | Vitest 5 | каждый PR |
 | Contract | Соответствие API OpenAPI-схемам, Zod-валидация | Vitest + схемы | каждый PR |
-| Integration (БД) | Репозитории на реальной PostgreSQL 18, миграции вверх/вниз, **строгие CHECK `guide_version_items`/`checklist_items` (15+ тестов неверных комбинаций)**, составной FK `claim_sources(snapshot_id, source_id)`, запрет подтверждения без доказательства, неизменяемость ревизий/кампаний, статусная машина наград | Vitest + test DB | каждый PR |
+| Integration (БД) | Репозитории на реальной PostgreSQL 18, миграции вверх/вниз, **строгие CHECK `guide_version_items` (P1–P7, N1–N13) и `checklist_items`**, составной FK `claim_sources(snapshot_id, source_id)`, составной FK `(campaign_revision_id, campaign_id)` в историях наград (негативный тест: ревизия кампании B в истории кампании A отклоняется), `source_id NOT NULL/RESTRICT` и seed `manual_owner_observation`, запрет подтверждения без доказательства, неизменяемость ревизий/кампаний, исторические ссылки `character_choices`/`choice_consequence_revisions`/`reward_items`, статусная машина наград | Vitest + test DB | каждый PR |
 | Data quality | Инварианты контента: нет утверждений без источника, нет циклов в цепочках заданий, координаты `0..1`, нет повторных account-level наград, вычисляемый статус кампании | SQL/TS-проверки в CI | каждый PR + по расписанию |
 | Immutability | Изменение сущности/связи/условия/кампании после публикации гайда не меняет `content_snapshot` старой версии | Vitest + интеграционная БД | каждый PR |
 | E2E | Ключевые сценарии: вход → персонаж → чек-лист → карта → выбор в диалоге → награда → экспорт/импорт | Playwright 1.66 | PR в main / nightly |

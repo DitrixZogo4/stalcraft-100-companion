@@ -2,100 +2,89 @@
 
 > Обновляется после каждого этапа. Предназначен для независимой проверки ChatGPT через GitHub и для продолжения работы следующим исполнителем.
 
-**Дата:** 2026-12-16 (ревизия 3 — после второго независимого ревью PR #1)
+**Дата:** 2026-12-16 (ревизия 4 — точечные исправления после третьего независимого ревью PR #1)
 **Этап:** 0 — фундамент и документация
 **Ветка:** `docs/foundation-architecture`
-**Pull Request:** [#1](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/1) — `docs/foundation-architecture` → `main` (обновлён новыми коммитами, ожидает повторного ревью владельца и ChatGPT)
+**Pull Request:** [#1](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/1) — `docs/foundation-architecture` → `main` (обновлён, ожидает последнего ревью владельца и ChatGPT)
 
-## 1. Что выполнено (ревизия 3)
+## 1. Что выполнено (ревизия 4)
 
-Устранены все 9 блоков обязательных замечаний второго независимого ревью PR #1:
+Третье ревью приняло ревизию 3 по основным архитектурным направлениям. Устранены 4 точечных замечания:
 
-1. **Очередь:** упоминания внешнего брокера удалены из диаграмм и текстов; единственная очередь — `pg-boss` на PostgreSQL, журнал запусков — `job_runs` (ADR-0020, обновлён).
-2. **Строгие CHECK:** для `guide_version_items` и `checklist_items` описаны точные SQL CHECK-ограничения соответствия `item_type` конкретному FK; добавлены 15 тестов неверных комбинаций для `guide_version_items` и набор для `checklist_items` (ADR-0022).
-3. **Неизменяемость кампаний наград:** содержимое (`promo_codes`, `reward_items`, `reward_rules`, `reward_region_rules`) привязано к неизменяемой `reward_campaign_revisions`; отзыв — append-only `reward_campaign_revocations`; статус кампании вычисляется по времени/отзыву, в ревизии не хранится; история получений ссылается на стабильный `campaign_id` + `campaign_revision_id` (ADR-0023).
-4. **Логика условий наград:** региональные правила только в `reward_region_rules` (дублирование удалено); все условия — AND; deny > allow; отсутствие региона при allow-списке → отказ `region_missing`; статусная машина `claimed/used/missed/skipped` с запрещёнными переходами и триггером; запрет повторного получения (`already_received_account/character`, UNIQUE); добавлен учёт `character_event_participations`; `min_level` исключён из v1 (ADR-0024).
-5. **Полнота ревизий:** `quest_edges` и `step_conditions` разделены на идентичность и неизменяемые ревизии (`quest_edge_revisions`, `step_condition_revisions`); в шаблон ревизий добавлены `source_id` и `created_at`; связанные гайды получают `needs_review`; старые `content_snapshot` не меняются (ADR-0025).
-6. **Источники и claims:** добавлены `item_revision_id`, `faction_revision_id`, `quest_edge_revision_id`, `step_condition_revision_id` (CHECK «ровно одна из 12 ссылок»); введены `faction_revisions` (название, сторона, описание); составной FK `(snapshot_id, source_id) → source_snapshots(id, source_id)` + `UNIQUE (id, source_id)` гарантирует принадлежность снимка тому же источнику; подтверждение без `claim_sources` запрещено (ADR-0026).
-7. **Авторизация MVP:** только email + пароль (Argon2id), `password_hash NOT NULL`, серверные сессии; Passkey исключён из v1 и перенесён в будущий этап (ADR-0027).
-8. **TypeScript:** проверено — в npm есть `typescript@6.0.3` и `typescript@7.0.2` (latest); `next@16.5.2` требует Node ≥20.9 и не перечисляет TypeScript в peerDependencies. Базовый вариант — **TypeScript 6.0.3** (консервативно); TS 7.0.x — только после успешных `next dev`, `next build`, `typecheck` (возможно, с `experimental.useTypeScriptCli`). Совместимость связки Node 26 / Next 16.5 / TS 6.0.3 не считается подтверждённой до этапа 1 (T-109) (ADR-0028).
-9. **Защита `main`:** проверено через GitHub API — `branches/main` → `protected: false`; `rulesets` и `rules/branches/main` → `403 Upgrade to GitHub Pro or make this repository public to enable this feature`. В документации `main` не называется технически защищённой; правило действует как организационный контроль (ADR-0029).
+1. **Источник каждой ревизии (ADR-0030).** В `DATA_MODEL.md` §5.0: `source_id uuid NOT NULL REFERENCES sources(id) ON DELETE RESTRICT` (вместо nullable/SET NULL); триггеры запрещают изменение `source_id` и удаление ревизий; источники не удаляются физически (`RESTRICT`); добавлен обязательный seed-источник `manual_owner_observation` (`source_type = owner_observation`, `tier = 3`, `url = manual://owner-observation`, `fetch_config = {"manual": true}`) для ручных наблюдений владельца; доказательства обязательны и для него, статус утверждения только по нему — не выше `community`; `reward_campaign_revisions.source_id` также `NOT NULL` + `RESTRICT`. Согласовано: `DATA_MODEL.md` (§4, §5.0, §8.1), `ARCHITECTURE.md` (§4.1, §5), `SOURCES.md`, `TASKS.md` (T-102, T-202, T-301), `FEATURE_MATRIX.md` (строки 3, 11, B), `PROJECT_STATUS.md`.
+2. **Составной FK для истории получения наград (ADR-0031).** В `reward_campaign_revisions` добавлен `UNIQUE (id, campaign_id)`; в `account_reward_claims` и `character_reward_claims` — составной FK `(campaign_revision_id, campaign_id) REFERENCES reward_campaign_revisions (id, campaign_id) ON DELETE RESTRICT`. Добавлен негативный integration-тест T-606: ревизия кампании B не может быть записана в историю кампании A (ошибка FK `23503`), плюс положительный случай.
+3. **Историческая точность игровых ссылок (ADR-0032).**
+   - `reward_items.item_id` → `item_revision_id` (FK → `item_revisions`; `CHECK reward_type <> 'item' OR item_revision_id IS NOT NULL`).
+   - `step_reward_revisions.item_id` → `item_revision_id`.
+   - `choice_consequence_revisions.target_quest_id`/`target_step_id`/`target_item_id` → `target_quest_revision_id`/`target_step_revision_id`/`target_item_revision_id` (CHECK `num_nonnulls(...) <= 1`).
+   - `character_choices`: добавлены `dialogue_node_revision_id` и `dialogue_option_revision_id` (NOT NULL) + составные FK `(dialogue_node_revision_id, dialogue_node_id) → dialogue_node_revisions(id, node_id)` и `(dialogue_option_revision_id, dialogue_option_id) → dialogue_option_revisions(id, option_id)`; для этого введены `UNIQUE (id, node_id)` в `dialogue_node_revisions` и `UNIQUE (id, option_id)` в `dialogue_option_revisions`; сохранены составные FK `(dialogue_option_id, dialogue_node_id) → dialogue_options(id, node_id)` и `(playthrough_id, character_id) → playthroughs(id, character_id)`.
+   - В `DATA_MODEL.md` §5.1 добавлена таблица «Политика ссылок»: объяснено, какие ссылки намеренно остаются на стабильные идентификаторы (прогресс персонажа, ссылки ревизии на родителя, `map_marker_revisions` → задание/шаг/коллекция) и почему историческая неизменяемость обеспечивается `content_snapshot` и ревизиями.
+4. **Уточнённый CHECK для `note` (ADR-0033).** `guide_version_items_type_ref_chk`: для `item_type = 'note'` — все FK NULL и `note IS NOT NULL`; для всех остальных `item_type` — соответствующий единственный FK NOT NULL, все прочие FK NULL и `note IS NULL`. Тест-кейсы расширены: положительные P1–P7 и отрицательные N1–N13 (`DATA_MODEL.md` §6), включая `quest + note='x'`, `quest_step + note='x'`, `note` с `note IS NULL`, `note` с любым FK, несуществующий UUID (`23503`).
 
-## 2. Какие файлы изменены / добавлены (ревизия 3)
+## 2. Какие файлы изменены / добавлены (ревизия 4)
 
 | Файл | Действие | Что изменено |
 |---|---|---|
-| `README.md` | изменён | Стек (TypeScript 6.0.3), убрано упоминание внешнего брокера, статус `main` — организационный контроль, актуальный список документов |
-| `docs/PROJECT_BRIEF.md` | без изменений | Требования и MVP не менялись |
-| `docs/ARCHITECTURE.md` | изменён | Только pg-boss; TS 6.0.3 и неподтверждённая совместимость до этапа 1; авторизация email+пароль; ревизии связей/условий; семантика наград; строгие CHECK; фактическое состояние защиты `main` (§11.1); тесты CHECK/FK |
-| `docs/DATA_MODEL.md` | изменён | Строгие SQL CHECK `guide_version_items`/`checklist_items` + тесты; `faction_revisions`; `quest_edge_revisions`/`step_condition_revisions`; `source_id` в шаблоне ревизий; claims: `item_revision_id`, `faction_revision_id`, `quest_edge_revision_id`, `step_condition_revision_id`; составной FK `claim_sources(snapshot_id, source_id)`; переработаны кампании наград (ревизии, неизменяемые дочерние таблицы, `reward_campaign_revocations`, вычисляемый статус, статусная машина, `character_event_participations`, `min_level` исключён); `accounts.password_hash NOT NULL` |
-| `docs/DECISIONS.md` | изменён | Добавлены ADR-0022…ADR-0029; ADR-0020 очищен от упоминаний внешнего брокера; ADR-0014/0015/0017/0018 дополнены |
-| `docs/PROJECT_STATUS.md` | изменён | Статус ревизии 3, 9 устранённых блоков, таблица приёмочных проверок, факты (`protected: false`, TS 6.0.3), открытые вопросы, риски |
-| `docs/ROADMAP.md` | изменён | Этапы уточнены: проверка тулинга T-109, строгие CHECK, ревизии связей/условий, неизменяемые кампании и статусная машина, email+пароль |
-| `docs/TASKS.md` | изменён | Добавлены T-011, T-012, T-013, T-109, T-207, T-405, T-605, T-904; уточнены задачи этапов 1–8 |
-| `docs/FEATURE_MATRIX.md` | изменён | Обновлены таблицы наград, claims, фракций; критерии приёмки включают строгие CHECK, вычисляемый статус, статусную машину, составной FK |
-| `docs/SOURCES.md` | изменён | Привязка утверждений к предметам/фракциям/связям/условиям; целостность `snapshot_id → source_id`; несколько доказательств одного источника; запрет подтверждения без доказательств |
-| `docs/AI_HANDOFF.md` | изменён | Этот документ (отчёт о ревизии 3 и список проверок) |
+| `README.md` | изменён | Статус «ревизия 4», диапазон ADR-0001…ADR-0033 |
+| `docs/DATA_MODEL.md` | изменён | `source_id NOT NULL`/`RESTRICT` в шаблоне ревизий и `reward_campaign_revisions`; seed `manual_owner_observation`; `UNIQUE (id, campaign_id)` и составные FK в историях наград; `item_revision_id`, `target_*_revision_id`, ревизии в `character_choices`; §5.1 «Политика ссылок»; CHECK `note` (P1–P7, N1–N13); обновлённая сводка §12 |
+| `docs/ARCHITECTURE.md` | изменён | Статус ревизии 4; §4.1 (обязательный источник, `manual_owner_observation`, историческая точность ссылок, CHECK `note`); §5 (правило ручных наблюдений); §12 (состав integration-тестов) |
+| `docs/DECISIONS.md` | изменён | Добавлены ADR-0030…ADR-0033; ADR-0015/0022/0023/0025 дополнены ссылками |
+| `docs/SOURCES.md` | изменён | Раздел о seed-источнике `manual_owner_observation`, правилах доказательств и ограничении статуса `community` |
+| `docs/TASKS.md` | изменён | T-013 (рев. 4, done), T-014 (ревью, review), T-015 (согласование, todo); уточнены T-102, T-202, T-301, T-304, T-402; добавлены T-606, T-607 |
+| `docs/FEATURE_MATRIX.md` | изменён | Критерии строк 3, 5, 9, 11, B и примечание о ревизии 4 |
+| `docs/PROJECT_STATUS.md` | изменён | Статус ревизии 4, 4 исправления, таблица фактически выполненных проверок и список запланированных |
+| `docs/AI_HANDOFF.md` | изменён | Этот документ |
+| `docs/PROJECT_BRIEF.md`, `docs/ROADMAP.md` | не менялись | Изменения ревизии 4 не затрагивают требования и этапы; roadmap-задачи отражены в `TASKS.md` |
 
 Игровые данные, миграции и код приложения не добавлялись. `main` не изменялся.
 
-## 3. Какие решения приняты (новые, ревизия 3)
+## 3. Какие решения приняты (новые, ревизия 4)
 
-- **ADR-0022 (proposed):** строгие CHECK соответствия `item_type` и FK для `guide_version_items`/`checklist_items` + тесты неверных комбинаций.
-- **ADR-0023 (proposed):** неизменяемость кампаний наград (ревизии + неизменяемые дочерние таблицы + отзывы + вычисляемый статус + история на стабильном `campaign_id`).
-- **ADR-0024 (proposed):** логика условий наград (AND, deny > allow, отсутствие региона, статусная машина, повторное получение, `character_event_participations`, `min_level` исключён).
-- **ADR-0025 (proposed):** ревизии связей/условий, `source_id` и дата в ревизиях, `needs_review` для связанных гайдов.
-- **ADR-0026 (proposed):** claims для предметов/фракций/связей/условий, `faction_revisions`, составной FK `(snapshot_id, source_id)`, запрет подтверждения без доказательства.
-- **ADR-0027 (proposed):** авторизация MVP — только email + пароль; Passkey позже.
-- **ADR-0028 (proposed):** TypeScript 6.0.3 как базовый вариант; TS 7 — только после `next dev`/`next build`/`typecheck`.
-- **ADR-0029 (accepted, факт проверен через API):** `main` технически не защищена (`protected: false`, rulesets недоступны на текущем плане); правило — организационный контроль.
+- **ADR-0030 (proposed):** `source_id NOT NULL` + `ON DELETE RESTRICT` для всех ревизий; неизменяемость происхождения; seed `manual_owner_observation`; ограничение статуса для ручных наблюдений.
+- **ADR-0031 (proposed):** `UNIQUE (id, campaign_id)` + составной FK `(campaign_revision_id, campaign_id)` в `account_reward_claims` и `character_reward_claims`; негативный тест T-606.
+- **ADR-0032 (proposed):** исторические ссылки на ревизии в `reward_items`, `step_reward_revisions`, `choice_consequence_revisions`, `character_choices`; обоснование намеренно стабильных ссылок (§5.1).
+- **ADR-0033 (proposed):** уточнённый CHECK `note` в `guide_version_items` + расширенные тест-кейсы P1–P7/N1–N13.
 
-## 4. Какие проверки пройдены
+## 4. Проверки: что реально выполнено, а что запланировано
 
-Автотестов кода нет (код не создавался). Выполнены проверки документации и фактов:
-- Все изменённые/новые файлы присутствуют в ветке `docs/foundation-architecture` (проверено через официальный GitHub MCP Server / API).
-- Внутренние ссылки `README.md` и между документами указывают на существующие файлы.
-- Терминологическая сверка: в документах нет упоминаний внешнего брокера очередей; используются `step_rewards`, конкретные таблицы прогресса, `job_runs`, `reward_campaigns`/`reward_campaign_revisions`, `account_reward_claims`/`character_reward_claims`.
-- Проверено отсутствие Passkey в модели v1 (упоминается только как «не поддерживается в v1» / будущий этап).
-- Проверено отсутствие `min_level` в правилах v1 (только пометка об исключении).
-- Сверка матрицы: все 12 функций `PROJECT_BRIEF.md` §5 присутствуют в `FEATURE_MATRIX.md`, все упомянутые таблицы — в `DATA_MODEL.md`, все этапы — в `ROADMAP.md`/`TASKS.md`.
-- Проверено отсутствие выдуманных игровых фактов: состав фракций и привязка к сторонам помечены как требующие проверки по источникам.
-- Секретов в репозитории нет; `main` не изменялся (head `bf3fb16bb6`, «Initial commit»).
-- **Факты, проверенные через внешние источники 2026-12-16:**
-  - GitHub API: `branches/main` → `protected: false`; `rulesets`/`rules` → `403 Upgrade to GitHub Pro or make this repository public...`; репозиторий `private: true`.
-  - npm registry: `typescript@6.0.3` существует, `typescript@7.0.2` — latest; `next@16.5.2` — `engines.node >= 20.9.0`, TypeScript не в peerDependencies.
-  - ранее: nextjs.org/support-policy (16.x Active LTS), nodejs.org (26 LTS, 24 LTS), postgresql.org (18.7 поддержка до 2030, 19 от 19.11.2026), npm (next 16.5.2, react 19.3.1, drizzle-orm 0.45.4, pg-boss 12.42.1, maplibre-gl 6.22.0, zod 4.6.7, tailwindcss 4.3.5, vitest 5.1.2, playwright 1.66.0).
+### Реально выполнено в ревизии 4 (документация и GitHub)
+
+- Обновлены документы и ADR; все изменённые файлы отправлены в ветку `docs/foundation-architecture` через официальный GitHub MCP Server и проверены чтением из ветки через GitHub API.
+- Проверено наличие ключевых изменений в удалённых файлах: `source_id NOT NULL`/`ON DELETE RESTRICT`, `manual_owner_observation`, `UNIQUE (id, campaign_id)`, `account_reward_claims`/`character_reward_claims` composite FK, `item_revision_id`, `target_quest_revision_id`/`target_step_revision_id`/`target_item_revision_id`, `dialogue_node_revision_id`/`dialogue_option_revision_id`, `note IS NULL` в CHECK, тест-кейсы P1–P7/N1–N13.
+- Локальная сверка `DATA_MODEL.md`: отсутствуют устаревшие колонки `item_id`, `target_quest_id`, `target_step_id`, `target_item_id`; `source_id` ревизий — `NOT NULL`/`RESTRICT`.
+- Сверка согласованности: `DATA_MODEL` ↔ `ARCHITECTURE` ↔ `SOURCES` ↔ `TASKS` ↔ `FEATURE_MATRIX` ↔ `DECISIONS` ↔ `PROJECT_STATUS` (единая терминология, ADR-0030…0033).
+- `main` не изменялся: GitHub API `commits?sha=main` → head `bf3fb16bb6` «Initial commit».
+- В репозитории только `README.md` и `docs/*.md`; секретов, кода приложения, миграций и игровых данных нет.
+
+### Запланировано (не выполнено, этап 1+; код и миграции в этой корректировке не создаются)
+
+- Integration-тесты CHECK `guide_version_items` (P1–P7, N1–N13) и `checklist_items` на PostgreSQL 18 — T-304, T-405.
+- Негативный тест составного FK `(campaign_revision_id, campaign_id)`: ревизия кампании B в истории кампании A → `23503` — T-606.
+- Тесты исторической точности ссылок (`character_choices` с чужой ревизией узла/варианта отклоняется; старые прохождения/гайды показывают исходные редакции; `choice_consequence_revisions`/`step_reward_revisions`/`reward_items` ссылаются на ревизии) — T-607.
+- Тесты `source_id NOT NULL`/`RESTRICT`, seed `manual_owner_observation`, запрета подтверждения без доказательства, ограничения статуса `community` — T-102, T-202, T-207.
+- Immutability-тесты после патчей — T-305, T-605.
+- Проверка тулинга `next dev`, `next build`, `typecheck` на связке Node 26 / Next 16.5.x / TS 6.0.3 — T-109.
+- Бэкапы/restore (`backup-verify`) — T-802.
 
 ## 5. Какие проблемы остались / открытые вопросы
 
-1. Все новые ADR (0014–0028) имеют статус `proposed` и требуют утверждения владельцем.
-2. `main` технически не защищена — нужно решение владельца: апгрейд GitHub-плана для rulesets или сохранение организационного контроля (T-904).
-3. Совместимость Node 26 / Next.js 16.5.x / TypeScript 6.0.3 не подтверждена до выполнения `next dev`, `next build`, `typecheck` на этапе 1 (T-109).
-4. Выбор PostgreSQL 18 против PostgreSQL 19 (19 вышла 19.11.2026) требует подтверждения владельца.
-5. Не утверждён хостинг приложения.
-6. Не подтверждены официальные источники и их условия использования (этап 2).
-7. Привязка фракций к сторонам намеренно не зафиксирована как факт.
-8. Политика использования скриншотов и источников карт требует решения владельца.
-9. Многократные награды (ежедневные бонусы) в v1 не поддерживаются; `min_level` и Passkey исключены из v1.
+1. ADR-0014…ADR-0033 в статусе `proposed` — ждут утверждения владельцем.
+2. `main` технически не защищена (`protected: false`, rulesets → 403 на текущем плане) — решение владельца: апгрейд плана или организационный контроль (T-904).
+3. Совместимость Node 26 / Next 16.5.x / TypeScript 6.0.3 не подтверждена до этапа 1 (T-109).
+4. PostgreSQL 18 против 19; хостинг; верификация источников; привязка фракций к сторонам; политика скриншотов/карт.
+5. `min_level`, Passkey и многократные награды вне v1.
 
-## 6. Что требует проверки ChatGPT (третье ревью)
+## 6. Что требует проверки ChatGPT (последнее ревью)
 
-1. **Очередь:** не осталось ли упоминаний внешнего брокера в диаграммах/текстах; согласованы ли `pg-boss`, `job_runs` и расписание.
-2. **Строгие CHECK:** корректны ли SQL-ограничения `guide_version_items` и `checklist_items` в `DATA_MODEL.md` §6/§9; покрывают ли тесты все неверные комбинации; нет ли пропущенной комбинации (например, `note` без текста или лишний FK).
-3. **Кампании наград:** действительно ли неизменяемы старые ревизии и их дочерние таблицы; корректно ли вычисляется статус (`revoked`/`upcoming`/`expired`/`active`); связана ли история получений со стабильным `campaign_id` + ревизией.
-4. **Логика наград:** однозначны ли AND, приоритет deny над allow, обработка отсутствующего региона; нет ли дыр в статусной машине и повторном получении; достаточно ли `character_event_participations`; обоснованно ли исключение `min_level`.
-5. **Полнота ревизий:** все ли изменяемые сущности (включая `quest_edges`, `step_conditions`) версионируются; получает ли новая ревизия `source_id` и дату; переводятся ли связанные гайды в `needs_review`.
-6. **Источники и claims:** покрыты ли предметы и фракции (`item_revision_id`, `faction_revision_id`); работает ли составной FK `(snapshot_id, source_id)`; нельзя ли подтвердить факт без доказательства.
-7. **Авторизация MVP:** нет ли остатков Passkey в модели v1; согласованы ли `accounts.password_hash NOT NULL` и отсутствие таблицы credentials.
-8. **TypeScript/стек:** обоснован ли выбор TS 6.0.3; достаточно ли честно зафиксирована неподтверждённость совместимости до этапа 1; нет ли утверждений о совместимости TS 7 без проверки.
-9. **Защита `main`:** соответствует ли документация факту (`protected: false`, 403 на rulesets); нет ли формулировок «main защищена».
-10. **Согласованность документов и приёмочные проверки:** сверить `ARCHITECTURE`, `DATA_MODEL`, `DECISIONS`, `ROADMAP`, `TASKS`, `FEATURE_MATRIX`, `SOURCES`, `PROJECT_STATUS`, `README`; проверить 8 приёмочных проверок из задания ревью.
-
-Замечания просьба оформлять списком с указанием файла и раздела.
+1. **Источник ревизии:** `source_id NOT NULL` + `ON DELETE RESTRICT` в §5.0 и `reward_campaign_revisions`; неизменяемость происхождения (триггеры, запрет удаления источников); seed `manual_owner_observation` и правило статуса не выше `community`; согласованность ADR-0030 ↔ `DATA_MODEL` ↔ `TASKS` ↔ `FEATURE_MATRIX` ↔ `SOURCES`.
+2. **Составной FK истории наград:** `UNIQUE (id, campaign_id)` в `reward_campaign_revisions`; составной FK `(campaign_revision_id, campaign_id)` в обеих таблицах историй; наличие негативного теста T-606.
+3. **Историческая точность ссылок:** заменены ли `reward_items.item_id`, `step_reward_revisions.item_id`, `choice_consequence_revisions.target_*` на ревизии; сохранены ли в `character_choices` ревизии узла и варианта с составными FK согласованности; достаточно ли обоснование намеренно стабильных ссылок в §5.1; сохраняют ли старые гайды/прохождения исходное содержание.
+4. **CHECK `note`:** для `note` — все FK NULL и `note IS NOT NULL`; для остальных типов — единственный соответствующий FK NOT NULL, прочие FK NULL и `note IS NULL`; полнота положительных (P1–P7) и отрицательных (N1–N13) тест-кейсов.
+5. **Процесс:** изменены только необходимые документы и ADR; `main` не тронут; код/миграции/игровые данные/секреты не добавлялись; `AI_HANDOFF.md` и `PROJECT_STATUS.md` обновлены; в отчёте разделены выполненные и запланированные проверки.
 
 ## 7. Какой следующий шаг
 
-1. ChatGPT проводит третье ревью ревизии 3 в PR #1; замечания (если есть) вносятся в ветку `docs/foundation-architecture`.
-2. Владелец утверждает архитектуру (ADR-0014…0028 переводятся в `accepted`) или возвращает на доработку.
-3. Только после согласования — этап 1: каркас монорепозитория (Node 26, Next.js 16.5, TypeScript 6.0.3, PostgreSQL 18, Drizzle, pg-boss), проверка тулинга (T-109), приватный доступ владельца (email+пароль), миграции со строгими CHECK, CI, Docker Compose, базовые тесты (T-101…T-109).
+1. ChatGPT проводит последнее ревью ревизии 4 в PR #1; замечания (если есть) вносятся в ветку `docs/foundation-architecture`.
+2. Владелец утверждает архитектуру (ADR-0014…0033 переводятся в `accepted`) или возвращает на доработку.
+3. Только после согласования — этап 1: каркас монорепозитория, seed `manual_owner_observation`, миграции с новыми ограничениями, приватный доступ (email+пароль), проверка тулинга (T-109), CI, Docker Compose, базовые тесты (T-101…T-109).
 4. До согласования код приложения, миграции и игровые данные не создаются; `main` не изменяется.

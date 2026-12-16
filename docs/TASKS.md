@@ -21,15 +21,17 @@
 | T-009 | infra | Настроить официальный GitHub MCP Server и безопасное хранение PAT | dev | done | `github-official` работает, токен в Credential Manager, `mcp.json` без секретов |
 | T-010 | review | Независимое ревью ревизии 2 (ChatGPT), раунд 2 | chatgpt | done | Замечания получены и зафиксированы в PR #1 |
 | T-011 | docs | Устранить замечания второго ревью (ревизия 3): очередь, строгие CHECK, неизменяемость кампаний, логика наград, ревизии связей/условий, claims предметов/фракций, авторизация, TypeScript, защита main | dev | done | Все 9 блоков отражены в документах и ADR-0022…0029 |
-| T-012 | review | Повторное независимое ревью ревизии 3 (ChatGPT) | chatgpt | review | Замечания оформлены в PR #1 или подтверждено согласование |
-| T-013 | arch | Согласование архитектуры ревизии 3 владельцем | owner | todo | Явное решение в PR #1 (approve / changes requested); ADR `proposed` → `accepted` |
+| T-012 | review | Независимое ревью ревизии 3 (ChatGPT), раунд 3 | chatgpt | done | Ревизия 3 принята по основным направлениям, осталось 4 точечных замечания |
+| T-013 | docs | Точечные исправления ревизии 4: `source_id NOT NULL` + `manual_owner_observation`; составной FK `(campaign_revision_id, campaign_id)`; исторические ссылки (`reward_items`, `choice_consequence_revisions`, `character_choices`); уточнённый CHECK `note` | dev | done | ADR-0030…0033; обновлены `DATA_MODEL.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `TASKS.md`, `FEATURE_MATRIX.md`, `SOURCES.md`, `PROJECT_STATUS.md`, `AI_HANDOFF.md` |
+| T-014 | review | Последнее независимое ревью ревизии 4 (ChatGPT) | chatgpt | review | Замечания оформлены в PR #1 или подтверждено согласование |
+| T-015 | arch | Согласование архитектуры ревизии 4 владельцем | owner | todo | Явное решение в PR #1 (approve / changes requested); ADR `proposed` → `accepted` |
 
 ## Этап 1 — Каркас проекта, приватный доступ и CI
 
 | ID | Тип | Задача | Исполнитель | Статус | Критерии приёмки |
 |---|---|---|---|---|---|
 | T-101 | infra | Инициализировать монорепозиторий (`apps/web`, `apps/worker`, `packages/*`) на Node.js 26 LTS, Next.js 16 Active LTS, TypeScript 6.0.3 strict | dev | todo | Структура из `ARCHITECTURE.md` §2; `engines`/`.nvmrc` фиксируют Node 26; версии в lockfile |
-| T-102 | infra | PostgreSQL 18 + Drizzle + первая миграция ключевых таблиц | dev | todo | Миграция применяется/откатывается; все таблицы с `id uuid PK`; включены строгие CHECK `guide_version_items`/`checklist_items`, составной FK `claim_sources(snapshot_id, source_id)`, ревизии сущностей, таблицы кампаний наград |
+| T-102 | infra | PostgreSQL 18 + Drizzle + первая миграция ключевых таблиц | dev | todo | Миграция применяется/откатывается; все таблицы с `id uuid PK`; seed-источник `manual_owner_observation`; `source_id NOT NULL`/`RESTRICT` в ревизиях; строгие CHECK `guide_version_items` (включая `note`) / `checklist_items`; составные FK `claim_sources(snapshot_id, source_id)` и `(campaign_revision_id, campaign_id)`; ревизии сущностей и таблицы кампаний наград |
 | T-103 | feat | Приватный доступ одного владельца: email + пароль (Argon2id), сессии, защита маршрутов | dev | todo | `password_hash NOT NULL`; все маршруты кроме `/login`, `/api/health` требуют сессию; регистрация закрыта; Passkey отсутствует в v1; тест 401/редиректа |
 | T-104 | feat | `/api/health`, базовый layout, страница-заглушка | dev | todo | Healthcheck 200, страница открывается после входа |
 | T-105 | infra | CI GitHub Actions: lint, typecheck, unit, integration (PostgreSQL 18), build, migrate-check | dev | todo | Workflow зелёный на PR; проверка версий Node/Next/PG |
@@ -43,7 +45,7 @@
 | ID | Тип | Задача | Исполнитель | Статус | Критерии приёмки |
 |---|---|---|---|---|---|
 | T-201 | feat | CRUD источников и снапшотов | dev | todo | Источник нельзя удалить физически; снапшоты append-only (триггер) |
-| T-202 | feat | Утверждения (`claims`) с типизированной привязкой (включая `item_revision_id`, `faction_revision_id`, `quest_edge_revision_id`, `step_condition_revision_id`) и доказательствами (`claim_sources`) | dev | todo | CHECK «ровно одна из 12 ссылок»; несколько доказательств одного источника; составной FK `(snapshot_id, source_id)`; статус выше `unconfirmed` без доказательств невозможен (триггер + сервис) |
+| T-202 | feat | Утверждения (`claims`) с типизированной привязкой (включая `item_revision_id`, `faction_revision_id`, `quest_edge_revision_id`, `step_condition_revision_id`) и доказательствами (`claim_sources`) | dev | todo | CHECK «ровно одна из 12 ссылок»; несколько доказательств одного источника; составной FK `(snapshot_id, source_id)`; статус выше `unconfirmed` без доказательств невозможен (триггер + сервис); `manual_owner_observation` поддерживается и не даёт статус выше `community` |
 | T-203 | feat | Админ-ревью утверждений и история `claim_history` | dev | todo | Подтверждение/опровержение пишется в `claim_history` и `audit_log` |
 | T-204 | feat | Импортёр JSON/YAML с валидацией и отчётом ошибок | dev | todo | Ошибки не роняют импорт, отчёт по строкам |
 | T-205 | test | Data-quality проверки в CI | dev | todo | Проверки ловят утверждения без источника, битые ссылки, циклы в цепочках заданий, недопустимые статусы |
@@ -54,10 +56,10 @@
 
 | ID | Тип | Задача | Исполнитель | Статус | Критерии приёмки |
 |---|---|---|---|---|---|
-| T-301 | feat | Ревизии сущностей (`*_revisions`): задания, шаги, **связи (`quest_edge_revisions`)**, **условия (`step_condition_revisions`)**, награды, диалоги, варианты, последствия | dev | todo | Append-only триггеры; частичный уникальный индекс `is_current`; `source_id` + `created_at` в каждой ревизии; тесты ревизий |
+| T-301 | feat | Ревизии сущностей (`*_revisions`): задания, шаги, **связи (`quest_edge_revisions`)**, **условия (`step_condition_revisions`)**, награды, диалоги, варианты, последствия | dev | todo | Append-only триггеры; частичный уникальный индекс `is_current`; **`source_id NOT NULL` + `ON DELETE RESTRICT`** в каждой ревизии (ручные наблюдения — `manual_owner_observation`); `created_at`; тесты ревизий и неизменяемости происхождения |
 | T-302 | feat | Задания, цепочки, шаги, условия, награды (`step_rewards`/`step_reward_revisions`) | dev | todo | UI + API + тесты; запрет циклов в цепочках; `quest_rewards` отсутствует |
 | T-303 | feat | Диалоговые деревья, варианты, последствия, рекомендации | dev | todo | Рекомендация только при `verified_official`/`verified_multi` + доказательства |
-| T-304 | feat | Гайды и неизменяемые версии: `content_snapshot`, `content_hash`, `guide_version_items` на ревизии со строгим CHECK | dev | todo | Триггер запрещает UPDATE/DELETE `published`-версии; отображение читает только снимок; 15 тестов неверных комбинаций `item_type`/FK зелёные |
+| T-304 | feat | Гайды и неизменяемые версии: `content_snapshot`, `content_hash`, `guide_version_items` на ревизии со строгим CHECK | dev | todo | Триггер запрещает UPDATE/DELETE `published`-версии; отображение читает только снимок; положительные P1–P7 и отрицательные N1–N13 тесты `item_type`/FK/`note` зелёные |
 | T-305 | test | Immutability-тест: изменение контента, связей, условий и кампаний после публикации не меняет старую версию | dev | todo | Тест воспроизводит сценарий `ARCHITECTURE.md` §4.2 (2 патча, включая `quest_edges`/`step_conditions`) и подтверждает неизменность v1/v2; связанные гайды получают `needs_review` |
 | T-306 | feat | Страницы гайдов, переключатель версий, баннер актуальности, поиск | dev | todo | SSR/SEO (внутри приватного доступа), поиск по контенту работает |
 
@@ -66,7 +68,7 @@
 | ID | Тип | Задача | Исполнитель | Статус | Критерии приёмки |
 |---|---|---|---|---|---|
 | T-401 | feat | Профили персонажей (сталкер/бандит), `character_factions`, `playthroughs` | dev | todo | Не более одной текущей фракции; история смены сохраняется; прогресс персонажей изолирован |
-| T-402 | feat | Отметки шагов/заданий, выборы в диалогах (`character_choices`) | dev | todo | Выбор привязан к `playthrough_id` + `dialogue_node_id`; составные FK работают; повторный выбор в том же прохождении отклоняется |
+| T-402 | feat | Отметки шагов/заданий, выборы в диалогах (`character_choices`) | dev | todo | Выбор привязан к `playthrough_id` + `dialogue_node_id` + **`dialogue_node_revision_id`** + **`dialogue_option_revision_id`**; составные FK согласованности (вариант принадлежит узлу, ревизии принадлежат узлу/варианту, прохождение — персонажу); повторный выбор в том же прохождении отклоняется; старые прохождения показывают исходные редакции |
 | T-403 | feat | Персональный чек-лист и прогресс 100% | dev | todo | Пересчёт из прогресса, фильтр «что осталось», изоляция по `character_id` |
 | T-404 | feat | Экспорт/импорт JSON, мягкое удаление/восстановление | dev | todo | Round-trip экспорт→импорт не теряет данные |
 | T-405 | test | Тесты строгих CHECK `checklist_items` | dev | todo | Неверные комбинации `item_type`/FK отклоняются; корректные проходят |
@@ -89,7 +91,9 @@
 | T-602 | feat | Движок правил `evaluateRewardEligibility`: AND, регион (deny > allow, отсутствие региона), `once_per_account`, `once_per_character`, `new_characters_only`, `event_participation`; учёт `character_event_participations` | dev | todo | Unit-тесты на все правила и комбинации; deny приоритетнее allow; allow + отсутствие региона → отказ; `min_level` отсутствует в v1 |
 | T-603 | feat | Отметки получения на аккаунте и персонаже; статусная машина `claimed/used/missed/skipped`; запрет повторного предложения | dev | todo | Триггер запрещает недопустимые переходы; при `claimed`/`used` награда не показывается доступной; `skipped → claimed` разрешён при активной кампании; `missed`/`used` терминальны |
 | T-604 | feat | Уведомления о скором истечении (в приложении) и задание `promo_expiry` | dev | todo | Настраиваются в профиле; задание переводит `claimed/skipped` в `missed` при истечении/отзыве, не меняя ревизию |
-| T-605 | test | Integration-тесты кампаний наград | dev | todo | Неизменяемость старой ревизии после создания новой; запрет повторного получения; переходы статусов; вычисляемый `expired`/`revoked` |
+| T-605 | test | Integration-тесты кампаний наград | dev | todo | Неизменяемость старой ревизии после создания новой; запрет повторного получения; переходы статусов; вычисляемый `expired`/`revoked`; `reward_items.item_revision_id` фиксирует ревизию предмета |
+| T-606 | test | Негативный integration-тест составного FK истории наград | dev | todo | Ревизия кампании B не может быть записана в `account_reward_claims`/`character_reward_claims` кампании A → ошибка FK `23503`; ревизия своей кампании записывается |
+| T-607 | test | Тесты исторической точности ссылок | dev | todo | `character_choices` с ревизией узла/варианта чужой сущности отклоняется составным FK; после новой ревизии контента старое прохождение и старая версия гайда показывают исходные редакции; `choice_consequence_revisions`/`step_reward_revisions`/`reward_items` ссылаются на ревизии |
 
 ## Этап 7 — Мониторинг и автообновление
 
