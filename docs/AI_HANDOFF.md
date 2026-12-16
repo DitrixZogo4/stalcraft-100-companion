@@ -5,7 +5,8 @@
 **Дата:** 2026-12-16
 **Этап:** 0 — фундамент и документация
 **Ветка:** `docs/foundation-architecture`
-**Pull Request:** PR в `main` (ссылка и номер будут добавлены в описание PR; base — `main`, head — `docs/foundation-architecture`)
+**Pull Request:** [#1](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/1) — `docs/foundation-architecture` → `main` (ожидает ревью владельца и ChatGPT)
+**Коммит с документацией:** `f1b2a7be214f77c1a9f8f6490aff221c86a19f08`
 
 ## 1. Что выполнено
 
