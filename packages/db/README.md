@@ -14,7 +14,7 @@
 | Путь | Назначение |
 |---|---|
 | `@stalcraft/db` | реэкспорт клиента и схемы |
-| `@stalcraft/db/client` | `createDbClient`, `checkConnection`, `assertPostgres18`, `redactDatabaseUrl`, `loadLocalEnv`, `getDatabaseUrl` |
+| `@stalcraft/db/client` | `createDbClient`, `checkConnection`, `checkDatabaseHealth` (+ `HEALTH_CHECK_TIMEOUT_MS`), `assertPostgres18`, `redactDatabaseUrl`, `loadLocalEnv`, `getDatabaseUrl` |
 | `@stalcraft/db/schema` | все таблицы и ENUM-типы Drizzle |
 
 ## Окружение

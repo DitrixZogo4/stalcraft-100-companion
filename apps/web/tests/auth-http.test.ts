@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { createServer } from "node:net";
+import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -138,6 +138,97 @@ async function startNextServer(
   const getLogs = () => logs;
   await waitForServer(url, child, getLogs, 30_000, probePath, acceptStatus);
   return { url, child, getLogs };
+}
+
+interface StalledPostgresServer {
+  url: string;
+  setMode: (mode: "stall-query" | "silent") => void;
+  getOpenSockets: () => number;
+  getQueryCount: () => number;
+  getTotalConnections: () => number;
+  close: () => Promise<void>;
+}
+
+function pgMessage(type: string, payload: Buffer): Buffer {
+  const header = Buffer.alloc(5);
+  header.writeUInt8(type.charCodeAt(0), 0);
+  header.writeInt32BE(payload.length + 4, 1);
+  return Buffer.concat([header, payload]);
+}
+
+function pgParameterStatus(key: string, value: string): Buffer {
+  return pgMessage("S", Buffer.from(`${key}\0${value}\0`, "utf8"));
+}
+
+/**
+ * Minimal fake PostgreSQL server for timeout tests:
+ * - "stall-query": completes the startup handshake (AuthenticationOk +
+ *   ParameterStatus + BackendKeyData + ReadyForQuery) and then never answers
+ *   queries, so the client hangs in the query phase;
+ * - "silent": accepts TCP but never answers the startup packet, so the client
+ *   hangs in the connect/startup phase.
+ * It tracks open sockets and received queries so tests can assert cleanup.
+ */
+async function startStalledPostgresServer(): Promise<StalledPostgresServer> {
+  let mode: "stall-query" | "silent" = "stall-query";
+  let queryCount = 0;
+  let totalConnections = 0;
+  const sockets = new Set<Socket>();
+  const server = createServer((socket: Socket) => {
+    totalConnections += 1;
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => {});
+    let startupHandled = false;
+    socket.on("data", () => {
+      if (!startupHandled) {
+        startupHandled = true;
+        if (mode === "silent") {
+          return;
+        }
+        const authOk = pgMessage("R", Buffer.from([0, 0, 0, 0]));
+        const serverVersion = pgParameterStatus("server_version", "18.7");
+        const clientEncoding = pgParameterStatus("client_encoding", "UTF8");
+        const backendKey = pgMessage("K", Buffer.alloc(8));
+        const ready = pgMessage("Z", Buffer.from("I"));
+        socket.write(Buffer.concat([authOk, serverVersion, clientEncoding, backendKey, ready]));
+        return;
+      }
+      // Post-handshake client data is a Query message ('Q'); never respond.
+      queryCount += 1;
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  return {
+    url: `postgresql://postgres@127.0.0.1:${port}/stalcraft_hang`,
+    setMode: (next) => {
+      mode = next;
+    },
+    getOpenSockets: () => sockets.size,
+    getQueryCount: () => queryCount,
+    getTotalConnections: () => totalConnections,
+    close: async () => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+async function waitForSocketsClosed(server: StalledPostgresServer, timeoutMs = 2_000): Promise<void> {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    if (server.getOpenSockets() === 0) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
 }
 
 function extractSetCookie(response: Response, name: string): string | null {
@@ -759,6 +850,70 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
     expect(logout.status).toBe(200);
     const meAfter = await fetch(`${baseUrl}/api/auth/me`, { headers: cookieHeader(token) });
     expect(meAfter.status).toBe(401);
+  });
+
+  it("times out a hung PostgreSQL connection in bounded time, returns 503 and leaves no lingering connections", async () => {
+    const fake = await startStalledPostgresServer();
+    const hung = await startNextServer(
+      { DATABASE_URL: fake.url },
+      "/api/auth/me",
+      (status) => status === 401,
+    );
+    try {
+      // Phase 1: startup handshake succeeds, then SELECT 1 is never answered.
+      const firstStarted = Date.now();
+      const first = await fetch(`${hung.url}/api/health`, { redirect: "manual" });
+      const firstElapsed = Date.now() - firstStarted;
+      expect(first.status).toBe(503);
+      expect(first.headers.get("cache-control")).toBe("no-store");
+      expect(await first.json()).toEqual({ status: "error" });
+      expect(firstElapsed).toBeGreaterThanOrEqual(1_500);
+      expect(firstElapsed).toBeLessThan(6_000);
+      expect(fake.getQueryCount()).toBeGreaterThanOrEqual(1);
+      await waitForSocketsClosed(fake);
+      expect(fake.getOpenSockets()).toBe(0);
+
+      // Repeating the health check must not accumulate sockets/queries.
+      const secondStarted = Date.now();
+      const second = await fetch(`${hung.url}/api/health`, { redirect: "manual" });
+      const secondElapsed = Date.now() - secondStarted;
+      expect(second.status).toBe(503);
+      expect(await second.json()).toEqual({ status: "error" });
+      expect(secondElapsed).toBeLessThan(6_000);
+      await waitForSocketsClosed(fake);
+      expect(fake.getOpenSockets()).toBe(0);
+      expect(fake.getTotalConnections()).toBe(2);
+
+      // Phase 2: TCP accepts but the startup handshake never completes
+      // (connect/startup timeout path).
+      fake.setMode("silent");
+      const silentStarted = Date.now();
+      const silent = await fetch(`${hung.url}/api/health`, { redirect: "manual" });
+      const silentElapsed = Date.now() - silentStarted;
+      expect(silent.status).toBe(503);
+      expect(silent.headers.get("cache-control")).toBe("no-store");
+      expect(await silent.json()).toEqual({ status: "error" });
+      expect(silentElapsed).toBeLessThan(6_000);
+      await waitForSocketsClosed(fake);
+      expect(fake.getOpenSockets()).toBe(0);
+      expect(fake.getTotalConnections()).toBe(3);
+
+      const logs = hung.getLogs().toLowerCase();
+      expect(logs).toContain("health_check_failed");
+      for (const forbidden of [
+        "stalcraft_hang",
+        "econnrefused",
+        "timeout expired",
+        "query read timeout",
+        "password",
+        "postgresql://",
+      ]) {
+        expect(logs).not.toContain(forbidden);
+      }
+    } finally {
+      stopServer(hung.child);
+      await fake.close();
+    }
   });
 
   it("does not log passwords, session tokens, hashes or the auth secret", async () => {
