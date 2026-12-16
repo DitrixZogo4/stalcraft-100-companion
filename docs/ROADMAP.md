@@ -22,9 +22,9 @@
 ## Этап 1 — Каркас проекта, приватный доступ и CI (текущий)
 **Цель:** рабочий скелет монорепозитория с БД, приватной аутентификацией, API, CI и тестами.
 
-- [x] Инициализация `apps/web`, `apps/worker`, `packages/*` (Node.js 26 LTS, Next.js 16.5.x, TypeScript 6.0.3, strict) — T-101, PR #2 (на ревью)
-- [x] Проверка тулинга: успешные `next dev`, `next build`, `typecheck` на связке Node 26 / Next 16.5 / TS 6.0.3 (T-109) — фактически подтверждено, PR #2 (на ревью)
-- PostgreSQL 18 + Drizzle, первая миграция ключевых таблиц (включая строгие CHECK с `note`, ревизии с `source_id NOT NULL`, seed `manual_owner_observation`, составные FK историй наград, исторические ссылки, кампании наград)
+- [x] Инициализация `apps/web`, `apps/worker`, `packages/*` (Node.js 26 LTS, Next.js 16.5.x, TypeScript 6.0.3, strict) — T-101, PR #2 объединён в `main` (merge commit `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`)
+- [x] Проверка тулинга: успешные `next dev`, `next build`, `typecheck` на связке Node 26 / Next 16.5 / TS 6.0.3 (T-109) — фактически подтверждено, PR #2 объединён в `main`
+- [x] PostgreSQL 18 + Drizzle, первая миграция ключевых таблиц (включая строгие CHECK с `note`, ревизии с `source_id NOT NULL`, seed `manual_owner_observation`, составные FK историй наград, исторические ссылки, кампании наград) — T-102, PR #3 (на ревью)
 - Приватный доступ одного владельца: email + пароль (Argon2id), серверные сессии, защита всех маршрутов кроме `/login` и `/api/health`
 - `/api/health`, базовый layout, страница-заглушка
 - GitHub Actions: lint, typecheck, unit, integration (PostgreSQL 18), build, migrate-check

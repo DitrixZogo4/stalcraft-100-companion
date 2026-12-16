@@ -2,123 +2,146 @@
 
 > Обновляется после каждого этапа. Предназначен для независимой проверки ChatGPT через GitHub и для продолжения работы следующим исполнителем.
 
-**Дата:** 2026-12-16 (этап 1 — каркас монорепозитория T-101 и проверка тулинга T-109)
-**Этап:** 1 — каркас проекта, приватный доступ и CI (выполнены T-101 и T-109; остальные задачи этапа впереди)
-**Ветка:** `feat/step-1-monorepo-skeleton` (от `main` `b31fd4c156`)
-**Pull Request:** [#2](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/2) — `feat/step-1-monorepo-skeleton` → `main` (открыт, ожидает ревью ChatGPT; не смержен)
+**Дата:** 2026-12-16 (этап 1 — PostgreSQL 18 + Drizzle, первая схема БД, миграции и интеграционные тесты, T-102)
+**Этап:** 1 — каркас проекта, приватный доступ и CI (T-101 и T-109 объединены в `main`; T-102 — на ревью; T-103…T-108 впереди)
+**Ветка:** `feat/step-1-postgres-drizzle` (от `main` `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`)
+**Pull Request:** [#3](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/3) — `feat/step-1-postgres-drizzle` → `main` (открыт, ожидает ревью ChatGPT; не смержен)
 
 ## 1. Что выполнено
 
-### 1.1. Синхронизация документации после утверждения этапа 0 (Part A)
+### 1.1. Синхронизация статусов (Part A)
 
-- Этап 0 завершён: ревизия 4 архитектуры утверждена владельцем, PR #1 объединён в `main` (merge commit `b31fd4c156`).
-- `docs/DECISIONS.md`: ADR-0014…ADR-0028 и ADR-0030…ADR-0033 переведены из `proposed` в `accepted`; добавлена запись о решении владельца. ADR-0003, ADR-0006, ADR-0007, ADR-0008, ADR-0011, ADR-0012 **не изменялись** и остаются `proposed`; `superseded`/`amended` (ADR-0004, ADR-0005) и ранее принятые ADR не трогались.
-- `docs/TASKS.md`: T-014 и T-015 → `done`; заголовок этапа 0 — «завершён, ревизия 4 утверждена»; T-101 и T-109 → `review` (реализованы в этой ветке, ждут ревью PR #2); этап 1 отмечен текущим. Добавлены две будущие проверки БД (в этапе 1 **не реализуются**):
-  - **T-307** (этап 3): `choice_consequence_revisions` — сначала зафиксировать в `DATA_MODEL.md` матрицу допустимых пар `consequence_type` ↔ целевая ссылка (`target_quest_revision_id` / `target_step_revision_id` / `target_item_revision_id` / отсутствие цели), затем CHECK и integration-тесты (положительные/отрицательные).
-  - **T-608** (этап 6): `reward_items` — двустороннее соответствие `reward_type` ↔ `item_revision_id` (`reward_type = 'item'` → `item_revision_id IS NOT NULL`; иначе → `item_revision_id IS NULL`), сначала матрица в `DATA_MODEL.md`, затем CHECK и integration-тесты в обе стороны.
-- `docs/ROADMAP.md`: этап 0 закрыт (включая merge PR #1), этап 1 — текущий, пункты T-101 и T-109 отмечены выполненными (PR #2 на ревью).
-- `docs/PROJECT_STATUS.md`: переписан под этап 1 (статус, что сделано, таблица фактически выполненных проверок, оставшиеся задачи, открытые вопросы, риски).
-- `README.md`: актуальный статус, структура монорепозитория, требования Node 26 / pnpm 12.29.0 и команды; отметка, что совместимость TS 6.0.3 подтверждена проверками T-109.
+- `docs/TASKS.md`: **T-101** и **T-109** → `done` с указанием, что PR #2 объединён в `main` (merge commit `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`); **T-102** → `review` (реализовано в ветке `feat/step-1-postgres-drizzle`, PR #3, ожидает ревью ChatGPT).
+- `docs/PROJECT_STATUS.md`, `docs/ROADMAP.md`, `docs/AI_HANDOFF.md`, `README.md` обновлены под фактическое состояние этапа 1 (PR #2 смержен, T-102 на ревью, команды БД, версии).
+- `docs/ARCHITECTURE.md`: заголовок статуса приведён к факту (ревизия 4 утверждена, PR #1 объединён, идёт этап 1) и устаревшая фраза о неподтверждённой совместимости TS 6.0.3 / Node 26 / Next.js 16.5 заменена на фактическую (подтверждено T-109).
 
-### 1.2. Каркас монорепозитория (T-101)
+### 1.2. PostgreSQL 18 + Drizzle (Part B)
 
-- Корень: `package.json` (`packageManager: pnpm@12.29.0`, `engines.node >= 26.15.0 <27`, скрипты `dev`/`build`/`start`/`worker:dev`/`worker:start`/`typecheck`, devDependency `typescript: 6.0.3`), `pnpm-workspace.yaml` (`apps/*`, `packages/*`), `pnpm-lock.yaml`, `tsconfig.base.json` (строгий TypeScript), `.nvmrc` и `.node-version` (`26.15.0`), `.gitignore` (все `.env*`, кроме шаблонов `!.env.example`, `!.env.*.example`).
-- `apps/web` (`@stalcraft/web`): Next.js 16.5.2 (App Router, Turbopack), React/React-DOM 19.3.1; `app/layout.tsx` (метаданные из `APP_NAME`, `lang="ru"`), `app/page.tsx` (минимальная страница-заглушка без игровых функций), `app/globals.css`, `next.config.ts` (`reactStrictMode: true`, `transpilePackages` для `@stalcraft/*`), `tsconfig.json`; `AGENTS.md` сгенерирован `next dev` (Next 16.5) и включён в коммит, чтобы дерево оставалось чистым.
-- `apps/worker` (`@stalcraft/worker`): `src/index.ts` — минимальная точка входа, печатает JSON `{"service":"stalcraft-worker","event":"startup","startedAt":...}`; `dev` — `node --watch src/index.ts`, `start` — `node src/index.ts` (Node 26 исполняет `.ts` нативно), `tsconfig.json` (NodeNext).
-- `packages/shared`, `packages/core`, `packages/db`, `packages/sources`, `packages/map`, `packages/ui`: каждый пакет — `package.json` (`type: module`, `exports: { ".": "./src/index.ts" }`, скрипт `typecheck`), `tsconfig.json` (наследует `tsconfig.base.json`) и `src/index.ts` с константой-заглушкой. В `apps/web` подключён только `@stalcraft/shared`.
-- Никаких игровых функций, игровых данных, миграций, аутентификации, Docker, CI, MinIO, pg-boss — согласно ограничениям задачи.
+- `packages/db` (`@stalcraft/db`, ESM, экспорт исходников): `drizzle-orm@0.45.4` (адаптер `drizzle-orm/node-postgres`), драйвер `pg@8.23.1`; dev: `drizzle-kit@0.31.11`, `@types/pg@8.23.1`, `@types/node@26.6.12`, `tsx@4.23.16`, `vitest@5.1.2`. `pnpm-workspace.yaml`: `allowBuilds: esbuild: true` (требование pnpm 12 для postinstall esbuild).
+- `packages/db/src/client.ts`: `loadLocalEnv()` (корневой `.env`), `getDatabaseUrl()` (проверка наличия и схемы `postgres://`/`postgresql://`), `redactDatabaseUrl()` (в логах только `postgresql://host:port/db` — без логина, пароля и query-параметров), `createDbClient()` (`pg.Pool`, Drizzle с полной схемой; обработчик ошибок пула логирует только код), `closeDbClient()`, `checkConnection()`, `assertPostgres18()` (major 18). Строка подключения и пароль никогда не логируются.
+- `packages/db/src/migrations.ts`: `applyMigrations()` (Drizzle `migrate`), `countAppliedMigrations()`, `assertRollbackAllowed()`, `rollbackMigrations()`; скрипты `src/scripts/{verify-connection,migrate,rollback}.ts`.
+- Корневые команды (`package.json`): `db:verify`, `db:generate`, `db:check`, `db:migrate`, `db:rollback`, `test:db`; внутри пакета — `generate`, `check`, `migrate`, `rollback`, `verify`, `test`, `typecheck`.
+- `.env.example` (в Git): только плейсхолдеры `postgresql://postgres:change-me@localhost:5432/stalcraft` и `.../stalcraft_test`. Локальный `.env` (реальные параметры подключения к локальному кластеру) в Git не добавлялся (`.gitignore`).
+- UI и другие пакеты к PostgreSQL напрямую не подключаются — только через `@stalcraft/db`.
+- `packages/db/README.md`: описание пакета, экспортов, окружения, команд, миграций, стратегии отката, покрытия тестов и отложенных таблиц.
 
-### 1.3. Проверка тулинга (T-109)
+### 1.3. Первая схема и миграции строго по `docs/DATA_MODEL.md` (Part C)
 
-Фактически выполнена на Node.js 26.15.0 / pnpm 12.29.0 / Next.js 16.5.2 / React 19.3.1 / TypeScript 6.0.3. Все три обязательные команды (`typecheck`, `next build`, `next dev`) успешны; блокеров совместимости TS 6.0.3 с Next.js 16.5.2 нет, переход на TS 7 не требовался.
+- **59 таблиц**; у каждой `id uuid PRIMARY KEY DEFAULT uuidv7()`, составных PK нет (проверено тестом по `pg_constraint`/`pg_type`). 27 ENUM-типов.
+- Все **13 таблиц ревизий** (`faction_revisions`, `item_revisions`, `quest_revisions`, `quest_step_revisions`, `quest_edge_revisions`, `step_condition_revisions`, `step_reward_revisions`, `dialogue_node_revisions`, `dialogue_option_revisions`, `choice_consequence_revisions`, `map_marker_revisions`, `collectible_revisions`, `reward_campaign_revisions`) имеют `source_id uuid NOT NULL REFERENCES sources(id) ON DELETE RESTRICT`, шаблон ревизий из §5.0 (включая `revision_no >= 1`, `confidence`, `verified_at/by`, `change_summary`, `change_event_id`, `created_by`, `is_current`, `created_at`, `UNIQUE(entity_id, revision_no)`, частичный уникальный индекс `is_current = true`).
+- `claims`: 12 типизированных FK-колонок на конкретные ревизии (`ON DELETE RESTRICT`) + `CHECK num_nonnulls(...) = 1`; индексы по каждой FK-колонке и `(confidence)`.
+- `claim_sources`: составной FK `(snapshot_id, source_id) → source_snapshots(id, source_id) ON DELETE RESTRICT` (MATCH SIMPLE), индекс `(claim_id, source_id)`, несколько доказательств одного источника допускаются.
+- `guide_version_items`: точный SQL CHECK из §6 (7 ветвей; для не-`note` — соответствующий FK NOT NULL, прочие FK NULL и **`note IS NULL`**; для `note` — все FK NULL и `note IS NOT NULL`).
+- `checklist_items`: точный SQL CHECK из §9 (5 ветвей) + 5 частичных уникальных индексов.
+- Кампании наград: `reward_campaign_revisions` с `UNIQUE(id, campaign_id)`; `account_reward_claims` и `character_reward_claims` с составным FK `(campaign_revision_id, campaign_id) → reward_campaign_revisions(id, campaign_id) ON DELETE RESTRICT`; дочерние таблицы (`promo_codes`, `reward_items`, `reward_rules`, `reward_region_rules`) привязаны к `campaign_revision_id`; `reward_campaign_revocations` append-only; колонки `status` в ревизии нет.
+- Исторические ссылки: `step_reward_revisions.item_revision_id`, `choice_consequence_revisions.target_quest_revision_id`/`target_step_revision_id`/`target_item_revision_id`, `reward_items.item_revision_id`, `character_choices.dialogue_node_revision_id`/`dialogue_option_revision_id` (+ составные FK принадлежности узлу/варианту/прохождению).
+- Триггеры (`0009_integrity_checks_triggers.sql`): неизменяемость содержимого и происхождения 13 таблиц ревизий (запрет UPDATE и DELETE; допускается только переключение `is_current`); append-only для `source_snapshots`, `claim_sources`, `claim_history`, `guide_version_items`, `reward_campaign_revocations`, `promo_codes`, `reward_items`, `reward_rules`, `reward_region_rules`; неизменяемость `guide_versions` (запрет изменения `content_snapshot`, `content_hash`, `game_version_id`, `version_no` и др.; для `published` — только смена статуса на `needs_review`/`outdated`/`archived` и запрет DELETE); защита seed-источника `manual_owner_observation` от удаления/деактивации/смены защищённых полей; статусная машина получений (`claimed`/`used`/`missed`/`skipped`, допустимые переходы `skipped→claimed`, `claimed→used`, `claimed→missed`, `skipped→missed`, запрет остальных, неизменяемость идентичности); отложенные `CONSTRAINT TRIGGER ... DEFERRABLE INITIALLY DEFERRED` для доказательности `claims` (`confidence <> 'unconfirmed'` требует ≥1 `claim_sources`; `verified_official`/`verified_multi` запрещены при подтверждении только `manual_owner_observation`).
+- Seed `0010_seed_manual_owner_observation.sql`: `code='manual_owner_observation'`, `title='Ручное наблюдение владельца'`, `url='manual://owner-observation'`, `source_type='owner_observation'`, `tier=3`, `license_note='Внутреннее наблюдение владельца; не является официальным подтверждением'`, `fetch_config='{"manual": true}'::jsonb`, `is_active=true`. Других игровых записей в миграциях нет.
+- T-307/T-608 (будущие CHECK) **не добавлялись**; таблицы будущих этапов (`media_assets`, `marker_media`, `monitor_jobs`, `job_runs`, `review_items`, `audit_log`, `backup_runs`, `export_jobs`) **не создавались** (T-108/этап 5/7/8).
 
-### 1.4. Точечные исправления по ревью PR #2
+Миграции (`packages/db/drizzle/`, журнал `meta/_journal.json` на 11 записей, снимок `meta/0000_snapshot.json`):
 
-ChatGPT подтвердил корректность T-101 и T-109 и указал два замечания; оба исправлены в ветке `feat/step-1-monorepo-skeleton` (новый коммит в PR #2):
+| Тег | Содержимое |
+|---|---|
+| `0000_extensions_and_enums` | `citext`, 27 ENUM |
+| `0001_core_base` | accounts, sessions, app_settings, sources, source_snapshots, game_versions, change_events |
+| `0002_content_entities` | factions…choice_consequence_revisions (20 таблиц) |
+| `0003_map_collectibles` | map_sources, map_layers, map_markers, collectibles, collectible_revisions, map_marker_revisions |
+| `0004_reward_campaigns` | reward_campaigns, reward_campaign_revisions, reward_campaign_revocations, promo_codes, reward_items, reward_rules, reward_region_rules, account_reward_claims |
+| `0005_guides` | guides, guide_versions, guide_version_items |
+| `0006_characters_progress` | characters, character_factions, playthroughs, character_quest_status, character_step_progress, character_choices, character_markers, character_collectibles, checklists, checklist_items |
+| `0007_character_rewards` | character_event_participations, character_reward_claims |
+| `0008_claims_evidence` | claims, claim_sources, claim_history |
+| `0009_integrity_checks_triggers` | CHECK + триггеры/функции |
+| `0010_seed_manual_owner_observation` | seed-источник |
 
-1. **`.gitignore`:** вместо `.env*.local` добавлены правила `.env`, `.env.*`, `!.env.example`, `!.env.*.example` — обычные файлы окружения игнорируются, шаблоны `.example` можно хранить в Git (проверено `git check-ignore`).
-2. **`engines.node`:** в корневом `package.json` `>=26.0.0` → `>=26.15.0 <27` — согласовано с `.nvmrc`/`.node-version` (`26.15.0`); упоминания диапазона обновлены в `README.md`, `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md`.
+Обратные миграции: `packages/db/drizzle/down/<tag>.down.sql` для всех 11 тегов (порядок удаления таблиц учитывает FK; `0000` удаляет ENUM и расширение; `0010` временно отключает защитный триггер seed на время отката).
 
-Версии Node, Next.js, React, TypeScript не менялись; `pnpm-lock.yaml` не менялся. Повторно выполнены `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm build` — все успешны.
+### 1.4. Откат миграций
 
-**Дополнение по финальному замечанию ревью (только документация):** устранено противоречие про Node.js 24. В `README.md` Node.js 26.15.x указан как текущая поддерживаемая линия проекта (формулировка о Node.js 24 как действующем запасном варианте убрана). В `docs/ARCHITECTURE.md` (§1.1) уточнено: Node.js 24 может быть совместим с отдельными зависимостями, но текущая конфигурация проекта его не поддерживает; возврат к Node.js 24 потребует отдельного решения и изменения `engines`, `.nvmrc` и `.node-version`. Та же формулировка приведена в соответствие в `docs/DECISIONS.md` (ADR-0014). `package.json`, версии зависимостей, `pnpm-lock.yaml` и исходный код не менялись.
+Drizzle Kit не является системой автоматического отката — down-миграции поддерживаются явно. `rollbackMigrations()` читает журнал и `drizzle.__drizzle_migrations`, для каждого откатываемого тега выполняет `.down.sql` и удаляет строку `created_at = journalEntry.when` **в одной транзакции** (при ошибке — rollback транзакции). `assertRollbackAllowed()` разрешает откат только для БД с именем `*_test`; для остальных требуется явный `ALLOW_DB_ROLLBACK=confirm`. После отката `pnpm db:migrate` применяет миграции заново. Проверено тестами: `--steps 2` + re-apply; полный откат (0 таблиц/ENUM, `citext` удалён) + re-apply; повторный `migrate` идемпотентен.
 
-**Последняя точечная правка (только документация):** в `docs/DECISIONS.md` (ADR-0014) устаревшая фраза о неподтверждённой совместимости заменена на фактическую: совместимость связки Node.js 26.15.0 / Next.js 16.5.2 / React 19.3.1 / TypeScript 6.0.3 подтверждена на этапе 1 (T-109) — `next dev` (HTTP 200), `next build` и `typecheck` завершились успешно. Другие файлы, версии, lockfile и исходный код не менялись.
+### 1.5. Интеграционные тесты на реальном PostgreSQL 18 (Part D)
 
-## 2. Какие файлы созданы / изменены (PR #2)
+`packages/db/tests/helpers.ts`, `migrations.test.ts` (8 тестов), `integrity.test.ts` (44 теста) — **52/52 пройдены** на PostgreSQL **18.7**. Тесты работают только с `TEST_DATABASE_URL`, имя БД обязано заканчиваться на `_test`; перед прогоном удаляются схемы `public`, `drizzle` и расширение `citext`, затем миграции применяются заново.
+
+Покрытие: чистое применение миграций; идемпотентность повторного запуска; частичный и полный откат + повторное применение; 59 таблиц с одиночным `uuid` PK `id`; 27 ENUM; `source_id NOT NULL` и `ON DELETE RESTRICT` у всех 13 ревизий; seed `manual_owner_observation` (все поля) и отсутствие других записей; CHECK `guide_version_items` P1–P7 и N1–N13 (N13 → `23503`); CHECK `checklist_items` (валидные/невалидные комбинации + частичные уникальные индексы); `claim_sources` с чужим снимком → `23503`, несколько доказательств одного источника разрешены; `claims` (ровно одна привязка; `confidence` выше `unconfirmed` без доказательств → `23514`; транзакция claim+evidence+confidence проходит; `verified_*` только с `manual_owner_observation` → `23514`); ревизия кампании B в истории кампании A (account и character) → `23503`; UNIQUE(account/character, campaign); статусная машина; неизменяемость `promo_codes`/`reward_items`; `reward_items`/`reward_region_rules`/`reward_campaign_revisions` CHECK; `character_choices` — чужие ревизия узла/вариант/ревизия варианта/прохождение → `23503`, исторический текст сохраняется после новых ревизий; исторические ссылки на старые ревизии предмета в `step_reward_revisions` и `choice_consequence_revisions` (включая `num_nonnulls(target_*) <= 1`); неизменяемость ревизий (UPDATE содержимого/`source_id` и DELETE → `23514`, переключение `is_current` разрешено); `guide_versions` (published без `published_at` → `23514`, заморозка контента, запрет DELETE published, переход `published → needs_review`); `guide_version_items` неизменяемы; защита seed-источника.
+
+## 2. Какие файлы созданы / изменены (PR #3)
 
 | Файл | Действие | Назначение |
 |---|---|---|
-| `.gitignore` | создан | Игнор `node_modules/`, `.pnpm-store/`, `.next/`, `out/`, `dist/`, `coverage/`, `*.tsbuildinfo`, `next-env.d.ts`, всех `.env`/`.env.*` с исключениями `!.env.example`, `!.env.*.example`, служебных файлов ОС |
-| `.nvmrc`, `.node-version` | созданы | Фиксация Node.js `26.15.0` |
-| `package.json` | создан | Корневой манифест воркспейса, `packageManager: pnpm@12.29.0`, `engines.node >= 26.15.0 <27`, общие скрипты |
-| `pnpm-workspace.yaml` | создан | Workspace `apps/*`, `packages/*` (+ автоматически добавленный pnpm `minimumReleaseAgeExclude` для `next@16.5.2` и `@next/*`) |
-| `pnpm-lock.yaml` | создан | Lockfile (точные версии зависимостей) |
-| `tsconfig.base.json` | создан | Строгие настройки TS (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `noUnusedLocals`, `noUnusedParameters` и др.), `target ES2023`, `moduleResolution Bundler`, `noEmit` |
-| `apps/web/package.json` | создан | `@stalcraft/web`: `next 16.5.2`, `react 19.3.1`, `react-dom 19.3.1`, `@stalcraft/shared workspace:*`; `@types/node 26.6.12`, `@types/react 19.3.4`, `@types/react-dom 19.3.0` |
-| `apps/web/next.config.ts` | создан | `reactStrictMode`, `transpilePackages` для всех `@stalcraft/*` |
-| `apps/web/tsconfig.json` | создан | Настройки Next (jsx preserve, plugin next, DOM lib, paths `@/*`) |
-| `apps/web/app/layout.tsx`, `app/page.tsx`, `app/globals.css` | созданы | Минимальный layout и страница-заглушка |
-| `apps/web/AGENTS.md` | создан | Сгенерирован `next dev` (Next 16.5); включён в коммит |
-| `apps/worker/package.json`, `tsconfig.json`, `src/index.ts` | созданы | Минимальный воркер (JSON-лог старта), нативный запуск TS в Node 26 |
-| `packages/{shared,core,db,sources,map,ui}/package.json`, `tsconfig.json`, `src/index.ts` | созданы | 6 пакетов воркспейса с заглушками (18 файлов) |
-| `README.md` | изменён | Статус этапа 1, структура монорепозитория, требования и команды, отметка о подтверждённой совместимости TS 6.0.3 |
-| `docs/TASKS.md` | изменён | T-014/T-015 → `done`, этап 0 завершён, T-101/T-109 → `review`, добавлены T-307 и T-608 |
-| `docs/DECISIONS.md` | изменён | ADR-0014…0028 и ADR-0030…0033 → `accepted`; запись о решении владельца; остальные ADR не тронуты |
-| `docs/PROJECT_STATUS.md` | изменён | Статус этапа 1, выполненные проверки, оставшиеся задачи, открытые вопросы, риски |
-| `docs/ROADMAP.md` | изменён | Этап 0 закрыт, этап 1 текущий, T-101/T-109 отмечены |
-| `docs/AI_HANDOFF.md` | изменён | Этот документ |
+| `package.json` | изменён | Корневые скрипты `db:verify`, `db:generate`, `db:check`, `db:migrate`, `db:rollback`, `test:db` |
+| `pnpm-workspace.yaml` | изменён | `allowBuilds: esbuild: true` (pnpm 12) |
+| `pnpm-lock.yaml` | изменён | Зависимости `@stalcraft/db` (drizzle-orm, pg, drizzle-kit, tsx, vitest, @types/pg, @types/node) |
+| `.env.example` | создан | Шаблон `DATABASE_URL` и `TEST_DATABASE_URL` (только плейсхолдеры) |
+| `packages/db/package.json`, `tsconfig.json`, `vitest.config.ts`, `drizzle.config.ts` | изменены/созданы | Пакет `@stalcraft/db`, экспорты `./client`, `./schema`, скрипты, конфигурация Drizzle Kit и Vitest |
+| `packages/db/src/index.ts`, `client.ts`, `migrations.ts` | созданы/изменён | Клиент БД, редактирование URL, проверка PG 18, применение/откат миграций |
+| `packages/db/src/scripts/{verify-connection,migrate,rollback}.ts` | созданы | CLI-скрипты (`tsx`) с JSON-логами без секретов |
+| `packages/db/src/schema/{enums,core,content,map,rewards,guides,characters,reward_claims,claims,index}.ts` | созданы | Drizzle-схема: ENUM и 59 таблиц |
+| `packages/db/drizzle/0000…0010_*.sql`, `drizzle/down/*.down.sql`, `drizzle/meta/{_journal.json,0000_snapshot.json}` | созданы | 11 прямых и 11 обратных миграций, журнал и снимок Drizzle |
+| `packages/db/tests/{helpers,migrations.test,integrity.test}.ts` | созданы | Интеграционные тесты на реальном PostgreSQL 18 |
+| `packages/db/README.md` | создан | Документация пакета, миграций, отката, тестов |
+| `README.md`, `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md`, `docs/ROADMAP.md`, `docs/TASKS.md`, `docs/ARCHITECTURE.md` | изменены | Синхронизация статусов (Part A), команды БД, фактические версии и результаты проверок |
 
-`apps/web/next-env.d.ts` и `apps/web/.next/` — генерируются Next.js и в репозиторий не входят (`next-env.d.ts` добавлен в `.gitignore`); проверено, что `pnpm typecheck` проходит без них на чистом дереве. Игровые данные, миграции, секреты не добавлялись. `main` напрямую не изменялся.
+Секреты, `.env`, игровые данные, выдуманные факты, `job_runs`, pg-boss, CI, Docker, аутентификация и `/api/health` в PR #3 отсутствуют. `main` напрямую не изменялся.
 
 ## 3. Какие решения приняты
 
-- Новых ADR нет. Проверка T-109 подтверждает ADR-0028 (TypeScript 6.0.3 как базовый вариант): связка Node 26.15.0 / Next.js 16.5.2 / React 19.3.1 / TypeScript 6.0.3 работоспособна, переход на TS 7 не требуется.
-- Стек ADR-0014 подтверждён фактически: Node.js 26 LTS (26.15.0), Next.js 16 Active LTS (16.5.2), React 19 (19.3.1), pnpm 12.29.0.
-- `next-env.d.ts` не коммитится (генерируется Next.js; стандартная практика create-next-app); `apps/web/AGENTS.md`, который `next dev` создаёт и пересоздаёт, закоммичен по рекомендации самого файла, чтобы дерево оставалось чистым.
-- Воркер запускается нативно через `node src/index.ts` (Node 26 исполняет TypeScript без сборки); отдельный сборщик/tsx для воркера на этом этапе не вводился.
-- Пакеты `@stalcraft/*` экспортируют исходники (`./src/index.ts`) и подключаются в Next через `transpilePackages`; сборка пакетов в `dist` на этапе каркаса не настраивалась.
+- **Драйвер и адаптер:** `pg` (node-postgres) + `drizzle-orm/node-postgres`; миграции применяются `drizzle-orm/node-postgres/migrator`; Drizzle Kit используется для `generate`/`check`.
+- **UUID v7:** `id uuid PRIMARY KEY DEFAULT uuidv7()` — встроенная функция PostgreSQL 18; PK у всех таблиц одиночный.
+- **`citext`:** подключён как расширение (`CREATE EXTENSION IF NOT EXISTS "citext"`) и описан в Drizzle через `customType` (в `drizzle-orm/pg-core` готового `citext` нет).
+- **CHECK-ограничения и триггеры** вынесены в отдельную ревьюируемую миграцию `0009` (поверх сгенерированного Drizzle baseline `0000…0008`), чтобы схема-снимок Drizzle оставалась чистой, а `drizzle-kit generate` сообщал «No schema changes».
+- **Разбиение baseline на логические блоки:** сгенерированный `drizzle-kit` baseline разделён скриптом на 9 файлов по доменным блокам; FK и индексы отнесены к файлу своей таблицы; `_journal.json` содержит 11 записей с монотонными `when`; down-миграции генерировались с учётом зависимостей FK.
+- **Доказательность `claims`:** реализована отложенным constraint trigger (`DEFERRABLE INITIALLY DEFERRED`), чтобы можно было создать claim, добавить `claim_sources` и поднять `confidence` в одной транзакции; нарушение отклоняется при фиксации транзакции.
+- **Защита отката:** по умолчанию откат разрешён только для БД `*_test`; `ALLOW_DB_ROLLBACK=confirm` — осознанный ручной откат. Это защищает рабочую/пользовательскую БД от случайного разрушения.
+- **Отложенные таблицы:** `media_assets`, `marker_media`, `monitor_jobs`, `job_runs`, `review_items`, `audit_log`, `backup_runs`, `export_jobs` не входят в перечень T-102 и будут добавлены задачами соответствующих этапов (T-108 и далее).
+- **Локальная проверка:** использован локальный кластер PostgreSQL 18.7 (портативные Windows-бинарники, `127.0.0.1:55432`, БД `stalcraft` и `stalcraft_test`); сервер БД, `.env` и тестовые данные в репозиторий не входят.
 
 ## 4. Проверки: что реально выполнено
 
-Окружение: портативная сборка Node.js **v26.15.0** (`C:\Users\Ditri\tools\node-v26.15.0-win-x64`, SHA-256 сверен с официальным `SHASUMS256.txt`), pnpm **12.29.0** (установлен в эту Node), Next.js **16.5.2** (Turbopack), React **19.3.1**, TypeScript **6.0.3**, `@types/node` 26.6.12, `@types/react` 19.3.4, `@types/react-dom` 19.3.0. Системный Node по умолчанию — v22.23.4, поэтому все команды выполнялись с Node 26 в `PATH`.
+Окружение: Node.js **v26.15.0** (портативная сборка), pnpm **12.29.0**, TypeScript **6.0.3**, **PostgreSQL 18.7** (локальный кластер `127.0.0.1:55432`), Drizzle ORM **0.45.4**, Drizzle Kit **0.31.11**, драйвер `pg` **8.23.1**, `@types/pg` 8.23.1, `tsx` 4.23.16, Vitest 5.1.2.
 
 | Команда | Результат |
 |---|---|
-| `pnpm install` | ✅ lockfile создан, воркспейс связан |
-| `pnpm typecheck` (`pnpm -r --if-present typecheck`) | ✅ exit 0; все 8 пакетов (`apps/web`, `apps/worker`, `packages/*`) — Done |
-| `pnpm build` (`next build`, Turbopack) | ✅ «Compiled successfully», проверка TypeScript пройдена, статические маршруты `/` и `/_not-found` |
-| `next dev -p 3100` (из `apps/web`) | ✅ HTTP 200, 9847 байт; в HTML `<title>STALCRAFT 100% Companion</title>` и `<h1>STALCRAFT 100% Companion</h1>`; сервер остановлен |
-| Чистая пересборка (удалены `.next` и `next-env.d.ts` → `pnpm build` → `pnpm typecheck`) | ✅ `next-env.d.ts` перегенерирован, сборка и typecheck успешны |
-| `pnpm typecheck` без `next-env.d.ts` и без `.next` | ✅ exit 0 (чистое дерево проверяется) |
-| `pnpm worker:start` | ✅ `{"service":"stalcraft-worker","event":"startup","startedAt":"2026-12-16T14:45:45.740Z"}` |
-| `main` не изменялся напрямую | ✅ head `main` = `b31fd4c15601eb597479cd2784f5c6ff023eac43` (merge PR #1); все изменения этапа 1 — в ветке `feat/step-1-monorepo-skeleton` |
+| `pnpm --filter @stalcraft/db typecheck` | ✅ exit 0 (включая тесты) |
+| `pnpm db:verify` | ✅ `{"event":"connection_ok","database":"stalcraft","serverVersion":"18.7","postgresMajor":18,...}` |
+| `DATABASE_URL=…/stalcraft_test pnpm db:migrate` (чистая БД) | ✅ `appliedMigrations: 11` |
+| `pnpm db:migrate` (повторно) | ✅ `appliedMigrations: 11`, 59 таблиц, seed не задублирован |
+| `pnpm db:rollback --steps 2` | ✅ `rolledBack: ["0010_seed_manual_owner_observation","0009_integrity_checks_triggers"]`, `remainingApplied: 9`; затем `migrate` → 11 |
+| `pnpm db:rollback` (полный) | ✅ все 11 миграций откатаны, `remainingApplied: 0`, 0 таблиц в `public`, 0 ENUM, `citext` удалён; затем `migrate` → 11 |
+| `pnpm db:check` | ✅ «Everything's fine» |
+| `pnpm --filter @stalcraft/db generate` | ✅ «No schema changes, nothing to migrate» |
+| `pnpm test:db` | ✅ 2 файла, **52/52 теста пройдены** (migrations 8, integrity 44) |
+| `pnpm typecheck` (корень) | ✅ exit 0, все пакеты |
+| `pnpm build` (корень, `next build`) | ✅ «Compiled successfully» |
+| `main` не изменялся напрямую | ✅ head `main` = `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050` (merge PR #2); изменения T-102 — только в ветке `feat/step-1-postgres-drizzle` |
 
 ### Запланировано (не выполнено)
 
-- Остальные задачи этапа 1: T-102 (PostgreSQL 18 + Drizzle + первая миграция), T-103 (приватный доступ email + пароль, Argon2id, сессии), T-104 (`/api/health`, layout), T-105 (CI GitHub Actions), T-106 (Docker Compose), T-107 (базовые тесты), T-108 (линтер/форматтер, pg-boss + `job_runs`).
-- T-307 и T-608 (будущие проверки БД, добавлены в `TASKS.md`, в этапе 1 не реализуются).
-- Integration-тесты ограничений БД (T-304, T-405, T-606, T-607, T-202, T-207), immutability-тесты (T-305, T-605), бэкапы/restore (T-802).
+- Остальные задачи этапа 1: T-103 (приватный доступ email + пароль, Argon2id, сессии), T-104 (`/api/health`, layout), T-105 (CI GitHub Actions, включая PostgreSQL 18 и migrate-check), T-106 (Docker Compose), T-107 (базовые unit/integration/smoke E2E тесты), T-108 (линтер/форматтер, pg-boss + `job_runs`).
+- T-307 и T-608 (будущие CHECK, в этапе 1 не реализуются); таблицы будущих этапов (см. §1.3); бэкапы/restore (T-802).
 
 ## 5. Что осталось / открытые вопросы
 
-1. PR #2 ожидает ревью ChatGPT; merge выполняет владелец.
+1. PR #3 ожидает ревью ChatGPT; merge выполняет владелец. PR #2 объединён в `main` (merge commit `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`).
 2. `main` технически не защищена (`protected: false`, ADR-0029) — решение владельца (T-904).
 3. ADR-0003, ADR-0006, ADR-0007, ADR-0008, ADR-0011, ADR-0012 остаются `proposed` — нужно отдельное решение владельца.
 4. PostgreSQL 18 против 19; хостинг; верификация источников; привязка фракций к сторонам; политика скриншотов/карт.
 5. `min_level`, Passkey и многократные награды вне v1.
 
-## 6. Что требует проверки ChatGPT (ревью PR #2)
+## 6. Что требует проверки ChatGPT (ревью PR #3)
 
-1. **Границы объёма:** в PR только синхронизация документации после утверждения этапа 0, каркас монорепозитория (T-101) и проверка тулинга (T-109); нет миграций, БД, аутентификации, Docker, CI, MinIO, pg-boss, игровых функций и игровых данных.
-2. **Документы:** T-014/T-015 → `done`, этап 0 завершён, этап 1 текущий; ADR-0014…0028 и ADR-0030…0033 → `accepted`, ADR-0003/0006/0007/0008/0011/0012 не изменены; ADR-0004/0005 (`superseded`/`amended`) не изменены; T-307 и T-608 добавлены как будущие проверки без реализации.
-3. **Структура и настройки:** `apps/web`, `apps/worker`, `packages/{shared,core,db,sources,map,ui}` соответствуют `ARCHITECTURE.md` §2; `engines.node >= 26.15.0 <27` (согласовано с `.nvmrc`/`.node-version` = `26.15.0`), `packageManager: pnpm@12.29.0`; строгий `tsconfig.base.json`; версии в `pnpm-lock.yaml`; `next-env.d.ts` и все `.env*` (кроме `!.env.example`, `!.env.*.example`) в `.gitignore`.
-4. **Проверка T-109:** достаточность фактических прогонов `pnpm typecheck`, `pnpm build`, `next dev` (HTTP 200) и `pnpm worker:start` на Node 26.15.0 / Next.js 16.5.2 / TypeScript 6.0.3; отсутствие необходимости в TS 7.
-5. **Процесс:** `main` не изменялся напрямую; PR #2 открыт в `main` и не смержен; секретов, игровых данных и выдуманных фактов нет.
+1. **Соответствие `DATA_MODEL.md`:** перечень таблиц, типы/ENUM, nullable/NOT NULL, DEFAULT, индексы, UNIQUE, FK и `ON DELETE`; 59 таблиц; все 13 таблиц ревизий с `source_id NOT NULL`/`RESTRICT`; точный SQL CHECK `guide_version_items` и `checklist_items`; составные FK `claim_sources` и историй наград; исторические ссылки на конкретные ревизии; отсутствие T-307/T-608 CHECK и отсутствие лишних таблиц/полей.
+2. **Seed:** значения `manual_owner_observation` строго по §4; других игровых записей нет; seed защищён триггером.
+3. **Триггеры/неизменяемость:** запрет UPDATE/DELETE ревизий с допустимым переключением `is_current`; append-only; неизменяемость `guide_versions` и дочерних таблиц кампаний; статусная машина; отложенная проверка доказательности `claims` (включая ограничение `manual_owner_observation` для `verified_*`).
+4. **Откат:** явные `.down.sql` для всех 11 миграций, транзакционность, удаление строки `drizzle.__drizzle_migrations`, защита от отката не-`_test` БД; результаты частичного/полного отката и повторного применения.
+5. **Тесты:** полнота покрытия Part D (P1–P7/N1–N13, checklist_items, составные FK, `character_choices`, исторические ссылки, seed, `source_id`).
+6. **Границы объёма и безопасность:** нет аутентификации, `/api/health`, CI, Docker, pg-boss/`job_runs`, игровых данных и промокодов; `.env` не в Git, в логах нет строки подключения/пароля; `.env.example` только с плейсхолдерами; `main` не изменялся напрямую; PR #3 открыт и не смержен.
 
 ## 7. Какой следующий шаг
 
-1. ChatGPT проверяет PR #2; замечания (если есть) вносятся в ветку `feat/step-1-monorepo-skeleton`.
-2. Владелец выполняет merge PR #2 в `main`.
-3. Следующая задача этапа 1 — **T-102**: PostgreSQL 18 + Drizzle + первая миграция ключевых таблиц (строгие CHECK `guide_version_items` с `note` и `checklist_items`, `source_id NOT NULL`/`RESTRICT`, seed `manual_owner_observation`, составные FK, ревизии сущностей, кампании наград). Затем T-103…T-108.
-4. До merge PR #2 новые задачи не начинаются; `main` напрямую не изменяется.
+1. ChatGPT проверяет PR #3; замечания (если есть) вносятся в ветку `feat/step-1-postgres-drizzle`.
+2. Владелец выполняет merge PR #3 в `main`.
+3. Следующая задача этапа 1 — **T-103**: приватный доступ одного владельца (email + пароль, Argon2id, серверные сессии, защита маршрутов). Затем T-104…T-108.
+4. До merge PR #3 новые задачи не начинаются; `main` напрямую не изменяется.
