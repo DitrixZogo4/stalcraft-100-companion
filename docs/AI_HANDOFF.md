@@ -5,7 +5,7 @@
 **Дата:** 2026-12-16 (этап 1 — PostgreSQL 18 + Drizzle, первая схема БД, миграции и интеграционные тесты, T-102)
 **Этап:** 1 — каркас проекта, приватный доступ и CI (T-101 и T-109 объединены в `main`; T-102 — на ревью; T-103…T-108 впереди)
 **Ветка:** `feat/step-1-postgres-drizzle` (от `main` `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`)
-**Pull Request:** [#3](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/3) — `feat/step-1-postgres-drizzle` → `main` (открыт, ожидает ревью ChatGPT; не смержен)
+**Pull Request:** [#3](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/3) — `feat/step-1-postgres-drizzle` → `main` (открыт, ожидает повторного ревью ChatGPT; не смержен). Устранено блокирующее замечание ревью по атомарности `rollbackMigrations()` (отдельный коммит в этой же ветке).
 
 ## 1. Что выполнено
 
@@ -59,13 +59,33 @@
 
 ### 1.4. Откат миграций
 
-Drizzle Kit не является системой автоматического отката — down-миграции поддерживаются явно. `rollbackMigrations()` читает журнал и `drizzle.__drizzle_migrations`, для каждого откатываемого тега выполняет `.down.sql` и удаляет строку `created_at = journalEntry.when` **в одной транзакции** (при ошибке — rollback транзакции). `assertRollbackAllowed()` разрешает откат только для БД с именем `*_test`; для остальных требуется явный `ALLOW_DB_ROLLBACK=confirm`. После отката `pnpm db:migrate` применяет миграции заново. Проверено тестами: `--steps 2` + re-apply; полный откат (0 таблиц/ENUM, `citext` удалён) + re-apply; повторный `migrate` идемпотентен.
+Drizzle Kit не является системой автоматического отката — down-миграции поддерживаются явно. `rollbackMigrations()` читает журнал и `drizzle.__drizzle_migrations` и проверяет сопоставление записей: каждая применённая запись обязана соответствовать ровно одной записи журнала по `created_at = journalEntry.when`; неизвестные/несопоставленные/дублирующиеся записи — ошибка (откат не выполняется, ничего не игнорируется молча). Для каждого откатываемого тега берётся **одно выделенное соединение** через `client.pool.connect()`, и на нём выполняются `BEGIN` → `.down.sql` → `DELETE FROM drizzle.__drizzle_migrations WHERE created_at = $1` → `COMMIT` только через `connection.query()` (без `pool.query()` внутри транзакции). При любой ошибке выполняется `ROLLBACK` на том же соединении; соединение всегда освобождается в `finally`. `assertRollbackAllowed()` разрешает откат только для БД с именем `*_test`; для остальных требуется явный `ALLOW_DB_ROLLBACK=confirm`. После отката `pnpm db:migrate` применяет миграции заново. Проверено тестами: `--steps 2` + re-apply; полный откат (0 таблиц/ENUM, `citext` удалён) + re-apply; повторный `migrate` идемпотентен; атомарность шага и освобождение соединений.
 
 ### 1.5. Интеграционные тесты на реальном PostgreSQL 18 (Part D)
 
-`packages/db/tests/helpers.ts`, `migrations.test.ts` (8 тестов), `integrity.test.ts` (44 теста) — **52/52 пройдены** на PostgreSQL **18.7**. Тесты работают только с `TEST_DATABASE_URL`, имя БД обязано заканчиваться на `_test`; перед прогоном удаляются схемы `public`, `drizzle` и расширение `citext`, затем миграции применяются заново.
+`packages/db/tests/helpers.ts`, `migrations.test.ts` (13 тестов), `integrity.test.ts` (44 теста) — **57/57 пройдены** на PostgreSQL **18.7**. Тесты работают только с `TEST_DATABASE_URL`, имя БД обязано заканчиваться на `_test`; перед прогоном удаляются схемы `public`, `drizzle` и расширение `citext`, затем миграции применяются заново.
 
-Покрытие: чистое применение миграций; идемпотентность повторного запуска; частичный и полный откат + повторное применение; 59 таблиц с одиночным `uuid` PK `id`; 27 ENUM; `source_id NOT NULL` и `ON DELETE RESTRICT` у всех 13 ревизий; seed `manual_owner_observation` (все поля) и отсутствие других записей; CHECK `guide_version_items` P1–P7 и N1–N13 (N13 → `23503`); CHECK `checklist_items` (валидные/невалидные комбинации + частичные уникальные индексы); `claim_sources` с чужим снимком → `23503`, несколько доказательств одного источника разрешены; `claims` (ровно одна привязка; `confidence` выше `unconfirmed` без доказательств → `23514`; транзакция claim+evidence+confidence проходит; `verified_*` только с `manual_owner_observation` → `23514`); ревизия кампании B в истории кампании A (account и character) → `23503`; UNIQUE(account/character, campaign); статусная машина; неизменяемость `promo_codes`/`reward_items`; `reward_items`/`reward_region_rules`/`reward_campaign_revisions` CHECK; `character_choices` — чужие ревизия узла/вариант/ревизия варианта/прохождение → `23503`, исторический текст сохраняется после новых ревизий; исторические ссылки на старые ревизии предмета в `step_reward_revisions` и `choice_consequence_revisions` (включая `num_nonnulls(target_*) <= 1`); неизменяемость ревизий (UPDATE содержимого/`source_id` и DELETE → `23514`, переключение `is_current` разрешено); `guide_versions` (published без `published_at` → `23514`, заморозка контента, запрет DELETE published, переход `published → needs_review`); `guide_version_items` неизменяемы; защита seed-источника.
+Покрытие: чистое применение миграций; идемпотентность повторного запуска; частичный и полный откат + повторное применение; атомарность отката и работа с соединениями (один выделенный коннект на шаг, искусственная ошибка в down-SQL, ошибка после `DELETE` из журнала, отсутствие `idle in transaction`, освобождение соединения при пуле `max: 1`, отказ при несопоставленной записи журнала); 59 таблиц с одиночным `uuid` PK `id`; 27 ENUM; `source_id NOT NULL` и `ON DELETE RESTRICT` у всех 13 ревизий; seed `manual_owner_observation` (все поля) и отсутствие других записей; CHECK `guide_version_items` P1–P7 и N1–N13 (N13 → `23503`); CHECK `checklist_items` (валидные/невалидные комбинации + частичные уникальные индексы); `claim_sources` с чужим снимком → `23503`, несколько доказательств одного источника разрешены; `claims` (ровно одна привязка; `confidence` выше `unconfirmed` без доказательств → `23514`; транзакция claim+evidence+confidence проходит; `verified_*` только с `manual_owner_observation` → `23514`); ревизия кампании B в истории кампании A (account и character) → `23503`; UNIQUE(account/character, campaign); статусная машина; неизменяемость `promo_codes`/`reward_items`; `reward_items`/`reward_region_rules`/`reward_campaign_revisions` CHECK; `character_choices` — чужие ревизия узла/вариант/ревизия варианта/прохождение → `23503`, исторический текст сохраняется после новых ревизий; исторические ссылки на старые ревизии предмета в `step_reward_revisions` и `choice_consequence_revisions` (включая `num_nonnulls(target_*) <= 1`); неизменяемость ревизий (UPDATE содержимого/`source_id` и DELETE → `23514`, переключение `is_current` разрешено); `guide_versions` (published без `published_at` → `23514`, заморозка контента, запрет DELETE published, переход `published → needs_review`); `guide_version_items` неизменяемы; защита seed-источника.
+
+### 1.6. Исправление по ревью PR #3: атомарность rollback
+
+**Замечание ChatGPT (блокирующее):** в `rollbackMigrations()` (`packages/db/src/migrations.ts`) `BEGIN`, down-SQL, `DELETE` из `drizzle.__drizzle_migrations` и `COMMIT` выполнялись отдельными вызовами `client.pool.query()`; `pg.Pool.query()` не гарантирует одно и то же соединение, поэтому транзакция не была атомарной.
+
+**Исправлено:**
+- для каждого шага отката соединение получается через `const connection = await client.pool.connect()`; `BEGIN`, down-SQL, `DELETE ... WHERE created_at = $1` и `COMMIT` выполняются только через `connection.query()` (внутри транзакции `pool.query()` не используется);
+- при любой ошибке выполняется `ROLLBACK` на том же соединении (ошибка rollback не маскирует исходную), соединение всегда освобождается в `finally` через `connection.release()`;
+- проверка сопоставления журнала: дубли `when` в `_journal.json` и применённые записи без пары в журнале (по `created_at`) и дубли применённых записей приводят к ошибке до выполнения каких-либо изменений — молчаливого игнорирования нет;
+- защита от отката не-`_test` БД (`assertRollbackAllowed`) сохранена без изменений;
+- добавлена опция `migrationsFolder` (для инъекции ошибок в тестах) и необязательный наблюдательный хук `onBeforeCommit(connection, entry)` (вызывается на выделенном соединении внутри открытой транзакции перед `COMMIT`; в продакшене не используется).
+
+**Новые обязательные тесты (реальный PostgreSQL 18.7, `tests/migrations.test.ts`):**
+1. успешный шаг отката выполняется на одном соединении и в одной транзакции: `pg_backend_pid()` в down-SQL и в хуке совпадает, незакоммиченные изменения (удаление seed, удаление строки журнала) видны на этом соединении и не видны на другом; после `COMMIT` объекты и запись журнала удалены;
+2. искусственная ошибка внутри down-SQL (после `DISABLE TRIGGER`, `DELETE` seed и `DROP TABLE checklist_items`) приводит к `ROLLBACK`: схема, данные, состояние триггера и журнал не изменились;
+3. ошибка после `DELETE` из журнала (хук бросает исключение) откатывает и down-SQL, и удаление записи журнала — доказывает, что `DELETE` входит в ту же транзакцию;
+4. после ошибки в пуле нет соединений `idle in transaction`; при пуле `max: 1` соединение гарантированно освобождено и пул пригоден для следующего запроса;
+5. применённая запись журнала с неизвестным `created_at` приводит к отказу отката без каких-либо изменений схемы/журнала.
+
+После исправления повторно выполнены `pnpm typecheck`, `pnpm build`, `pnpm db:check`, `pnpm test:db` — все успешны (57/57 тестов).
 
 ## 2. Какие файлы созданы / изменены (PR #3)
 
@@ -76,11 +96,11 @@ Drizzle Kit не является системой автоматическог�
 | `pnpm-lock.yaml` | изменён | Зависимости `@stalcraft/db` (drizzle-orm, pg, drizzle-kit, tsx, vitest, @types/pg, @types/node) |
 | `.env.example` | создан | Шаблон `DATABASE_URL` и `TEST_DATABASE_URL` (только плейсхолдеры) |
 | `packages/db/package.json`, `tsconfig.json`, `vitest.config.ts`, `drizzle.config.ts` | изменены/созданы | Пакет `@stalcraft/db`, экспорты `./client`, `./schema`, скрипты, конфигурация Drizzle Kit и Vitest |
-| `packages/db/src/index.ts`, `client.ts`, `migrations.ts` | созданы/изменён | Клиент БД, редактирование URL, проверка PG 18, применение/откат миграций |
+| `packages/db/src/index.ts`, `client.ts`, `migrations.ts` | созданы/изменён | Клиент БД, редактирование URL, проверка PG 18, применение/откат миграций (атомарный шаг отката на выделенном соединении, проверка сопоставления журнала) |
 | `packages/db/src/scripts/{verify-connection,migrate,rollback}.ts` | созданы | CLI-скрипты (`tsx`) с JSON-логами без секретов |
 | `packages/db/src/schema/{enums,core,content,map,rewards,guides,characters,reward_claims,claims,index}.ts` | созданы | Drizzle-схема: ENUM и 59 таблиц |
 | `packages/db/drizzle/0000…0010_*.sql`, `drizzle/down/*.down.sql`, `drizzle/meta/{_journal.json,0000_snapshot.json}` | созданы | 11 прямых и 11 обратных миграций, журнал и снимок Drizzle |
-| `packages/db/tests/{helpers,migrations.test,integrity.test}.ts` | созданы | Интеграционные тесты на реальном PostgreSQL 18 |
+| `packages/db/tests/{helpers,migrations.test,integrity.test}.ts` | созданы | Интеграционные тесты на реальном PostgreSQL 18 (57 тестов, включая атомарность отката и освобождение соединений) |
 | `packages/db/README.md` | создан | Документация пакета, миграций, отката, тестов |
 | `README.md`, `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md`, `docs/ROADMAP.md`, `docs/TASKS.md`, `docs/ARCHITECTURE.md` | изменены | Синхронизация статусов (Part A), команды БД, фактические версии и результаты проверок |
 
@@ -112,9 +132,10 @@ Drizzle Kit не является системой автоматическог�
 | `pnpm db:rollback` (полный) | ✅ все 11 миграций откатаны, `remainingApplied: 0`, 0 таблиц в `public`, 0 ENUM, `citext` удалён; затем `migrate` → 11 |
 | `pnpm db:check` | ✅ «Everything's fine» |
 | `pnpm --filter @stalcraft/db generate` | ✅ «No schema changes, nothing to migrate» |
-| `pnpm test:db` | ✅ 2 файла, **52/52 теста пройдены** (migrations 8, integrity 44) |
-| `pnpm typecheck` (корень) | ✅ exit 0, все пакеты |
-| `pnpm build` (корень, `next build`) | ✅ «Compiled successfully» |
+| `pnpm test:db` | ✅ 2 файла, **57/57 тестов пройдены** (migrations 13, integrity 44) — повторно после исправления rollback |
+| `pnpm typecheck` (корень) | ✅ exit 0, все пакеты (повторно после исправления rollback) |
+| `pnpm build` (корень, `next build`) | ✅ «Compiled successfully» (повторно после исправления rollback) |
+| `pnpm db:check` (повторно после исправления rollback) | ✅ «Everything's fine» |
 | `main` не изменялся напрямую | ✅ head `main` = `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050` (merge PR #2); изменения T-102 — только в ветке `feat/step-1-postgres-drizzle` |
 
 ### Запланировано (не выполнено)
@@ -135,7 +156,7 @@ Drizzle Kit не является системой автоматическог�
 1. **Соответствие `DATA_MODEL.md`:** перечень таблиц, типы/ENUM, nullable/NOT NULL, DEFAULT, индексы, UNIQUE, FK и `ON DELETE`; 59 таблиц; все 13 таблиц ревизий с `source_id NOT NULL`/`RESTRICT`; точный SQL CHECK `guide_version_items` и `checklist_items`; составные FK `claim_sources` и историй наград; исторические ссылки на конкретные ревизии; отсутствие T-307/T-608 CHECK и отсутствие лишних таблиц/полей.
 2. **Seed:** значения `manual_owner_observation` строго по §4; других игровых записей нет; seed защищён триггером.
 3. **Триггеры/неизменяемость:** запрет UPDATE/DELETE ревизий с допустимым переключением `is_current`; append-only; неизменяемость `guide_versions` и дочерних таблиц кампаний; статусная машина; отложенная проверка доказательности `claims` (включая ограничение `manual_owner_observation` для `verified_*`).
-4. **Откат:** явные `.down.sql` для всех 11 миграций, транзакционность, удаление строки `drizzle.__drizzle_migrations`, защита от отката не-`_test` БД; результаты частичного/полного отката и повторного применения.
+4. **Откат:** явные `.down.sql` для всех 11 миграций; атомарность шага (одно выделенное соединение `pool.connect()`, `BEGIN`/down-SQL/`DELETE`/`COMMIT` только через `connection.query()`, `ROLLBACK` на том же соединении, `release()` в `finally`); проверка сопоставления журнала (несопоставленные записи → ошибка); защита от отката не-`_test` БД; результаты частичного/полного отката, инъекции ошибок и повторного применения.
 5. **Тесты:** полнота покрытия Part D (P1–P7/N1–N13, checklist_items, составные FK, `character_choices`, исторические ссылки, seed, `source_id`).
 6. **Границы объёма и безопасность:** нет аутентификации, `/api/health`, CI, Docker, pg-boss/`job_runs`, игровых данных и промокодов; `.env` не в Git, в логах нет строки подключения/пароля; `.env.example` только с плейсхолдерами; `main` не изменялся напрямую; PR #3 открыт и не смержен.
 

@@ -17,7 +17,7 @@
 | План тестирования и бэкапов | ✅ Спроектированы и утверждены | Unit/contract/integration/data-quality/immutability/E2E/restore |
 | Каркас монорепозитория (T-101) | ✅ Готово (PR #2 объединён) | `apps/web`, `apps/worker`, `packages/*`, pnpm workspace + lockfile, строгий TS |
 | Совместимость тулинга (T-109) | ✅ Подтверждена фактически (PR #2 объединён) | Node 26.15.0, pnpm 12.29.0, Next.js 16.5.2, React 19.3.1, TypeScript 6.0.3 |
-| PostgreSQL 18 + Drizzle + схема БД (T-102) | 🟡 Выполнено, на ревью (PR #3) | 59 таблиц, 11 миграций + down-миграции, seed `manual_owner_observation`, 52 интеграционных теста на PostgreSQL 18.7 |
+| PostgreSQL 18 + Drizzle + схема БД (T-102) | 🟡 Выполнено, на ревью (PR #3) | 59 таблиц, 11 миграций + down-миграции, seed `manual_owner_observation`, 57 интеграционных тестов на PostgreSQL 18.7; исправлено замечание ревью по атомарности rollback |
 | Код игровых модулей | ⛔ Не начат | Только каркас и заглушки; игровых данных нет |
 | Аутентификация, `/api/health`, CI, Docker, pg-boss | ⛔ Не начаты | Задачи T-103…T-108 — следующие в этапе 1 |
 | GitHub-инфраструктура | ✅ Настроена | Официальный `github-official` MCP, Fine-grained PAT в Credential Manager |
@@ -50,9 +50,9 @@ PR #2 (`feat/step-1-monorepo-skeleton`) содержал T-101 (каркас м�
    - `0010_seed_manual_owner_observation`: единственная запись-семя — `sources` с `code='manual_owner_observation'`, `title='Ручное наблюдение владельца'`, `url='manual://owner-observation'`, `source_type='owner_observation'`, `tier=3`, `license_note='Внутреннее наблюдение владельца; не является официальным подтверждением'`, `fetch_config='{"manual": true}'`, `is_active=true`. Других игровых записей нет.
    - T-307 и T-608 (будущие CHECK) не добавлялись; таблицы будущих этапов (`media_assets`, `marker_media`, `monitor_jobs`, `job_runs`, `review_items`, `audit_log`, `backup_runs`, `export_jobs`) не создавались.
 4. **Интеграционные тесты на реальном PostgreSQL 18.7 (Part D).**
-   - `packages/db/tests/migrations.test.ts` (8 тестов) и `packages/db/tests/integrity.test.ts` (44 теста) — всего **52 теста, все пройдены**.
+   - `packages/db/tests/migrations.test.ts` (13 тестов) и `packages/db/tests/integrity.test.ts` (44 теста) — всего **57 тестов, все пройдены**.
    - Покрыто: чистое применение миграций; идемпотентность повторного запуска; частичный откат (`--steps 2`) и полный откат с повторным применением; 59 таблиц и одиночный `uuid` PK `id`; 27 ENUM; `source_id NOT NULL` + `ON DELETE RESTRICT` на всех 13 таблицах ревизий; поля seed и отсутствие других данных; CHECK `guide_version_items` P1–P7 и N1–N13; CHECK `checklist_items` (валидные/невалидные комбинации, частичные уникальные индексы); составной FK `claim_sources(snapshot_id, source_id)` (снимок чужого источника → `23503`); составные FK `(campaign_revision_id, campaign_id)` в `account_reward_claims` и `character_reward_claims` (ревизия кампании B в историю кампании A → `23503`); `character_choices` (чужие ревизия узла/вариант/ревизия варианта/прохождение → `23503`, исторический текст сохраняется); исторические ссылки `step_reward_revisions.item_revision_id`, `choice_consequence_revisions.target_*_revision_id`, `reward_items.item_revision_id`; неизменяемость ревизий и `guide_version_items`; доказательность `claims`; статусная машина наград; защита seed; неизменяемость опубликованных `guide_versions` и дочерних таблиц кампаний.
-   - Откат: Drizzle Kit не является системой автоматического отката, поэтому явно реализованы `.down.sql` для каждой миграции и `rollbackMigrations()` (down-SQL + удаление строки из `drizzle.__drizzle_migrations` в одной транзакции). Защита: откат разрешён только для БД с именем `*_test`, иначе требуется `ALLOW_DB_ROLLBACK=confirm`. Документация — `packages/db/README.md`.
+   - Откат: Drizzle Kit не является системой автоматического отката, поэтому явно реализованы `.down.sql` для каждой миграции и `rollbackMigrations()`. Каждый шаг выполняется на **одном выделенном соединении** (`client.pool.connect()`): `BEGIN` → down-SQL → `DELETE` строки из `drizzle.__drizzle_migrations` → `COMMIT` только через `connection.query()`; при ошибке — `ROLLBACK` на том же соединении, соединение всегда освобождается в `finally`. Применённые записи журнала, не сопоставленные с `_journal.json` по `created_at`, отклоняются (не игнорируются молча). Защита: откат разрешён только для БД с именем `*_test`, иначе требуется `ALLOW_DB_ROLLBACK=confirm`. Документация — `packages/db/README.md`.
 
 ## Фактически выполненные проверки T-102
 
@@ -68,7 +68,7 @@ PR #2 (`feat/step-1-monorepo-skeleton`) содержал T-101 (каркас м�
 | Полный откат | `pnpm db:rollback` | ✅ откатаны все 11 миграций (`remainingApplied: 0`), в `public` нет таблиц/ENUM, расширение `citext` удалено; повторный `migrate` → 11 |
 | Консистентность миграций | `pnpm db:check` | ✅ «Everything's fine» |
 | Дрейф схемы | `pnpm --filter @stalcraft/db generate` | ✅ «No schema changes, nothing to migrate» |
-| Интеграционные тесты | `pnpm test:db` (`vitest run`) | ✅ 2 файла, **52/52 теста пройдены** (migrations 8, integrity 44) |
+| Интеграционные тесты | `pnpm test:db` (`vitest run`) | ✅ 2 файла, **57/57 тестов пройдены** (migrations 13, integrity 44) |
 | Typecheck всего воркспейса | `pnpm typecheck` | ✅ exit 0, все пакеты (включая `@stalcraft/db`) |
 | Production-сборка web | `pnpm build` | ✅ «Compiled successfully» |
 | `main` не изменялся напрямую | GitHub API `commits/main` | ✅ head `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050` (merge PR #2) |

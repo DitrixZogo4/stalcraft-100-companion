@@ -1,9 +1,14 @@
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeDbClient, type DbClient } from "../src/client.ts";
 import {
   applyMigrations,
   assertRollbackAllowed,
   countAppliedMigrations,
+  migrationsFolder,
   readJournal,
   rollbackMigrations,
 } from "../src/migrations.ts";
@@ -12,6 +17,7 @@ import {
   EXPECTED_MIGRATION_COUNT,
   EXPECTED_TABLE_COUNT,
   getPublicTableNames,
+  getTestDatabaseUrl,
   REVISION_TABLES,
   resetTestDatabase,
 } from "./helpers.ts";
@@ -21,6 +27,19 @@ async function countRows(client: DbClient, table: string): Promise<number> {
     `select count(*)::text as count from "${table}"`,
   );
   return Number(result.rows[0]?.count ?? 0);
+}
+
+function createTempMigrationsFolder(): string {
+  const dir = mkdtempSync(join(tmpdir(), "stalcraft-migrations-"));
+  cpSync(migrationsFolder, dir, { recursive: true });
+  return dir;
+}
+
+async function countIdleInTransaction(client: DbClient): Promise<number> {
+  const result = await client.pool.query<{ count: number }>(
+    "select count(*)::int as count from pg_stat_activity where datname = current_database() and state = 'idle in transaction'",
+  );
+  return result.rows[0]?.count ?? -1;
 }
 
 async function countTriggers(client: DbClient, name: string): Promise<number> {
@@ -210,5 +229,227 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(await getPublicTableNames(client)).toHaveLength(EXPECTED_TABLE_COUNT);
     expect(await countRows(client, "sources")).toBe(1);
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
+  });
+
+  describe("rollback atomicity, connection handling and journal mapping", () => {
+    it("runs a rollback step on a single dedicated connection inside one transaction", async () => {
+      const tempFolder = createTempMigrationsFolder();
+      try {
+        await client.pool.query("create table public._rollback_probe (pid int not null)");
+        const downPath = join(tempFolder, "down", "0010_seed_manual_owner_observation.down.sql");
+        writeFileSync(
+          downPath,
+          readFileSync(downPath, "utf8") +
+            "\nINSERT INTO public._rollback_probe (pid) VALUES (pg_backend_pid());\n",
+        );
+
+        let hookPid = -1;
+        const result = await rollbackMigrations(client, {
+          steps: 1,
+          migrationsFolder: tempFolder,
+          onBeforeCommit: async (connection) => {
+            const pidResult = await connection.query<{ pid: number }>(
+              "select pg_backend_pid() as pid",
+            );
+            const connectionPid = pidResult.rows[0]!.pid;
+            hookPid = connectionPid;
+
+            // The down SQL and the journal deletion are visible on this very
+            // connection, inside the still-open transaction.
+            const probe = await connection.query<{ pid: number }>(
+              "select pid from public._rollback_probe",
+            );
+            expect(probe.rows).toHaveLength(1);
+            expect(probe.rows[0]!.pid).toBe(connectionPid);
+
+            const ownJournal = await connection.query<{ count: number }>(
+              "select count(*)::int as count from drizzle.__drizzle_migrations",
+            );
+            expect(ownJournal.rows[0]!.count).toBe(EXPECTED_MIGRATION_COUNT - 1);
+
+            // Another connection must not see the uncommitted changes.
+            const other = await client.pool.connect();
+            try {
+              const otherJournal = await other.query<{ count: number }>(
+                "select count(*)::int as count from drizzle.__drizzle_migrations",
+              );
+              expect(otherJournal.rows[0]!.count).toBe(EXPECTED_MIGRATION_COUNT);
+              const otherProbe = await other.query<{ count: number }>(
+                "select count(*)::int as count from public._rollback_probe",
+              );
+              expect(otherProbe.rows[0]!.count).toBe(0);
+            } finally {
+              other.release();
+            }
+          },
+        });
+
+        expect(hookPid).toBeGreaterThan(0);
+        expect(result.rolledBack).toEqual(["0010_seed_manual_owner_observation"]);
+        expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
+
+        // After COMMIT both the objects and the journal row are gone.
+        expect(await countRows(client, "sources")).toBe(0);
+        expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 1);
+        const probeAfter = await client.pool.query<{ pid: number }>(
+          "select pid from public._rollback_probe",
+        );
+        expect(probeAfter.rows).toHaveLength(1);
+        expect(probeAfter.rows[0]!.pid).toBe(hookPid);
+
+        // The connection was returned to the pool.
+        expect(client.pool.idleCount).toBe(client.pool.totalCount);
+        expect(client.pool.waitingCount).toBe(0);
+        expect(await countIdleInTransaction(client)).toBe(0);
+
+        await client.pool.query("drop table public._rollback_probe");
+        await applyMigrations(client);
+        expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
+        expect(await countRows(client, "sources")).toBe(1);
+      } finally {
+        rmSync(tempFolder, { recursive: true, force: true });
+      }
+    });
+
+    it("rolls back DDL, DML and journal changes when the down SQL fails", async () => {
+      const tempFolder = createTempMigrationsFolder();
+      try {
+        const downPath = join(tempFolder, "down", "0010_seed_manual_owner_observation.down.sql");
+        writeFileSync(
+          downPath,
+          [
+            'ALTER TABLE "sources" DISABLE TRIGGER "sources_protect_seed_trg";',
+            `DELETE FROM "sources" WHERE "code" = 'manual_owner_observation';`,
+            'DROP TABLE IF EXISTS "checklist_items";',
+            "DO $$ BEGIN RAISE EXCEPTION 'forced rollback failure'; END $$;",
+            'ALTER TABLE "sources" ENABLE TRIGGER "sources_protect_seed_trg";',
+          ].join("\n") + "\n",
+        );
+
+        await expect(
+          rollbackMigrations(client, { steps: 1, migrationsFolder: tempFolder }),
+        ).rejects.toThrow(/forced rollback failure/);
+
+        // The original schema, data, trigger state and journal are untouched.
+        const tablesAfter = await getPublicTableNames(client);
+        expect(tablesAfter).toHaveLength(EXPECTED_TABLE_COUNT);
+        expect(tablesAfter).toContain("checklist_items");
+        expect(await countRows(client, "sources")).toBe(1);
+        const seed = await client.pool.query<{ is_active: boolean }>(
+          "select is_active from sources where code = 'manual_owner_observation'",
+        );
+        expect(seed.rows[0]?.is_active).toBe(true);
+        const trigger = await client.pool.query<{ tgenabled: string }>(
+          "select tgenabled::text as tgenabled from pg_trigger where tgname = 'sources_protect_seed_trg'",
+        );
+        expect(trigger.rows[0]?.tgenabled).toBe("O");
+        expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
+
+        // The transaction was rolled back and the connection was released.
+        expect(await countIdleInTransaction(client)).toBe(0);
+        expect(client.pool.idleCount).toBe(client.pool.totalCount);
+        expect(client.pool.waitingCount).toBe(0);
+        await expect(client.pool.query("select 1")).resolves.toBeDefined();
+      } finally {
+        rmSync(tempFolder, { recursive: true, force: true });
+      }
+    });
+
+    it("rolls back down SQL and the journal deletion together when an error occurs after DELETE", async () => {
+      const tempFolder = createTempMigrationsFolder();
+      try {
+        const downPath = join(tempFolder, "down", "0010_seed_manual_owner_observation.down.sql");
+        writeFileSync(
+          downPath,
+          [
+            'ALTER TABLE "sources" DISABLE TRIGGER "sources_protect_seed_trg";',
+            `DELETE FROM "sources" WHERE "code" = 'manual_owner_observation';`,
+            'ALTER TABLE "sources" ENABLE TRIGGER "sources_protect_seed_trg";',
+            'DROP TABLE IF EXISTS "checklist_items";',
+          ].join("\n") + "\n",
+        );
+
+        await expect(
+          rollbackMigrations(client, {
+            steps: 1,
+            migrationsFolder: tempFolder,
+            onBeforeCommit: async () => {
+              throw new Error("forced failure after journal delete");
+            },
+          }),
+        ).rejects.toThrow(/forced failure after journal delete/);
+
+        // Down SQL changes (seed deletion, dropped table) and the journal row
+        // deletion were all part of the same transaction and were rolled back.
+        expect(await getPublicTableNames(client)).toHaveLength(EXPECTED_TABLE_COUNT);
+        expect(await getPublicTableNames(client)).toContain("checklist_items");
+        expect(await countRows(client, "sources")).toBe(1);
+        expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
+        const trigger = await client.pool.query<{ tgenabled: string }>(
+          "select tgenabled::text as tgenabled from pg_trigger where tgname = 'sources_protect_seed_trg'",
+        );
+        expect(trigger.rows[0]?.tgenabled).toBe("O");
+        expect(await countIdleInTransaction(client)).toBe(0);
+        expect(client.pool.idleCount).toBe(client.pool.totalCount);
+        expect(client.pool.waitingCount).toBe(0);
+      } finally {
+        rmSync(tempFolder, { recursive: true, force: true });
+      }
+    });
+
+    it("releases the connection after a failed rollback even with a one-connection pool", async () => {
+      const tempFolder = createTempMigrationsFolder();
+      const singlePool = new pg.Pool({ connectionString: getTestDatabaseUrl(), max: 1 });
+      try {
+        const downPath = join(tempFolder, "down", "0010_seed_manual_owner_observation.down.sql");
+        writeFileSync(
+          downPath,
+          `DO $$ BEGIN RAISE EXCEPTION 'forced single-connection failure'; END $$;\n`,
+        );
+        const singleClient = { pool: singlePool } as unknown as DbClient;
+
+        await expect(
+          rollbackMigrations(singleClient, { steps: 1, migrationsFolder: tempFolder }),
+        ).rejects.toThrow(/forced single-connection failure/);
+
+        // If the connection had leaked, the pool would be exhausted and this
+        // query would hang until timeout.
+        expect(singlePool.totalCount).toBe(1);
+        expect(singlePool.idleCount).toBe(1);
+        expect(singlePool.waitingCount).toBe(0);
+        const check = await singlePool.query<{ ok: number }>("select 1 as ok");
+        expect(check.rows[0]?.ok).toBe(1);
+        expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
+        expect(await countRows(client, "sources")).toBe(1);
+      } finally {
+        await singlePool.end();
+        rmSync(tempFolder, { recursive: true, force: true });
+      }
+    });
+
+    it("refuses to roll back when an applied migration has no matching journal entry", async () => {
+      const unknownWhen = 9999999999999;
+      await client.pool.query(
+        "insert into drizzle.__drizzle_migrations (hash, created_at) values ($1, $2)",
+        ["unknown-migration-hash", unknownWhen],
+      );
+      try {
+        await expect(rollbackMigrations(client, { steps: 1 })).rejects.toThrow(
+          new RegExp(`created_at=${unknownWhen} has no matching entry`),
+        );
+
+        // Nothing was rolled back and the schema is unchanged.
+        expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT + 1);
+        expect(await getPublicTableNames(client)).toHaveLength(EXPECTED_TABLE_COUNT);
+        expect(await countRows(client, "sources")).toBe(1);
+        expect(await countIdleInTransaction(client)).toBe(0);
+        expect(client.pool.idleCount).toBe(client.pool.totalCount);
+      } finally {
+        await client.pool.query("delete from drizzle.__drizzle_migrations where created_at = $1", [
+          unknownWhen,
+        ]);
+      }
+      expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
+    });
   });
 });
