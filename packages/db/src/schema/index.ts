@@ -7,3 +7,4 @@ export * from "./guides.ts";
 export * from "./characters.ts";
 export * from "./reward_claims.ts";
 export * from "./claims.ts";
+export * from "./auth.ts";

@@ -7,6 +7,19 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "bootstrap": "tsx src/scripts/bootstrap-owner.ts"
+  },
+  "dependencies": {
+    "@node-rs/argon2": "2.2.2",
+    "@stalcraft/db": "workspace:*",
+    "@stalcraft/shared": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "tsx": "4.23.16",
+    "vitest": "5.1.2"
   }
 }
