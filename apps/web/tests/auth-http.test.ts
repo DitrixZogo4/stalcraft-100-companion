@@ -72,6 +72,8 @@ async function waitForServer(
   child: ChildProcess | null,
   getLogs: () => string,
   timeoutMs = 30_000,
+  probePath = "/login",
+  acceptStatus: (status: number) => boolean = (status) => status < 500,
 ): Promise<void> {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
@@ -79,8 +81,8 @@ async function waitForServer(
       throw new Error(`Next server exited early with code ${child.exitCode}. Logs://n${getLogs()}`);
     }
     try {
-      const response = await fetch(`${url}/login`);
-      if (response.status < 500) {
+      const response = await fetch(`${url}${probePath}`);
+      if (acceptStatus(response.status)) {
         return;
       }
     } catch {
@@ -104,6 +106,8 @@ function stopServer(child: ChildProcess | null): void {
 
 async function startNextServer(
   extraEnv: Record<string, string | undefined>,
+  probePath = "/login",
+  acceptStatus: (status: number) => boolean = (status) => status < 500,
 ): Promise<{ url: string; child: ChildProcess; getLogs: () => string }> {
   const port = await getFreePort();
   const url = `http://127.0.0.1:${port}`;
@@ -132,7 +136,7 @@ async function startNextServer(
     logs += chunk.toString("utf8");
   });
   const getLogs = () => logs;
-  await waitForServer(url, child, getLogs);
+  await waitForServer(url, child, getLogs, 30_000, probePath, acceptStatus);
   return { url, child, getLogs };
 }
 
@@ -664,6 +668,98 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
     } finally {
       stopServer(unconfigured.child);
     }
+  });
+
+  it("serves a public health check without a session and sets Cache-Control: no-store", async () => {
+    const health = await fetch(`${baseUrl}/api/health`, { redirect: "manual" });
+    expect(health.status).toBe(200);
+    expect(health.headers.get("cache-control")).toBe("no-store");
+    expect(await health.json()).toEqual({ status: "ok" });
+    expect(extractSetCookie(health, SESSION_COOKIE_NAME)).toBeNull();
+
+    // Public: no session required, even with an invalid session cookie.
+    const withInvalidCookie = await fetch(`${baseUrl}/api/health`, {
+      headers: cookieHeader("invalid-session-token"),
+      redirect: "manual",
+    });
+    expect(withInvalidCookie.status).toBe(200);
+    expect(await withInvalidCookie.json()).toEqual({ status: "ok" });
+  });
+
+  it("returns 503 with a neutral payload when PostgreSQL is unreachable", async () => {
+    const deadPort = await getFreePort();
+    const brokenDbUrl = `postgresql://postgres:topsecret@127.0.0.1:${deadPort}/secret_db_name`;
+    const broken = await startNextServer(
+      { DATABASE_URL: brokenDbUrl },
+      "/api/health",
+      (status) => status > 0,
+    );
+    try {
+      const response = await fetch(`${broken.url}/api/health`, { redirect: "manual" });
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const text = await response.text();
+      expect(JSON.parse(text)).toEqual({ status: "error" });
+      const lower = text.toLowerCase();
+      for (const forbidden of [
+        "postgres",
+        "127.0.0.1",
+        "topsecret",
+        "secret_db_name",
+        "econnrefused",
+        "select",
+        "stack",
+        "password",
+        "database",
+        String(deadPort),
+      ]) {
+        expect(lower).not.toContain(forbidden.toLowerCase());
+      }
+      const logs = broken.getLogs().toLowerCase();
+      for (const forbidden of ["topsecret", "secret_db_name", "econnrefused", "password"]) {
+        expect(logs).not.toContain(forbidden);
+      }
+    } finally {
+      stopServer(broken.child);
+    }
+  });
+
+  it("renders the base layout and project stub for an authenticated owner, with logout and CSRF intact", async () => {
+    await clearAttempts();
+    const login = await loginJson();
+    expect(login.status).toBe(200);
+    const token = extractSetCookie(login, SESSION_COOKIE_NAME);
+    if (!token) throw new Error("No session token");
+    issuedTokens.push(token);
+
+    const home = await fetch(`${baseUrl}/`, { headers: cookieHeader(token) });
+    expect(home.status).toBe(200);
+    const html = await home.text();
+    expect(html).toContain('class="app-shell"');
+    expect(html).toContain('class="app-header"');
+    expect(html).toContain("STALCRAFT 100% Companion");
+    expect(html).toContain("Статус разработки");
+    expect(html).toContain("Игровые модули ещё разрабатываются");
+    expect(html).toContain(OWNER_EMAIL);
+    expect(html).toContain(OWNER_DISPLAY_NAME);
+    expect(html).toContain('action="/api/auth/logout"');
+    expect(html).toMatch(new RegExp(`name="${CSRF_FIELD_NAME}" value="[^"]+"`));
+
+    // Logout still requires CSRF and revokes the session.
+    const logoutNoCsrf = await postJson("/api/auth/logout", {}, cookieHeader(token));
+    expect(logoutNoCsrf.status).toBe(403);
+    const meStill = await fetch(`${baseUrl}/api/auth/me`, { headers: cookieHeader(token) });
+    expect(meStill.status).toBe(200);
+
+    const csrf = await getCsrfToken();
+    const logout = await postJson(
+      "/api/auth/logout",
+      { [CSRF_FIELD_NAME]: csrf },
+      cookieHeader(token),
+    );
+    expect(logout.status).toBe(200);
+    const meAfter = await fetch(`${baseUrl}/api/auth/me`, { headers: cookieHeader(token) });
+    expect(meAfter.status).toBe(401);
   });
 
   it("does not log passwords, session tokens, hashes or the auth secret", async () => {

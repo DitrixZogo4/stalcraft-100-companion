@@ -16,15 +16,52 @@ body {
   color: #e6edf3;
 }
 
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.app-header {
+  border-bottom: 1px solid #1a2430;
+  background: #0d131b;
+}
+
+.app-header-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 1rem;
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: 1rem 1.5rem;
+}
+
+.app-brand {
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.app-subtitle {
+  font-size: 0.85rem;
+  color: #8a9bab;
+}
+
+.app-content {
+  flex: 1;
+  width: 100%;
+}
+
 .page {
   max-width: 48rem;
   margin: 0 auto;
-  padding: 4rem 1.5rem;
+  padding: clamp(1.75rem, 5vw, 3.5rem) 1.5rem;
 }
 
 .page h1 {
   margin: 0 0 1rem;
-  font-size: 2rem;
+  font-size: clamp(1.75rem, 4vw, 2.25rem);
   line-height: 1.2;
 }
 
@@ -32,6 +69,57 @@ body {
   margin: 0;
   color: #9fb0c0;
   line-height: 1.6;
+}
+
+.hero-card {
+  padding-bottom: 1.75rem;
+  border-bottom: 1px solid #1a2430;
+}
+
+.eyebrow {
+  margin: 0 0 0.5rem !important;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #60a5fa !important;
+}
+
+.lead {
+  font-size: 1.02rem;
+}
+
+.info-card {
+  margin-top: 1.5rem;
+  padding: 1.25rem 1.5rem;
+  border: 1px solid #1f2a37;
+  border-radius: 0.75rem;
+  background: #111821;
+}
+
+.info-card h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.info-card p + p {
+  margin-top: 0.6rem;
+}
+
+@media (max-width: 640px) {
+  .app-header-inner {
+    padding: 0.85rem 1rem;
+  }
+
+  .page {
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+
+  .info-card {
+    padding: 1rem 1.1rem;
+  }
 }
 
 .auth-page {
