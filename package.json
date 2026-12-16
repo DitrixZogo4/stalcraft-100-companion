@@ -5,7 +5,7 @@
   "description": "STALCRAFT 100% Companion — monorepo (stage 1 skeleton)",
   "packageManager": "pnpm@12.29.0",
   "engines": {
-    "node": ">=26.0.0"
+    "node": ">=26.15.0 <27"
   },
   "scripts": {
     "dev": "pnpm --filter @stalcraft/web dev",

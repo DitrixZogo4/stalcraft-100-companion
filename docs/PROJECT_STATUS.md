@@ -32,7 +32,7 @@
 ## Что сделано в этапе 1 (PR #2)
 
 1. **Каркас монорепозитория (T-101).**
-   - Корень: `package.json` (`packageManager: pnpm@12.29.0`, `engines.node >= 26.0.0`, скрипты `dev`/`build`/`start`/`worker:dev`/`worker:start`/`typecheck`), `pnpm-workspace.yaml` (`apps/*`, `packages/*`), `pnpm-lock.yaml`, `tsconfig.base.json` (строгий TypeScript), `.nvmrc` и `.node-version` (`26.15.0`), `.gitignore`.
+   - Корень: `package.json` (`packageManager: pnpm@12.29.0`, `engines.node >= 26.15.0 <27`, скрипты `dev`/`build`/`start`/`worker:dev`/`worker:start`/`typecheck`), `pnpm-workspace.yaml` (`apps/*`, `packages/*`), `pnpm-lock.yaml`, `tsconfig.base.json` (строгий TypeScript), `.nvmrc` и `.node-version` (`26.15.0`), `.gitignore` (все `.env*`, кроме шаблонов `!.env.example`, `!.env.*.example`).
    - `apps/web` (`@stalcraft/web`): Next.js 16.5.2 (App Router, Turbopack), React 19.3.1, `app/layout.tsx`, `app/page.tsx` (заглушка), `app/globals.css`, `next.config.ts` (`reactStrictMode`, `transpilePackages` для `@stalcraft/*`), `tsconfig.json`.
    - `apps/worker` (`@stalcraft/worker`): точка входа `src/index.ts` — стартовая JSON-строка в stdout; запуск `node src/index.ts` (Node 26 исполняет `.ts` нативно), `dev` — `node --watch`.
    - `packages/shared`, `packages/core`, `packages/db`, `packages/sources`, `packages/map`, `packages/ui`: пакеты воркспейса с `exports: { ".": "./src/index.ts" }`, `tsconfig.json` и заглушкой `src/index.ts`.

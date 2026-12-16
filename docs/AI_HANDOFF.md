@@ -22,7 +22,7 @@
 
 ### 1.2. Каркас монорепозитория (T-101)
 
-- Корень: `package.json` (`packageManager: pnpm@12.29.0`, `engines.node >= 26.0.0`, скрипты `dev`/`build`/`start`/`worker:dev`/`worker:start`/`typecheck`, devDependency `typescript: 6.0.3`), `pnpm-workspace.yaml` (`apps/*`, `packages/*`), `pnpm-lock.yaml`, `tsconfig.base.json` (строгий TypeScript), `.nvmrc` и `.node-version` (`26.15.0`), `.gitignore`.
+- Корень: `package.json` (`packageManager: pnpm@12.29.0`, `engines.node >= 26.15.0 <27`, скрипты `dev`/`build`/`start`/`worker:dev`/`worker:start`/`typecheck`, devDependency `typescript: 6.0.3`), `pnpm-workspace.yaml` (`apps/*`, `packages/*`), `pnpm-lock.yaml`, `tsconfig.base.json` (строгий TypeScript), `.nvmrc` и `.node-version` (`26.15.0`), `.gitignore` (все `.env*`, кроме шаблонов `!.env.example`, `!.env.*.example`).
 - `apps/web` (`@stalcraft/web`): Next.js 16.5.2 (App Router, Turbopack), React/React-DOM 19.3.1; `app/layout.tsx` (метаданные из `APP_NAME`, `lang="ru"`), `app/page.tsx` (минимальная страница-заглушка без игровых функций), `app/globals.css`, `next.config.ts` (`reactStrictMode: true`, `transpilePackages` для `@stalcraft/*`), `tsconfig.json`; `AGENTS.md` сгенерирован `next dev` (Next 16.5) и включён в коммит, чтобы дерево оставалось чистым.
 - `apps/worker` (`@stalcraft/worker`): `src/index.ts` — минимальная точка входа, печатает JSON `{"service":"stalcraft-worker","event":"startup","startedAt":...}`; `dev` — `node --watch src/index.ts`, `start` — `node src/index.ts` (Node 26 исполняет `.ts` нативно), `tsconfig.json` (NodeNext).
 - `packages/shared`, `packages/core`, `packages/db`, `packages/sources`, `packages/map`, `packages/ui`: каждый пакет — `package.json` (`type: module`, `exports: { ".": "./src/index.ts" }`, скрипт `typecheck`), `tsconfig.json` (наследует `tsconfig.base.json`) и `src/index.ts` с константой-заглушкой. В `apps/web` подключён только `@stalcraft/shared`.
@@ -32,13 +32,22 @@
 
 Фактически выполнена на Node.js 26.15.0 / pnpm 12.29.0 / Next.js 16.5.2 / React 19.3.1 / TypeScript 6.0.3. Все три обязательные команды (`typecheck`, `next build`, `next dev`) успешны; блокеров совместимости TS 6.0.3 с Next.js 16.5.2 нет, переход на TS 7 не требовался.
 
+### 1.4. Точечные исправления по ревью PR #2
+
+ChatGPT подтвердил корректность T-101 и T-109 и указал два замечания; оба исправлены в ветке `feat/step-1-monorepo-skeleton` (новый коммит в PR #2):
+
+1. **`.gitignore`:** вместо `.env*.local` добавлены правила `.env`, `.env.*`, `!.env.example`, `!.env.*.example` — обычные файлы окружения игнорируются, шаблоны `.example` можно хранить в Git (проверено `git check-ignore`).
+2. **`engines.node`:** в корневом `package.json` `>=26.0.0` → `>=26.15.0 <27` — согласовано с `.nvmrc`/`.node-version` (`26.15.0`); упоминания диапазона обновлены в `README.md`, `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md`.
+
+Версии Node, Next.js, React, TypeScript не менялись; `pnpm-lock.yaml` не менялся. Повторно выполнены `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm build` — все успешны.
+
 ## 2. Какие файлы созданы / изменены (PR #2)
 
 | Файл | Действие | Назначение |
 |---|---|---|
-| `.gitignore` | создан | Игнор `node_modules/`, `.pnpm-store/`, `.next/`, `out/`, `dist/`, `coverage/`, `*.tsbuildinfo`, `next-env.d.ts`, `.env*.local`, служебных файлов ОС |
+| `.gitignore` | создан | Игнор `node_modules/`, `.pnpm-store/`, `.next/`, `out/`, `dist/`, `coverage/`, `*.tsbuildinfo`, `next-env.d.ts`, всех `.env`/`.env.*` с исключениями `!.env.example`, `!.env.*.example`, служебных файлов ОС |
 | `.nvmrc`, `.node-version` | созданы | Фиксация Node.js `26.15.0` |
-| `package.json` | создан | Корневой манифест воркспейса, `packageManager: pnpm@12.29.0`, `engines.node >= 26.0.0`, общие скрипты |
+| `package.json` | создан | Корневой манифест воркспейса, `packageManager: pnpm@12.29.0`, `engines.node >= 26.15.0 <27`, общие скрипты |
 | `pnpm-workspace.yaml` | создан | Workspace `apps/*`, `packages/*` (+ автоматически добавленный pnpm `minimumReleaseAgeExclude` для `next@16.5.2` и `@next/*`) |
 | `pnpm-lock.yaml` | создан | Lockfile (точные версии зависимостей) |
 | `tsconfig.base.json` | создан | Строгие настройки TS (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `noUnusedLocals`, `noUnusedParameters` и др.), `target ES2023`, `moduleResolution Bundler`, `noEmit` |
@@ -99,7 +108,7 @@
 
 1. **Границы объёма:** в PR только синхронизация документации после утверждения этапа 0, каркас монорепозитория (T-101) и проверка тулинга (T-109); нет миграций, БД, аутентификации, Docker, CI, MinIO, pg-boss, игровых функций и игровых данных.
 2. **Документы:** T-014/T-015 → `done`, этап 0 завершён, этап 1 текущий; ADR-0014…0028 и ADR-0030…0033 → `accepted`, ADR-0003/0006/0007/0008/0011/0012 не изменены; ADR-0004/0005 (`superseded`/`amended`) не изменены; T-307 и T-608 добавлены как будущие проверки без реализации.
-3. **Структура и настройки:** `apps/web`, `apps/worker`, `packages/{shared,core,db,sources,map,ui}` соответствуют `ARCHITECTURE.md` §2; `engines.node >= 26.0.0`, `.nvmrc`/`.node-version` = `26.15.0`, `packageManager: pnpm@12.29.0`; строгий `tsconfig.base.json`; версии в `pnpm-lock.yaml`; `next-env.d.ts` в `.gitignore`.
+3. **Структура и настройки:** `apps/web`, `apps/worker`, `packages/{shared,core,db,sources,map,ui}` соответствуют `ARCHITECTURE.md` §2; `engines.node >= 26.15.0 <27` (согласовано с `.nvmrc`/`.node-version` = `26.15.0`), `packageManager: pnpm@12.29.0`; строгий `tsconfig.base.json`; версии в `pnpm-lock.yaml`; `next-env.d.ts` и все `.env*` (кроме `!.env.example`, `!.env.*.example`) в `.gitignore`.
 4. **Проверка T-109:** достаточность фактических прогонов `pnpm typecheck`, `pnpm build`, `next dev` (HTTP 200) и `pnpm worker:start` на Node 26.15.0 / Next.js 16.5.2 / TypeScript 6.0.3; отсутствие необходимости в TS 7.
 5. **Процесс:** `main` не изменялся напрямую; PR #2 открыт в `main` и не смержен; секретов, игровых данных и выдуманных фактов нет.
 

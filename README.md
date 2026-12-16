@@ -34,7 +34,7 @@ packages/
   ui/         @stalcraft/ui      — UI-компоненты (позже)
 ```
 
-Требования: **Node.js 26 LTS** (`engines.node >= 26.0.0`, `.nvmrc`/`.node-version` → `26.15.0`) и **pnpm 12.29.0** (`packageManager`). Точные версии зафиксированы в `pnpm-lock.yaml`.
+Требования: **Node.js 26 LTS** (`engines.node >= 26.15.0 <27`, `.nvmrc`/`.node-version` → `26.15.0`) и **pnpm 12.29.0** (`packageManager`). Точные версии зафиксированы в `pnpm-lock.yaml`.
 
 ```bash
 pnpm install            # установка зависимостей воркспейса
