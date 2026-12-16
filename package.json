@@ -19,7 +19,11 @@
     "db:migrate": "pnpm --filter @stalcraft/db migrate",
     "db:rollback": "pnpm --filter @stalcraft/db rollback",
     "db:verify": "pnpm --filter @stalcraft/db verify",
-    "test:db": "pnpm --filter @stalcraft/db test"
+    "test:db": "pnpm --filter @stalcraft/db test",
+    "auth:bootstrap": "pnpm --filter @stalcraft/core bootstrap",
+    "test:core": "pnpm --filter @stalcraft/core test",
+    "test:web": "pnpm --filter @stalcraft/web test",
+    "test": "pnpm test:db && pnpm test:core && pnpm test:web"
   },
   "devDependencies": {
     "typescript": "6.0.3"

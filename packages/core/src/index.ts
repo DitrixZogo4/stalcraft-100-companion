@@ -1,5 +1,14 @@
 /**
- * Domain services placeholder (skeleton).
- * Characters, progress, guides, rewards rules will be implemented in later stages.
+ * Domain services for STALCRAFT 100% Companion.
+ * T-103: private owner authentication (password hashing, sessions, CSRF,
+ * rate limiting, one-time owner bootstrap).
  */
 export const corePackageName = "@stalcraft/core" as const;
+
+export * from "./auth/logging.ts";
+export * from "./auth/validation.ts";
+export * from "./auth/password.ts";
+export * from "./auth/csrf.ts";
+export * from "./auth/sessions.ts";
+export * from "./auth/owner.ts";
+export * from "./auth/login.ts";

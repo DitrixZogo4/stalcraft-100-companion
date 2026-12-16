@@ -24,8 +24,8 @@
 
 - [x] Инициализация `apps/web`, `apps/worker`, `packages/*` (Node.js 26 LTS, Next.js 16.5.x, TypeScript 6.0.3, strict) — T-101, PR #2 объединён в `main` (merge commit `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`)
 - [x] Проверка тулинга: успешные `next dev`, `next build`, `typecheck` на связке Node 26 / Next 16.5 / TS 6.0.3 (T-109) — фактически подтверждено, PR #2 объединён в `main`
-- [x] PostgreSQL 18 + Drizzle, первая миграция ключевых таблиц (включая строгие CHECK с `note`, ревизии с `source_id NOT NULL`, seed `manual_owner_observation`, составные FK историй наград, исторические ссылки, кампании наград) — T-102, PR #3 (на ревью)
-- Приватный доступ одного владельца: email + пароль (Argon2id), серверные сессии, защита всех маршрутов кроме `/login` и `/api/health`
+- [x] PostgreSQL 18 + Drizzle, первая миграция ключевых таблиц (включая строгие CHECK с `note`, ревизии с `source_id NOT NULL`, seed `manual_owner_observation`, составные FK историй наград, исторические ссылки, кампании наград) — T-102, PR #3 объединён в `main` (merge commit `2f0d9c5aa427c4834a75d703a377cfe2d923012d`)
+- [x] Приватный доступ одного владельца: email + пароль (Argon2id), серверные сессии, защита всех маршрутов кроме `/login` и `/api/health` — T-103, PR #4 (на ревью)
 - `/api/health`, базовый layout, страница-заглушка
 - GitHub Actions: lint, typecheck, unit, integration (PostgreSQL 18), build, migrate-check
 - Docker Compose (web, worker, postgres, minio)

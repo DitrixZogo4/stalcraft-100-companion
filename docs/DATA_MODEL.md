@@ -5,6 +5,8 @@
 > **Конвенция ID:** у **каждой** таблицы первичный ключ `id uuid PRIMARY KEY` (UUID v7). Составных первичных ключей нет; естественные уникальности — через `UNIQUE (...)`.
 >
 > **Конвенция ссылок:** полиморфные ссылки без FK запрещены. Используются типизированные nullable FK-колонки + строгие `CHECK`-ограничения, гарантирующие соответствие типа ссылки типу сущности (см. §6, §9, §12).
+>
+> **Дополнение T-103 (ADR-0034):** добавлена операционная таблица `auth_login_attempts` (rate limit входа, §2); игровая модель и остальные таблицы не изменялись.
 
 ## 1. Принципы моделирования
 
@@ -35,6 +37,16 @@
 
 ### `app_settings`
 `id uuid PK`, `key text UNIQUE NOT NULL`, `value jsonb NOT NULL`, `updated_at timestamptz NOT NULL`. Пример будущего флага: `public_readonly_enabled` (по умолчанию `false`).
+
+### `auth_login_attempts` (rate limit входа; добавлено в T-103, ADR-0034)
+| Поле | Тип | Примечание |
+|---|---|---|
+| id | uuid PK | |
+| email | citext NOT NULL | нормализованный email из неудачной попытки входа |
+| ip | text NULL | IP клиента (если известен) |
+| attempted_at | timestamptz NOT NULL DEFAULT now() | время неудачной попытки |
+
+Индексы: `(email, attempted_at DESC)`, `(ip, attempted_at DESC)`. Назначение — защита от перебора паролей (скользящее окно 15 минут: не более 5 неудач на email и 20 на IP; при превышении — `429` + `Retry-After`). Не игровые данные; успешный вход очищает неудачные попытки для email; записи старше 24 часов удаляются лениво. Миграция `0011_auth_rate_limits`.
 
 ## 3. Персонажи и фракционные ветки
 
@@ -661,3 +673,4 @@ ADD CONSTRAINT checklist_items_type_ref_chk CHECK (
 9. **Историческая точность ссылок:** `step_reward_revisions.item_revision_id`, `choice_consequence_revisions.target_*_revision_id`, `reward_items.item_revision_id`, `character_choices.dialogue_node_revision_id`/`dialogue_option_revision_id` — конкретные ревизии; намеренно стабильные ссылки перечислены в §5.1.
 10. **Все FK** имеют явный `ON DELETE`; **все таблицы** имеют `id uuid PRIMARY KEY`; составных PK нет.
 11. **Миграции:** только Drizzle-миграции с ревью; перед применением в проде — автоматический снапшот (`ARCHITECTURE.md` §13).
+12. **`auth_login_attempts` (T-103, ADR-0034):** операционный журнал неудачных попыток входа для rate limit в PostgreSQL; не содержит игровых данных и не ссылается на игровые таблицы.

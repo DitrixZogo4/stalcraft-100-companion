@@ -20,7 +20,7 @@ import {
   changeEventStatusEnum,
 } from "./enums.ts";
 
-const citext = customType<{ data: string }>({
+export const citext = customType<{ data: string }>({
   dataType() {
     return "citext";
   },
