@@ -1,0 +1,1 @@
+# stalcraft-100-companion
