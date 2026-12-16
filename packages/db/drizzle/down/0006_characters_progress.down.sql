@@ -1,0 +1,11 @@
+-- Down migration for 0006_characters_progress.sql
+DROP TABLE IF EXISTS "checklist_items";
+DROP TABLE IF EXISTS "checklists";
+DROP TABLE IF EXISTS "character_step_progress";
+DROP TABLE IF EXISTS "character_quest_status";
+DROP TABLE IF EXISTS "character_markers";
+DROP TABLE IF EXISTS "character_factions";
+DROP TABLE IF EXISTS "character_collectibles";
+DROP TABLE IF EXISTS "character_choices";
+DROP TABLE IF EXISTS "playthroughs";
+DROP TABLE IF EXISTS "characters";

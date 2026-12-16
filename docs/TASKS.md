@@ -30,15 +30,15 @@
 
 | ID | Тип | Задача | Исполнитель | Статус | Критерии приёмки |
 |---|---|---|---|---|---|
-| T-101 | infra | Инициализировать монорепозиторий (`apps/web`, `apps/worker`, `packages/*`) на Node.js 26 LTS, Next.js 16 Active LTS, TypeScript 6.0.3 strict | dev | review | Структура из `ARCHITECTURE.md` §2; `engines`/`.nvmrc` фиксируют Node 26; версии в lockfile. Реализовано в ветке `feat/step-1-monorepo-skeleton` (PR #2), ожидает ревью |
-| T-102 | infra | PostgreSQL 18 + Drizzle + первая миграция ключевых таблиц | dev | todo | Миграция применяется/откатывается; все таблицы с `id uuid PK`; seed-источник `manual_owner_observation`; `source_id NOT NULL`/`RESTRICT` в ревизиях; строгие CHECK `guide_version_items` (включая `note`) / `checklist_items`; составные FK `claim_sources(snapshot_id, source_id)` и `(campaign_revision_id, campaign_id)`; ревизии сущностей и таблицы кампаний наград |
+| T-101 | infra | Инициализировать монорепозиторий (`apps/web`, `apps/worker`, `packages/*`) на Node.js 26 LTS, Next.js 16 Active LTS, TypeScript 6.0.3 strict | dev | done | Структура из `ARCHITECTURE.md` §2; `engines`/`.nvmrc` фиксируют Node 26; версии в lockfile. Реализовано в PR #2 (ветка `feat/step-1-monorepo-skeleton`), объединено в `main` (merge commit `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`) |
+| T-102 | infra | PostgreSQL 18 + Drizzle + первая миграция ключевых таблиц | dev | review | Миграция применяется/откатывается; все таблицы с `id uuid PK`; seed-источник `manual_owner_observation`; `source_id NOT NULL`/`RESTRICT` в ревизиях; строгие CHECK `guide_version_items` (включая `note`) / `checklist_items`; составные FK `claim_sources(snapshot_id, source_id)` и `(campaign_revision_id, campaign_id)`; ревизии сущностей и таблицы кампаний наград. Реализовано в ветке `feat/step-1-postgres-drizzle` (PR #3), ожидает ревью ChatGPT |
 | T-103 | feat | Приватный доступ одного владельца: email + пароль (Argon2id), сессии, защита маршрутов | dev | todo | `password_hash NOT NULL`; все маршруты кроме `/login`, `/api/health` требуют сессию; регистрация закрыта; Passkey отсутствует в v1; тест 401/редиректа |
 | T-104 | feat | `/api/health`, базовый layout, страница-заглушка | dev | todo | Healthcheck 200, страница открывается после входа |
 | T-105 | infra | CI GitHub Actions: lint, typecheck, unit, integration (PostgreSQL 18), build, migrate-check | dev | todo | Workflow зелёный на PR; проверка версий Node/Next/PG |
 | T-106 | infra | Docker Compose (web, worker, postgres, minio) | dev | todo | `docker compose up` поднимает окружение; внешние брокеры отсутствуют |
 | T-107 | test | Базовые unit/integration/smoke E2E тесты | dev | todo | Тесты запускаются в CI |
 | T-108 | infra | Линтер/форматтер/конвенции коммитов; pg-boss и журнал `job_runs` | dev | todo | ESLint/Prettier настроены; тестовое задание pg-boss пишет `job_runs` |
-| T-109 | test | Проверка тулинга: `next dev`, `next build`, `typecheck` на связке Node 26 / Next 16.5.x / TypeScript 6.0.3 | dev | review | Все три команды успешны (фактически выполнено: Node 26.15.0, pnpm 12.29.0, Next.js 16.5.2, React 19.3.1, TypeScript 6.0.3); TS 7 не потребовался; ожидает ревью PR #2 |
+| T-109 | test | Проверка тулинга: `next dev`, `next build`, `typecheck` на связке Node 26 / Next 16.5.x / TypeScript 6.0.3 | dev | done | Все три команды успешны (фактически выполнено: Node 26.15.0, pnpm 12.29.0, Next.js 16.5.2, React 19.3.1, TypeScript 6.0.3); TS 7 не потребовался; реализовано в PR #2, объединено в `main` (merge commit `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`) |
 
 ## Этап 2 — Источники, достоверность, импорт
 

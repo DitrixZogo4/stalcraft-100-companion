@@ -2,7 +2,7 @@
 
 Веб-приложение — компаньон для полного (100%) прохождения **STALCRAFT: X**: пошаговые гайды по сюжетным и побочным заданиям, ветвления диалогов и последствия выборов, тайники и коллекционные предметы с привязкой к интерактивной карте, центр бесплатных наград и промокодов, мониторинг изменений игры и персональный чек-лист прохождения для каждого персонажа.
 
-> **Статус:** этап 0 завершён — архитектура ревизии 4 утверждена владельцем (ADR-0014…ADR-0028, ADR-0030…ADR-0033 — `accepted`), PR #1 объединён в `main` (merge commit `b31fd4c156`). Идёт этап 1: каркас монорепозитория (T-101) и проверка тулинга (T-109) выполнены в ветке `feat/step-1-monorepo-skeleton` (PR #2, ожидает ревью). Игровые модули, БД-миграции и аутентификация ещё не добавлены.
+> **Статус:** этап 0 завершён — архитектура ревизии 4 утверждена владельцем (ADR-0014…ADR-0028, ADR-0030…ADR-0033 — `accepted`), PR #1 объединён в `main` (merge commit `b31fd4c156`). Этап 1: каркас монорепозитория (T-101) и проверка тулинга (T-109) объединены в `main` (PR #2, merge commit `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`). Задача T-102 (PostgreSQL 18 + Drizzle, первая схема БД, миграции, seed и интеграционные тесты) реализована в ветке `feat/step-1-postgres-drizzle` (PR #3, ожидает ревью). Игровые модули и аутентификация ещё не добавлены; игровых данных нет (кроме служебного seed-источника `manual_owner_observation`).
 
 ## Документация
 
@@ -28,7 +28,7 @@ apps/
 packages/
   shared/     @stalcraft/shared  — общие константы и типы
   core/       @stalcraft/core    — доменные сервисы (позже)
-  db/         @stalcraft/db      — схема БД и Drizzle (позже)
+  db/         @stalcraft/db      — PostgreSQL 18 + Drizzle ORM: схема, миграции, клиент БД, интеграционные тесты
   sources/    @stalcraft/sources — адаптеры источников (позже)
   map/        @stalcraft/map     — карта и маркеры (позже)
   ui/         @stalcraft/ui      — UI-компоненты (позже)
@@ -44,15 +44,32 @@ pnpm start              # next start (apps/web)
 pnpm worker:start       # запуск воркера: node src/index.ts (apps/worker)
 pnpm worker:dev         # запуск воркера в watch-режиме
 pnpm typecheck          # tsc --noEmit во всех пакетах (pnpm -r --if-present typecheck)
+
+# База данных (требуется PostgreSQL 18 и заполненный .env — см. ниже)
+pnpm db:verify          # проверка подключения к PostgreSQL 18 (без вывода секретов)
+pnpm db:generate        # сгенерировать новую Drizzle-миграцию по изменению схемы
+pnpm db:check           # проверка консистентности миграций
+pnpm db:migrate         # применить миграции из packages/db/drizzle
+pnpm db:rollback        # откатить миграции (-- --steps N — последние N; только *_test или ALLOW_DB_ROLLBACK=confirm)
+pnpm test:db            # интеграционные тесты на реальном PostgreSQL 18 (TEST_DATABASE_URL, имя БД *_test)
 ```
 
 Строгий TypeScript задан в `tsconfig.base.json` (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `noUnusedLocals`, `noUnusedParameters` и др.); пакеты импортируются через `workspace:*`, исходники пакетов подключаются в Next через `transpilePackages`.
+
+## База данных (этап 1, T-102)
+
+- **СУБД и доступ:** PostgreSQL 18 (проверено на 18.7) + Drizzle ORM 0.45.4 (адаптер `node-postgres`), драйвер `pg` 8.23.1, Drizzle Kit 0.31.11. UI и другие пакеты работают с БД только через `@stalcraft/db`.
+- **Окружение:** скопируйте `.env.example` → `.env` и задайте `DATABASE_URL` (приложение/миграции) и `TEST_DATABASE_URL` (одноразовая БД, имя обязательно заканчивается на `_test`). Файл `.env` в Git не попадает; строка подключения и пароль никогда не логируются.
+- **Схема:** 59 таблиц строго по `docs/DATA_MODEL.md` (ревизия 4), у каждой `id uuid PRIMARY KEY`; все 13 таблиц ревизий — `source_id NOT NULL` + `ON DELETE RESTRICT`. Таблицы будущих этапов (`media_assets`, `marker_media`, `monitor_jobs`, `job_runs`, `review_items`, `audit_log`, `backup_runs`, `export_jobs`) в T-102 не создавались.
+- **Миграции:** `packages/db/drizzle/0000_extensions_and_enums` … `0010_seed_manual_owner_observation` — 11 логических блоков (ENUM/расширения → core → контент → карта → кампании наград → гайды → персонажи/прогресс → награды персонажей → claims/доказательства → CHECK/триггеры → seed `manual_owner_observation`). Единственная запись-семя — источник `manual_owner_observation` со значениями из `DATA_MODEL.md` §4.
+- **Откат:** Drizzle Kit не делает автоматический down, поэтому для каждой миграции есть `packages/db/drizzle/down/<tag>.down.sql`, а `pnpm db:rollback` на каждом шаге берёт выделенное соединение (`pool.connect()`) и выполняет `BEGIN` → down-SQL → удаление строки из `drizzle.__drizzle_migrations` → `COMMIT` только на нём (при ошибке — `ROLLBACK` на том же соединении, соединение всегда освобождается). Несопоставленные записи журнала — ошибка, а не молчаливый пропуск. Откат разрешён только для БД `*_test` (для остальных — только с явным `ALLOW_DB_ROLLBACK=confirm`). Подробности — [`packages/db/README.md`](packages/db/README.md).
+- **Тесты:** `pnpm test:db` — 57 интеграционных тестов на реальном PostgreSQL 18.7: применение/повторное применение/частичный и полный откат, атомарность отката и освобождение соединений, сопоставление журнала, seed, `source_id NOT NULL`/`RESTRICT`, CHECK `guide_version_items` P1–P7/N1–N13, CHECK `checklist_items`, составной FK снимка, составные FK историй наград, `character_choices`, исторические ссылки, неизменяемость, статусная машина, доказательность claims.
 
 ## Стек (проверено 2026-12-16)
 
 - **Runtime:** Node.js 26.15.x LTS — текущая поддерживаемая линия проекта (`engines.node >= 26.15.0 <27`, зафиксировано в `.nvmrc`/`.node-version`; Node.js 24 текущей конфигурацией не поддерживается)
 - **Приложение:** Next.js 16 Active LTS (16.5.x), React 19, TypeScript 6.0.3 (совместимость с Next.js 16.5.2 подтверждена проверками T-109: `next dev`, `next build`, `typecheck`; переход на TS 7 — только отдельным решением после проверки), Tailwind CSS 4
-- **Данные:** PostgreSQL 18, Drizzle ORM, pg-boss (единственная очередь — на PostgreSQL), S3-совместимое хранилище
+- **Данные:** PostgreSQL 18 (18.7), Drizzle ORM 0.45.4 + `pg` 8.23.1, pg-boss (единственная очередь — на PostgreSQL; подключается в T-108), S3-совместимое хранилище
 - **Карта:** MapLibre GL JS (движок), источник карты — отдельная сущность с лицензией и атрибуцией
 - **API:** REST `/api/v1` + Zod + OpenAPI; тесты — Vitest 5, Playwright 1.66
 - **Доступ (MVP):** один владелец, email + пароль, приватный доступ; Passkey и гостевой просмотр — в будущем
