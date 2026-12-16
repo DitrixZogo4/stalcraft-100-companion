@@ -86,6 +86,7 @@
 | `actionlint 1.7.12` по `.github/workflows/ci.yml` | ✅ exit 0, замечаний нет |
 | Docker Hub API: `node:26.15.0-bookworm-slim`, `golang:1.24.8-alpine`, `alpine:3.22`, `postgres:18` | ✅ теги существуют; у `postgres:18` проверены `PGDATA=/var/lib/postgresql/18/docker`, `VOLUME /var/lib/postgresql` |
 | Архив MinIO `github.com/minio/minio/archive/9e49d5e7….tar.gz` | ✅ доступен (24 МБ), SHA-256 `45521908307306e925c98d629e1c17d78c8b72b6ee242b1bfb1409f7d8ee5841` |
+| Сборка MinIO из исходников + S3 smoke (локально) | ✅ Go 1.24.8 + архив `9e49d5e7…` + `CGO_ENABLED=0 go build -tags kqueue -trimpath -ldflags "-s -w"` (≈4 мин 47 с на Windows); MinIO запущен, `/minio/health/live` OK, `curl --aws-sigv4 "aws:amz:us-east-1:s3"`: PUT bucket → 200, PUT object → 200, GET object → `minio-smoke-persisted` |
 | `pnpm typecheck` | ✅ exit 0, все пакеты |
 | `pnpm build` | ✅ «Compiled successfully»; маршруты `/`, `/login`, `/api/auth/{login,logout,me}`, `/api/health`; `Proxy`; создаётся `.next/standalone` |
 | Локальный standalone web: `node apps/web/.next/standalone/apps/web/server.js` (env `PORT=3106`, `DATABASE_URL` на PostgreSQL 18.7, `AUTH_SECRET`) | ✅ `GET /api/health` → `200`, `Cache-Control: no-store`, `{"status":"ok"}`; `GET /login` → `200` |
@@ -98,7 +99,7 @@
 ### Не выполнено в текущем окружении (нет Docker-демона)
 
 - `docker compose up --build` / реальная сборка образов `web`, `worker`, `minio`; healthcheck PostgreSQL и MinIO в контейнерах; HTTP-запрос к web из контейнера; сохранение данных в volumes после `docker compose down` и повторного `up`. Причина: в окружении не установлен Docker (ни CLI, ни Desktop, ни сервис). Все доступные без демона проверки выполнены (см. таблицу); финальная проверка `docker compose up --build` требуется на машине с Docker/в ревью.
-- Сборка MinIO из исходников локально не запускалась (нужен Go/Docker; команда взята из официального `Makefile` MinIO; архив и версия Go закреплены).
+- Docker-образы и `docker compose up --build` локально не запускались (нет Docker-демона); при этом сборка MinIO из исходников и S3-команды проверены локально на реальном MinIO (см. таблицу).
 
 ### Запланировано (не выполнено)
 

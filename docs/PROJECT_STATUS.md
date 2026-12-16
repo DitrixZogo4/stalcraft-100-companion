@@ -88,6 +88,7 @@
 | Production-сборка | `pnpm build` | ✅ «Compiled successfully»; маршруты `/`, `/login`, `/api/auth/{login,logout,me}`, `/api/health`; `Proxy`; создаётся `.next/standalone` |
 | Standalone-сервер web (локально, без Docker) | `node apps/web/.next/standalone/apps/web/server.js` с env `PORT=3106`, `DATABASE_URL` на тестовую PostgreSQL 18.7, `AUTH_SECRET` | ✅ `GET /api/health` → `200`, `Cache-Control: no-store`, `{"status":"ok"}`; `GET /login` → `200` |
 | Worker | `node apps/worker/src/index.ts` (spawn, ожидание 1.5 с) | ✅ процесс остаётся запущенным, печатает startup JSON |
+| MinIO из исходников + S3 API (локально, без Docker) | Go 1.24.8, архив `9e49d5e7…`, `CGO_ENABLED=0 go build -tags kqueue -trimpath -ldflags "-s -w"`; запуск MinIO и `curl --aws-sigv4 "aws:amz:us-east-1:s3"` | ✅ сборка успешна; `/minio/health/live` OK; PUT bucket → 200; PUT object → 200; GET object → `minio-smoke-persisted` |
 | Тесты web | `pnpm test:web` | ✅ **18/18** (production `next build` + `next start`) |
 | Все тесты | `pnpm test` | ✅ **86/86** (57 db + 11 core + 18 web) на PostgreSQL 18.7 |
 | `main` не изменялся напрямую | GitHub API `commits/main` | ✅ head `d8afdf4b2dcb94a1d218557ad0c2c544c4b30872` (merge PR #6) |
@@ -96,7 +97,7 @@
 ### Что не удалось выполнить в текущем окружении (честно)
 
 - **Docker-демон отсутствует**, поэтому локально не выполнялись: `docker compose up --build`, реальная сборка образов `web`/`worker`/`minio`, проверка healthcheck PostgreSQL и MinIO в контейнерах, HTTP-запрос к web из контейнера, сохранение данных в volumes после `docker compose down`/повторного `up`. Для этого добавлен job `docker-smoke` в GitHub Actions (на `ubuntu-latest` с Docker), который выполняет эти проверки в CI. Локально проверены `docker compose config` (включая `host_ip: 127.0.0.1`), YAML/actionlint, теги образов, SHA-256 архива MinIO, standalone web, worker, typecheck/build/тесты. Вместо этого проверены: `docker compose config` (standalone Compose v5.8.1), существование тегов базовых образов, SHA-256 архива MinIO, локальный запуск standalone-сервера Next.js и worker, а также полный набор тестов/typecheck/build.
-- Сборка MinIO из исходников локально не запускалась (нужен Docker/Go; команда сборки взята из официального `Makefile` MinIO, архив и Go-версия закреплены). Первая сборка образа MinIO в Docker ожидаемо занимает несколько минут (загрузка Go-модулей и компиляция).
+- Сборка MinIO из исходников проверена локально: Go 1.24.8 + закреплённый архив `9e49d5e7…` → `CGO_ENABLED=0 go build -tags kqueue -trimpath -ldflags "-s -w"` успешно собрал MinIO (~4 мин 47 с на Windows); на реальном MinIO проверены healthcheck `/minio/health/live` и S3-команды из CI (`curl --aws-sigv4 "aws:amz:us-east-1:s3"`: PUT bucket → 200, PUT object → 200, GET object → `minio-smoke-persisted`). Первая сборка образа MinIO в Docker ожидаемо занимает несколько минут (загрузка Go-модулей и компиляция).
 
 ## Запланированные (ещё не выполненные) задачи
 
