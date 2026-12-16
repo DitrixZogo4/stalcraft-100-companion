@@ -2,7 +2,7 @@
 
 Веб-приложение — компаньон для полного (100%) прохождения **STALCRAFT: X**: пошаговые гайды по сюжетным и побочным заданиям, ветвления диалогов и последствия выборов, тайники и коллекционные предметы с привязкой к интерактивной карте, центр бесплатных наград и промокодов, мониторинг изменений игры и персональный чек-лист прохождения для каждого персонажа.
 
-> **Статус:** этап 0 завершён — архитектура ревизии 4 утверждена владельцем (ADR-0014…ADR-0028, ADR-0030…ADR-0033 — `accepted`), PR #1 объединён в `main` (merge commit `b31fd4c156`). Этап 1: T-101 и T-109 объединены в `main` (PR #2, merge commit `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`), T-102 объединена в `main` (PR #3, merge commit `2f0d9c5aa427c4834a75d703a377cfe2d923012d`), T-103 объединена в `main` (PR #4, merge commit `9a073b53f4aa9671b19452ca2f8d033eb865a9dc`). Задача T-104 (`/api/health`, базовый layout и главная страница-заглушка) реализована в ветке `feat/step-1-health-layout` (PR #5, ожидает ревью). Игровые модули ещё не добавлены; игровых данных нет (кроме служебного seed-источника `manual_owner_observation`).
+> **Статус:** этап 0 завершён — архитектура ревизии 4 утверждена владельцем (ADR-0014…ADR-0028, ADR-0030…ADR-0033 — `accepted`), PR #1 объединён в `main` (merge commit `b31fd4c156`). Этап 1: T-101 и T-109 объединены в `main` (PR #2, merge commit `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`), T-102 объединена в `main` (PR #3, merge commit `2f0d9c5aa427c4834a75d703a377cfe2d923012d`), T-103 объединена в `main` (PR #4, merge commit `9a073b53f4aa9671b19452ca2f8d033eb865a9dc`), T-104 объединена в `main` (PR #5, merge commit `781a6d0f7e81f15d9578c38368efa53923dc3d6f`). Задача T-105 (CI GitHub Actions: typecheck + build, migrate-check и тесты на PostgreSQL 18) реализована в ветке `feat/step-1-github-actions-ci` (PR #6, ожидает ревью). Игровые модули ещё не добавлены; игровых данных нет (кроме служебного seed-источника `manual_owner_observation`).
 
 ## Документация
 
@@ -90,6 +90,31 @@ pnpm auth:bootstrap     # одноразовое создание единств
 - **Базовый layout** (`apps/web/app/layout.tsx`): `lang="ru"`, сохранены metadata и тёмная тема; шапка с названием проекта, область основного содержимого, адаптивные отступы; без фиктивных разделов и неработающих ссылок.
 - **Главная страница** (`apps/web/app/page.tsx`): по-прежнему доступна только после проверки сессии через `validateSessionToken` (без сессии → редирект на `/login`); показывает назначение приложения, статус разработки, сообщение о том, что игровые модули ещё разрабатываются, данные вошедшего владельца и рабочую форму выхода с CSRF. Поведение `/login`, logout, сессий и CSRF не изменялось.
 - **Тесты:** `pnpm test:web` — 18 HTTP-тестов на production-сборке Next.js, включая health-check (200/`no-store`/публичность без cookie и с невалидной cookie), отказ БД (`503`, нейтральный JSON, отсутствие утечек в теле и логах на отдельном сервере с недоступной БД), таймаут зависшего подключения (fake PostgreSQL: зависший `SELECT 1` и молчащий startup — `503` в пределах времени, сокеты закрыты, повторы не накапливают соединения), layout/заглушку и сохранность logout/CSRF. Всего **86** интеграционных тестов на PostgreSQL 18.7 (57 db + 11 core + 18 web).
+
+## CI (этап 1, T-105)
+
+Workflow: [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Триггеры — `pull_request` в `main` и `push` в `main`; права `contents: read`; параллельные запуски одной ветки отменяются (`concurrency`). Секреты не используются: PostgreSQL-сервис эфемерный, внутри CI включена `trust`-аутентификация только для localhost-контейнера; в репозитории нет реальных паролей/токенов.
+
+| Job | Что проверяет |
+|---|---|
+| `typecheck-build` | `pnpm install --frozen-lockfile`; проверка версий (Node.js 26.15.x из `.nvmrc`, pnpm 12.29.0, Next.js 16.5.2); `pnpm typecheck`; `pnpm build` |
+| `migrate-check` (PostgreSQL 18) | сервис-контейнер `postgres:18` с health-check; ожидание готовности и проверка `postgresMajor = 18` через `pnpm db:verify`; `pnpm db:check`; проверка дрейфа схемы (`drizzle-kit generate` не должен менять `packages/db/drizzle`); `pnpm db:migrate` на чистой БД; сверка `appliedMigrations` с числом записей `_journal.json` |
+| `tests` (PostgreSQL 18) | сервис-контейнер `postgres:18`; готовность и версия PG; `pnpm test` — наборы `test:db` (57), `test:core` (11), `test:web` (18, production `next build` + `next start`) на реальной PostgreSQL 18 |
+
+**Lint:** ESLint/Prettier в проекте ещё не настроены (задача T-108), поэтому фиктивной lint-проверки в CI нет. Для подключения потребуется: ESLint 9 + `@eslint/js` + `typescript-eslint` (и правила для Next/React), конфигурация `eslint.config.*`, скрипт `pnpm lint` и отдельный шаг/джоб в workflow. **Unit-тесты:** отдельного unit-only набора/скрипта пока нет (задача T-107); текущие наборы `pnpm test` включают unit-level проверки (Argon2id, CSRF и др.) и интеграционные тесты на PostgreSQL 18 и запускаются в job `tests`.
+
+Локальный эквивалент CI (нужна PostgreSQL 18 и заполненный `.env`):
+
+```bash
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm build
+pnpm db:check
+pnpm --filter @stalcraft/db generate   # не должен менять packages/db/drizzle
+pnpm db:migrate                        # на чистой БД (DATABASE_URL)
+pnpm db:verify                         # postgresMajor: 18, appliedMigrations = числу миграций
+pnpm test                              # db + core + web на TEST_DATABASE_URL (*_test)
+```
 
 ## Стек (проверено 2026-12-16)
 

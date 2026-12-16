@@ -2,119 +2,112 @@
 
 > Обновляется после каждого этапа. Предназначен для независимой проверки ChatGPT через GitHub и для продолжения работы следующим исполнителем.
 
-**Дата:** 2026-12-16 (этап 1 — `/api/health`, базовый layout и главная страница-заглушка, T-104; исправлено замечание ревью PR #5 по таймауту health-check)
-**Этап:** 1 — каркас проекта, приватный доступ и CI (T-101, T-109, T-102, T-103 объединены в `main`; T-104 — на ревью; T-105…T-108 впереди)
-**Ветка:** `feat/step-1-health-layout` (от `main` `9a073b53f4aa9671b19452ca2f8d033eb865a9dc`)
-**Pull Request:** [#5](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/5) — `feat/step-1-health-layout` → `main` (открыт, ожидает ревью ChatGPT; не смержен)
+**Дата:** 2026-12-16 (этап 1 — CI GitHub Actions, T-105)
+**Этап:** 1 — каркас проекта, приватный доступ и CI (T-101, T-109, T-102, T-103, T-104 объединены в `main`; T-105 — на ревью; T-106…T-108 впереди)
+**Ветка:** `feat/step-1-github-actions-ci` (от `main` `781a6d0f7e81f15d9578c38368efa53923dc3d6f`)
+**Pull Request:** [#6](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/6) — `feat/step-1-github-actions-ci` → `main` (открыт, ожидает ревью ChatGPT; не смержен)
 
 ## 1. Что выполнено
 
-### 1.1. Health endpoint `GET /api/health`
+### 1.1. Workflow `.github/workflows/ci.yml` (T-105)
 
-Файл: `apps/web/app/api/health/route.ts`.
+- **Триггеры:** `pull_request` в `main` и `push` в `main`. `permissions: contents: read`. `concurrency` с `cancel-in-progress: true` для одной ветки. Таймауты job'ов 20/20/30 минут.
+- **Секреты:** в workflow и репозитории нет реальных секретов/паролей/токенов. PostgreSQL-сервисы эфемерные (только внутри job, порт localhost), доступ через `POSTGRES_HOST_AUTH_METHOD: trust`, строки подключения без пароля; `db:verify`/`db:migrate` логируют только redacted-target (без логина/пароля).
+- **Job `typecheck-build`** (`ubuntu-latest`):
+  1. `actions/checkout@v4`;
+  2. `pnpm/action-setup@v4` с `version: 12.29.0`, `run_install: false`;
+  3. `actions/setup-node@v4` с `node-version-file: .nvmrc` (26.15.0) и `cache: pnpm`;
+  4. `pnpm install --frozen-lockfile`;
+  5. проверка версий: Node.js `26.15.x` (`process.versions.node`), pnpm ровно `12.29.0`, Next.js ровно `16.5.2` (из `apps/web/node_modules/next/package.json`);
+  6. `pnpm typecheck`;
+  7. `pnpm build`.
+- **Job `migrate-check`** (`ubuntu-latest`, PostgreSQL 18):
+  - сервис-контейнер `postgres:18` с `POSTGRES_USER: postgres`, `POSTGRES_DB: stalcraft_migrate_test`, `POSTGRES_HOST_AUTH_METHOD: trust`, порт `5432:5432`, health-check `pg_isready -U postgres -d stalcraft_migrate_test` (`--health-interval 5s --health-timeout 5s --health-retries 12`);
+  - `DATABASE_URL=postgresql://postgres@127.0.0.1:5432/stalcraft_migrate_test`;
+  - шаг ожидания готовности и проверки версии: цикл (30 попыток × 2 с) с `pnpm db:verify`, проверка `"postgresMajor":18`;
+  - `pnpm db:check`;
+  - проверка дрейфа схемы: `pnpm --filter @stalcraft/db generate`, затем `git status --porcelain -- packages/db/drizzle` должен быть пуст (если `generate` создал/изменил файлы миграций — job падает);
+  - `pnpm db:migrate` на чистой БД;
+  - проверка применённых миграций: `pnpm db:verify` → `migrationsTableExists:true` и `appliedMigrations` равно числу записей `packages/db/drizzle/meta/_journal.json` (сейчас 12).
+- **Job `tests`** (`ubuntu-latest`, PostgreSQL 18):
+  - сервис-контейнер `postgres:18` (`POSTGRES_DB: stalcraft_test`, `trust`, health-check);
+  - `DATABASE_URL` и `TEST_DATABASE_URL` = `postgresql://postgres@127.0.0.1:5432/stalcraft_test` (имя оканчивается на `_test` — требование guard'а отката и тестовых helpers);
+  - шаг ожидания готовности/версии `postgresMajor:18`;
+  - `pnpm test` — один запуск всех существующих наборов: `test:db` (57), `test:core` (11), `test:web` (18; production `next build` + `next start`). Дублирования нет: отдельные `test:db`/`test:core`/`test:web` в workflow не запускаются.
+- **Lint — анализ объёма (фиктивная проверка не добавлялась):** в проекте нет ESLint/Prettier и скрипта `lint` (задача T-108). Для подключения нужно: ESLint 9 + `@eslint/js` + `typescript-eslint` (при необходимости правила Next/React), `eslint.config.*`, скрипт `pnpm lint` и отдельный шаг/job в workflow. До T-108 lint в CI отсутствует осознанно.
+- **Unit-тесты — фактическое состояние:** отдельного unit-only набора/скрипта пока нет (задача T-107). В job `tests` запускается `pnpm test`; наборы включают unit-level проверки (Argon2id, CSRF, проверка сессий и др.) и интеграционные тесты на PostgreSQL 18. После T-107 сюда добавляется отдельный unit-job без дублирования существующих наборов.
+- **Документация:** `README.md` (раздел «CI», таблица job'ов, локальный эквивалент CI, статус), `docs/TASKS.md` (T-104 → `done` с merge commit `781a6d0f7e81f15d9578c38368efa53923dc3d6f`; T-105 → `review`), `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md`, `docs/ARCHITECTURE.md` (строка CI/CD приведена к фактическому workflow). Новых ADR нет.
 
-- **Публичность:** endpoint доступен без сессии. Он уже был явно разрешён в `apps/web/proxy.ts` через `PUBLIC_HEALTH_PATH` (`/api/health`); proxy и защита остальных маршрутов не изменялись. Публичных диагностических endpoints сверх `/api/health` нет.
-- **Проверка БД:** `GET` вызывает `checkDatabaseHealth()` из `@stalcraft/db/client` (`packages/db/src/client.ts`, `HEALTH_CHECK_TIMEOUT_MS = 3000`): создаётся выделенное короткоживущее соединение `pg.Client` (общий пул приложения не используется) с `SELECT 1` и pg-native ограничениями времени — `connectionTimeoutMillis` (connect + startup handshake), серверный `statement_timeout` (PostgreSQL сам отменяет запрос, backend-запрос не остаётся висеть), `query_timeout` (клиентский таймаут чтения при зависшем сервере), плюс общий предохранитель на 3 с, вызывающий `client.end()` (в pg при активном запросе/подключении принудительно уничтожает сокет); `client.end()` всегда вызывается в `finally`, фоновые ошибки клиента перехватываются no-op `error`-листенером. `Promise.race` без отмены запроса больше не используется; таймаут не оставляет зависших запросов/сокетов и не занимает ресурсы общего пула.
-- **Ответы:** при успехе — HTTP `200`, JSON `{"status":"ok"}`; при любой ошибке (недоступная БД, ошибка подключения, отсутствие/некорректный `DATABASE_URL`, таймаут) — HTTP `503`, JSON `{"status":"error"}`. Любые исключения перехватываются в `GET` — необработанных ошибок и утечек нет.
-- **Заголовки:** оба ответа всегда содержат `Cache-Control: no-store`; `dynamic = "force-dynamic"` исключает статическую оптимизацию.
-- **Отсутствие утечек:** тело ответа содержит только `status`; наружу не попадают адрес/имя БД, SQL, текст исключения, stack trace, версии сервера, секреты или иные внутренние сведения. В логах при ошибке — только нейтральное событие `{"service":"stalcraft-web","event":"health_check_failed"}` без текста ошибки и параметров подключения.
-
-### 1.2. Базовый layout и главная страница
-
-- **`apps/web/app/layout.tsx`:** сохранены `lang="ru"`, `metadata` (`title: APP_NAME`, `description`) и тёмная тема. Добавлен минимальный общий каркас: `app-shell` (flex-колонка на всю высоту), шапка `app-header` с названием проекта (`APP_NAME`) и коротким подзаголовком, область основного содержимого `app-content`. Без навигации, фиктивных разделов, неработающих ссылок и декоративных функций.
-- **`apps/web/app/globals.css`:** добавлены стили каркаса (`.app-shell`, `.app-header`, `.app-header-inner`, `.app-brand`, `.app-subtitle`, `.app-content`), карточек главной (`.hero-card`, `.eyebrow`, `.lead`, `.info-card`) и адаптивные отступы (`clamp`, медиазапрос `max-width: 640px`); существующая тёмная палитра и стили форм/страницы входа сохранены.
-- **`apps/web/app/page.tsx`:** остаётся защищённой — читает cookie сессии, проверяет её через `validateSessionToken` (существующая проверка по БД), без сессии → `redirect("/login")`. Показывает назначение приложения (100% прохождение STALCRAFT: X: гайды, ветвления диалогов, карта, награды, чек-лист), блок «Статус разработки» (этап 1: инфраструктура работает; игровые модули ещё разрабатываются, гайдов/заданий/карты/наград пока нет), данные вошедшего владельца (`displayName`, `email`) и рабочую форму выхода `POST /api/auth/logout` со скрытым CSRF-токеном (`CSRF_FIELD_NAME`).
-- Поведение `/login`, logout, сессий и CSRF не изменялось; проверка сессии осталась прежней (`validateSessionToken`).
-
-### 1.3. Исправление по ревью PR #5 (таймаут health-check)
-
-**Замечание:** прежняя реализация использовала `Promise.race()` с таймаутом 3 с, но не отменяла исходный `db.pool.query("select 1")` — при зависшем подключении запрос оставался ожидающим внутри пула, повторные health-check могли накапливать такие запросы.
-
-**Исправлено:** добавлена `checkDatabaseHealth()` в `packages/db/src/client.ts` на выделенном `pg.Client` с pg-native таймаутами (`connectionTimeoutMillis`, `statement_timeout`, `query_timeout`) и общим дедлайном через `client.end()`; общий пул и его архитектура не изменялись, остальные запросы не затронуты. Внешний контракт `/api/health` сохранён: `200 {"status":"ok"}` / `503 {"status":"error"}`, `Cache-Control: no-store`, без внутренних данных в ответе и логах.
-
-**Новый тест (`apps/web/tests/auth-http.test.ts`, +1 → 18):** fake PostgreSQL-сервер на raw TCP: (1) режим `stall-query` — завершает startup-handshake (AuthenticationOk, ParameterStatus, BackendKeyData, ReadyForQuery), получает `SELECT 1` (`queryCount >= 1`) и не отвечает; health возвращает `503` за ~3 с (проверяется `>= 1500` и `< 6000` мс), после ответа все сокеты закрыты (`openSockets = 0`), повторный запрос не накапливает соединения (`totalConnections = 2`, `openSockets = 0`); (2) режим `silent` — TCP принимается, startup не отвечает; `503` в пределах времени, сокеты закрыты; в логах сервера только `health_check_failed` без деталей ошибок/URL/имени БД. Существующие тесты успешного health, `ECONNREFUSED`, авторизации, сессий и CSRF сохранены.
-
-### 1.4. Тесты (реальный PostgreSQL 18.7) — 86/86
-
-- **`apps/web/tests/auth-http.test.ts` — 18/18** (было 14, добавлено 3 теста T-104 + 1 тест таймаута по ревью, против production-сборки `next build` + `next start`):
-  1. `GET /api/health` без cookie → `200`, `Cache-Control: no-store`, JSON `{"status":"ok"}`, без Set-Cookie; с невалидной cookie тоже `200` (публичность, без редиректа/401).
-  2. Отказ БД: отдельный production-сервер (`startNextServer`) с `DATABASE_URL`, указывающим на закрытый локальный порт → `GET /api/health` возвращает `503`, `Cache-Control: no-store`, JSON `{"status":"error"}`; тело ответа не содержит `postgres`, `127.0.0.1`, порт, имя БД, пароль, `ECONNREFUSED`, `select`, `stack`, `password`, `database`; в логах сервера нет секретов/имени БД/ошибки подключения. Для старта такого сервера `waitForServer`/`startNextServer` получили параметры `probePath` и `acceptStatus` (проба `/api/health`, принимается любой HTTP-ответ).
-  3. Layout/заглушка: вход → `GET /` с валидной сессией → `200`, HTML содержит `app-shell`, `app-header`, название, «Статус разработки», «Игровые модули ещё разрабатываются», email/displayName владельца, форму выхода с CSRF-токеном; logout без CSRF → `403` (сессия остаётся валидной, `/api/auth/me` → `200`), logout с CSRF → `200` и `/api/auth/me` → `401`.
-  - Таймаут зависшего PostgreSQL: fake TCP-сервер (режимы `stall-query` и `silent`) — `503` в пределах времени, `queryCount >= 1` в режиме зависшего `SELECT 1`, сокеты закрыты после ответа, повторы не накапливают соединения (`openSockets = 0`), в логах нет деталей ошибок/URL/имени БД.
-  - Существующие тесты по-прежнему покрывают: `/` без сессии → редирект на `/login`, `401` для приватных API, login/logout/CSRF/сессии/rate limit/доверенный IP/узкий matcher Proxy и отсутствие секретов/IP/email в логах.
-- **`packages/core/tests/auth.test.ts` — 11/11** (без изменений).
-- **`packages/db/tests` — 57/57** (без изменений).
-- Итого **86/86** тестов на PostgreSQL 18.7 (57 db + 11 core + 18 web).
-
-### 1.5. Документация
-
-- `docs/TASKS.md`: T-103 → `done` с merge commit PR #4 `9a073b53f4aa9671b19452ca2f8d033eb865a9dc`; T-104 → `review` (реализовано в ветке `feat/step-1-health-layout`, PR #5).
-- `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md`, `README.md`: актуализированы (PR #4 объединён; убраны устаревшие утверждения об открытом PR #4; описаны health endpoint, его публичность, отсутствие утечек, layout/заглушка, тесты 86/86; добавлен раздел об исправлении таймаута health-check).
-- ADR не изменялись; новых ADR не потребовалось (health-check соответствует `ARCHITECTURE.md` §11/§14 и существующему `PUBLIC_HEALTH_PATH`, layout/страница — T-104 без архитектурных изменений). ADR-0034 остаётся `proposed`.
-
-## 2. Какие файлы созданы / изменены (PR #5)
+## 2. Какие файлы созданы / изменены (PR #6)
 
 | Файл | Действие | Назначение |
 |---|---|---|
-| `apps/web/app/api/health/route.ts` | создан | Публичный `GET /api/health`: `checkDatabaseHealth()`, 200/503, `Cache-Control: no-store`, нейтральные ответы и логи |
-| `packages/db/src/client.ts` | изменён | `checkDatabaseHealth()` / `HEALTH_CHECK_TIMEOUT_MS`: выделенный `pg.Client` с pg-native таймаутами и принудительным `end()` (по ревью PR #5) |
-| `apps/web/app/layout.tsx` | изменён | Базовый каркас: `app-shell`, шапка с названием, `app-content`; сохранены `lang="ru"`, metadata, тёмная тема |
-| `apps/web/app/page.tsx` | изменён | Защищённая главная: назначение приложения, статус разработки, сообщение о разработке игровых модулей, владелец, logout с CSRF |
-| `apps/web/app/globals.css` | изменён | Стили каркаса/карточек/адаптивности без изменения тёмной палитры |
-| `apps/web/tests/auth-http.test.ts` | изменён | +4 HTTP-теста (health 200/no-store/публичность, 503 при недоступной БД без утечек, таймаут зависшего fake PostgreSQL без зависших сокетов, layout/заглушка/logout/CSRF); параметры `probePath`/`acceptStatus` для тестового сервера |
-| `README.md`, `docs/TASKS.md`, `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md` | изменены | Актуализация статуса (PR #4 объединён, T-104 на ревью), описание health/layout/тестов |
+| `.github/workflows/ci.yml` | создан | CI: `typecheck-build`, `migrate-check` (PostgreSQL 18), `tests` (PostgreSQL 18) |
+| `README.md` | изменён | Статус (PR #5 объединён, T-105 на ревью), раздел «CI», локальный эквивалент CI, ограничения lint/unit |
+| `docs/TASKS.md` | изменён | T-104 → `done` (merge commit PR #5), T-105 → `review` (PR #6) |
+| `docs/PROJECT_STATUS.md` | изменён | Статус T-105, описание workflow, таблица фактических проверок, оставшиеся задачи |
+| `docs/AI_HANDOFF.md` | изменён | Этот документ |
+| `docs/ARCHITECTURE.md` | изменён | Строка CI/CD соответствует фактическому workflow (lint — после T-108) |
 
-Секреты, `.env`, игровые данные, новые миграции, CI, Docker, pg-boss, аутентификация/CSRF-изменения в PR #5 отсутствуют. `main` напрямую не изменялся.
+Код приложения, зависимости, lockfile, миграции и тесты не изменялись. `main` напрямую не изменялся.
 
 ## 3. Какие решения приняты
 
-- **Health-check использует существующий DB client** (`getDb()` из `apps/web/lib/auth.ts`), без новой инфраструктуры и без новых публичных endpoints.
-- **Таймаут health-check** — `checkDatabaseHealth()` на выделенном `pg.Client` с `connectionTimeoutMillis` + `statement_timeout` + `query_timeout` и общим дедлайном через `client.end()`; общий пул не затрагивается, зависших запросов/сокетов не остаётся; `Promise.race` без отмены не используется.
-- **Нейтральные ответы и логи:** только `{"status":"ok"|"error"}` и событие `health_check_failed` без деталей; никаких версий/имён БД/SQL/исключений.
-- **Проверка отказа БД в тестах** — без mock: отдельный production-сервер Next.js с `DATABASE_URL` на закрытый порт; это проверяет реальное поведение route handler, включая отсутствие утечек в теле и логах.
-- **Layout минимальный:** шапка + контент + адаптивные отступы; никаких фиктивных разделов/ссылок/игровых данных; структура готова для будущих модулей.
-- **Новых ADR нет:** T-104 не меняет архитектуру; ADR-0034 не менялся и остаётся `proposed`.
+- **Три независимых job'а** (`typecheck-build`, `migrate-check`, `tests`) — наглядный статус проверок, параллельное выполнение; каждый job делает `pnpm install --frozen-lockfile` (кэш pnpm через `actions/setup-node`).
+- **PostgreSQL 18** — официальный образ `postgres:18`, health-check `pg_isready`, аутентификация `trust` только для эфемерного localhost-контейнера (без паролей/секретов); готовность и версия дополнительно проверяются через `pnpm db:verify` (`postgresMajor:18`).
+- **migrate-check** проверяет: консистентность миграций (`db:check`), отсутствие дрейфа схемы (`drizzle-kit generate` + `git status`), применение на чистой БД (`db:migrate`) и соответствие `appliedMigrations` журналу; rollback/атомарность отката уже покрыты тестами `packages/db` (`test:db`), поэтому в migrate-check не дублируются.
+- **Тесты** запускаются одним `pnpm test` (db → core → web) в job `tests`; отдельные наборы в workflow не дублируются. `test:web` сам выполняет production-сборку Next.js для `next start` (существующее поведение теста), поэтому `pnpm build` в `typecheck-build` проверяет сборку независимо от тестов.
+- **Версии:** Node.js 26.15.x (`.nvmrc`), pnpm 12.29.0 (`packageManager`), Next.js 16.5.2 — проверяются явными assert-командами в job `typecheck-build`; PostgreSQL major 18 — в обоих PG-job'ах.
+- **Lint и unit-only** не имитируются: lint — T-108 (описан объём настройки), unit-only набор — T-107 (существующие наборы уже запускаются в `pnpm test`).
 
 ## 4. Проверки: что реально выполнено
 
-Окружение: Node.js **v26.15.0**, pnpm **12.29.0**, TypeScript **6.0.3**, Next.js **16.5.2**, React **19.3.1**, PostgreSQL **18.7** (локальный кластер `127.0.0.1:55432`, БД `stalcraft_test`), `@node-rs/argon2` **2.2.2**, `zod` **4.6.7**, Drizzle ORM **0.45.4**, Drizzle Kit **0.31.11**, драйвер `pg` **8.23.1**, `tsx` 4.23.16, Vitest 5.1.2.
+Окружение: Node.js **v26.15.0**, pnpm **12.29.0**, TypeScript **6.0.3**, Next.js **16.5.2**, React **19.3.1**, PostgreSQL **18.7** (локальный кластер `127.0.0.1:55432`), `@node-rs/argon2` 2.2.2, `zod` 4.6.7, Drizzle ORM 0.45.4, Drizzle Kit 0.31.11, драйвер `pg` 8.23.1, Vitest 5.1.2.
 
-| Команда | Результат |
+| Команда / проверка | Результат |
 |---|---|
+| `npx --yes yaml-lint .github/workflows/ci.yml` | ✅ «YAML Lint successful» |
+| `actionlint 1.7.12` по `.github/workflows/ci.yml` | ✅ exit 0, замечаний нет |
 | `pnpm install --frozen-lockfile` | ✅ lockfile актуален |
+| Проверка версий (assert-команды как в workflow) | ✅ Node.js 26.15.0, pnpm 12.29.0, Next.js 16.5.2 |
 | `pnpm typecheck` | ✅ exit 0, все пакеты |
-| `pnpm build` | ✅ «Compiled successfully»; маршруты `ƒ /`, `ƒ /login`, `ƒ /api/auth/login`, `ƒ /api/auth/logout`, `ƒ /api/auth/me`, `ƒ /api/health`; `ƒ Proxy (Middleware)` |
-| `pnpm test:core` | ✅ 1 файл, **11/11** |
-| `pnpm test:web` | ✅ 1 файл, **18/18** (production Next server) |
-| `pnpm test:db` | ✅ 2 файла, **57/57** |
-| `pnpm test` | ✅ **86/86** (db → core → web последовательно) |
+| `pnpm build` | ✅ «Compiled successfully»; маршруты `/`, `/login`, `/api/auth/{login,logout,me}`, `/api/health`; `Proxy (Middleware)` |
 | `pnpm db:check` | ✅ «Everything's fine» |
-| `main` не изменялся напрямую | ✅ head `main` = `9a073b53f4aa9671b19452ca2f8d033eb865a9dc` (merge PR #4); изменения T-104 — только в ветке `feat/step-1-health-layout` |
+| `pnpm --filter @stalcraft/db generate` + diff `packages/db/drizzle` | ✅ «No schema changes, nothing to migrate», файлы не изменены |
+| Симуляция `migrate-check` на чистой БД `stalcraft_migrate_test` (PostgreSQL 18.7) | ✅ `db:verify` → `postgresMajor:18`; `db:migrate` → `appliedMigrations:12`; `db:verify` → `migrationsTableExists:true`, `appliedMigrations:12` = 12 записей `_journal.json` |
+| `TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/stalcraft_test pnpm test` | ✅ 57 db + 11 core + 18 web = **86/86** |
+| `main` не изменялся напрямую | ✅ head `main` = `781a6d0f7e81f15d9578c38368efa53923dc3d6f` (merge PR #5); изменения T-105 — только в ветке `feat/step-1-github-actions-ci` |
+
+> Сам workflow на GitHub Actions ещё не запускался (файл появляется в `main` только после merge PR #6; на PR #6 он запустится, если GitHub включит workflow из ветки PR — для `pull_request` workflow берётся из merge-коммита/ветки PR). Локально проверены YAML/actionlint и все шаги workflow на реальной PostgreSQL 18.7.
 
 ### Запланировано (не выполнено)
 
-- T-105 (CI GitHub Actions: lint, typecheck, unit, integration с PostgreSQL 18, build, migrate-check), T-106 (Docker Compose), T-107 (базовые unit/integration/smoke E2E), T-108 (линтер/форматтер, pg-boss + `job_runs`).
+- T-106 (Docker Compose: web, worker, postgres, minio), T-107 (базовые unit/integration/smoke E2E тесты; затем unit-job в CI), T-108 (ESLint/Prettier + конвенции коммитов; затем lint-job в CI; pg-boss и `job_runs`).
 - T-307/T-608 (будущие CHECK), отложенные таблицы (`media_assets`, `marker_media`, `monitor_jobs`, `job_runs`, `review_items`, `audit_log`, `backup_runs`, `export_jobs`), бэкапы/restore (T-802).
 
 ## 5. Что осталось / открытые вопросы
 
-1. PR #5 ожидает ревью ChatGPT; merge выполняет владелец. PR #4 объединён в `main` (`9a073b53f4aa9671b19452ca2f8d033eb865a9dc`).
+1. PR #6 ожидает ревью ChatGPT; merge выполняет владелец. PR #5 объединён в `main` (`781a6d0f7e81f15d9578c38368efa53923dc3d6f`).
 2. Отдельное решение владельца по ADR-0034 (статус `proposed`).
 3. `main` технически не защищена (`protected: false`, ADR-0029) — решение владельца (T-904).
 4. ADR-0003, ADR-0006, ADR-0007, ADR-0008, ADR-0011, ADR-0012 остаются `proposed`.
-5. PostgreSQL 18 против 19; хостинг; верификация источников; привязка фракций к сторонам; политика скриншотов/карт; `min_level`, Passkey и многократные награды вне v1.
+5. Lint-job появится после T-108; unit-only job — после T-107.
+6. PostgreSQL 18 против 19; хостинг; верификация источников; привязка фракций к сторонам; политика скриншотов/карт; `min_level`, Passkey и многократные награды вне v1.
 
-## 6. Что требует проверки ChatGPT (ревью PR #5)
+## 6. Что требует проверки ChatGPT (ревью PR #6)
 
-1. **Границы объёма:** только `/api/health`, базовый layout, главная страница-заглушка, тесты и документация; нет новых миграций, CI (T-105), Docker Compose (T-106), pg-boss/`job_runs` (T-108), игровых данных, публичных диагностических endpoints; `main` не изменялся; PR #5 не смержен.
-2. **Health endpoint:** публичный без сессии (через существующий `PUBLIC_HEALTH_PATH` в proxy), проверяет реальный PostgreSQL `SELECT 1` через `checkDatabaseHealth()` на выделенном `pg.Client` с pg-native таймаутами и принудительным `end()` (без `Promise.race`, без зависших запросов/сокетов и без занятия общего пула); `200 {"status":"ok"}` / `503 {"status":"error"}`; `Cache-Control: no-store`; нейтральные ответы и логи; отсутствие утечек адреса/имени БД, SQL, исключений, stack trace, версий, секретов; отсутствие необработанных исключений; защита остальных маршрутов не ослаблена.
-3. **Layout и главная:** сохранены `lang="ru"`, metadata, тёмная тема; шапка с названием, область контента, адаптивные отступы; нет фиктивных разделов/ссылок/игровых данных; главная защищена `validateSessionToken`, без сессии редирект на `/login`; показаны назначение, статус разработки, сообщение о разработке игровых модулей, данные владельца, рабочая форма выхода с CSRF; поведение `/login`, logout, сессий и CSRF не изменено.
-4. **Тесты:** HTTP-тесты проверяют поведение (health 200/no-store/публичность, 503 при недоступной БД на отдельном сервере без утечек в теле и логах, таймаут зависшего fake PostgreSQL с проверкой закрытия сокетов и отсутствия накопления соединений, layout/заглушка/logout/CSRF), а не только строки кода; итого 86/86 на реальном PostgreSQL 18.7.
-5. **Документация:** T-103 → `done` с merge commit PR #4 `9a073b53…`; T-104 → `review`; убраны устаревшие утверждения об открытом PR #4; зафиксированы поведение/публичность health endpoint и отсутствие утечек; новых ADR нет, ADR-0034 остаётся `proposed`.
+1. **Границы объёма:** только `.github/workflows/ci.yml` и документация; нет изменений кода приложения, зависимостей, lockfile, миграций, тестов; нет CI-секретов; `main` не изменялся; PR #6 не смержен.
+2. **Триггеры и права:** `pull_request`/`push` в `main`, `permissions: contents: read`, `concurrency`; отсутствие лишних прав и секретов.
+3. **Job `typecheck-build`:** Node.js 26.15.x из `.nvmrc`, pnpm 12.29.0, Next.js 16.5.2, `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm build`.
+4. **Job `migrate-check`:** PostgreSQL 18 (`postgres:18`, health-check, `trust` для эфемерного контейнера), проверка готовности и `postgresMajor:18`, `db:check`, drift-проверка (`generate` + `git status`), чистая миграция, сверка `appliedMigrations` с `_journal.json`.
+5. **Job `tests`:** PostgreSQL 18, `DATABASE_URL`/`TEST_DATABASE_URL` на `stalcraft_test` (суффикс `_test`), готовность/версия, один запуск `pnpm test` (57 db + 11 core + 18 web) без дублирования наборов.
+6. **Lint/unit:** отсутствие фиктивного lint-джоба и корректное описание объёма настройки (ESLint/Prettier — T-108); отсутствие отдельного unit-only набора (T-107) и запуск существующих unit-level/интеграционных проверок в `pnpm test`.
+7. **Документация:** `README.md` (раздел CI и локальный эквивалент), `docs/TASKS.md` (T-104 → `done` с merge commit PR #5 `781a6d0f…`, T-105 → `review`), `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md`, `docs/ARCHITECTURE.md`; убраны устаревшие утверждения об открытом PR #5.
+8. **Локальные проверки:** yaml-lint и actionlint 1.7.12 — без замечаний; `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm build`, `pnpm db:check`, drift-проверка, симуляция migrate-check на чистой PostgreSQL 18.7, `pnpm test` 86/86 — успешны.
 
 ## 7. Какой следующий шаг
 
-1. ChatGPT проверяет PR #5; замечания (если есть) вносятся в ветку `feat/step-1-health-layout`.
-2. Владелец выполняет merge PR #5 в `main`.
-3. Следующая задача этапа 1 — **T-105**: CI GitHub Actions (lint, typecheck, unit, integration с PostgreSQL 18, build, migrate-check). Затем T-106…T-108.
-4. До merge PR #5 новые задачи не начинаются; `main` напрямую не изменяется.
+1. ChatGPT проверяет PR #6; замечания (если есть) вносятся в ветку `feat/step-1-github-actions-ci`.
+2. Владелец выполняет merge PR #6 в `main`.
+3. Следующая задача этапа 1 — **T-106**: Docker Compose (web, worker, postgres, minio). Затем T-107 (unit/integration/smoke E2E + unit-job в CI) и T-108 (ESLint/Prettier + lint-job в CI, pg-boss и `job_runs`).
+4. До merge PR #6 новые задачи не начинаются; `main` напрямую не изменяется.

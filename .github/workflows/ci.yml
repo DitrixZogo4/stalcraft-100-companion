@@ -1,0 +1,170 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION_FILE: .nvmrc
+  PNPM_VERSION: 12.29.0
+
+jobs:
+  typecheck-build:
+    name: Typecheck and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ${{ env.NODE_VERSION_FILE }}
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify tool versions
+        run: |
+          node -e "const v = process.versions.node; if (!v.startsWith('26.15.')) { console.error('Expected Node.js 26.15.x, got ' + v); process.exit(1); } console.log('Node.js', v);"
+          PNPM_ACTUAL="$(pnpm -v)"
+          echo "pnpm ${PNPM_ACTUAL}"
+          test "${PNPM_ACTUAL}" = "${PNPM_VERSION}"
+          node -e "const next = require('./apps/web/node_modules/next/package.json').version; if (next !== '16.5.2') { console.error('Expected Next.js 16.5.2, got ' + next); process.exit(1); } console.log('Next.js', next);"
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Build
+        run: pnpm build
+
+  migrate-check:
+    name: Migrations check (PostgreSQL 18)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: stalcraft_migrate_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d stalcraft_migrate_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/stalcraft_migrate_test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ${{ env.NODE_VERSION_FILE }}
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Wait for PostgreSQL 18 and verify version
+        run: |
+          for attempt in $(seq 1 30); do
+            if OUTPUT=$(pnpm db:verify 2>/dev/null | tail -n 1); then
+              echo "$OUTPUT"
+              echo "$OUTPUT" | grep -q '"postgresMajor":18'
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready in time" >&2
+          exit 1
+      - name: Check migration consistency
+        run: pnpm db:check
+      - name: Check for schema/migration drift
+        run: |
+          pnpm --filter @stalcraft/db generate
+          if [ -n "$(git status --porcelain -- packages/db/drizzle)" ]; then
+            echo "Schema drift detected: drizzle-kit generate changed packages/db/drizzle" >&2
+            git status --short -- packages/db/drizzle >&2
+            exit 1
+          fi
+          echo "No schema drift"
+      - name: Apply migrations on a clean database
+        run: pnpm db:migrate
+      - name: Verify applied migrations
+        run: |
+          EXPECTED="$(node -e "const j = require('./packages/db/drizzle/meta/_journal.json'); process.stdout.write(String(j.entries.length));")"
+          OUTPUT="$(pnpm db:verify | tail -n 1)"
+          echo "$OUTPUT"
+          echo "$OUTPUT" | grep -q '"migrationsTableExists":true'
+          echo "$OUTPUT" | grep -q "\"appliedMigrations\":${EXPECTED}"
+          echo "Applied migrations match journal (${EXPECTED})"
+
+  tests:
+    name: Tests (PostgreSQL 18)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: stalcraft_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d stalcraft_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/stalcraft_test
+      TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/stalcraft_test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ${{ env.NODE_VERSION_FILE }}
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Wait for PostgreSQL 18 and verify version
+        run: |
+          for attempt in $(seq 1 30); do
+            if OUTPUT=$(pnpm db:verify 2>/dev/null | tail -n 1); then
+              echo "$OUTPUT"
+              echo "$OUTPUT" | grep -q '"postgresMajor":18'
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready in time" >&2
+          exit 1
+      - name: Run test suites (db, core, web on PostgreSQL 18)
+        run: pnpm test
