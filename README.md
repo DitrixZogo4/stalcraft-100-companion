@@ -2,7 +2,7 @@
 
 Веб-приложение — компаньон для полного (100%) прохождения **STALCRAFT: X**: пошаговые гайды по сюжетным и побочным заданиям, ветвления диалогов и последствия выборов, тайники и коллекционные предметы с привязкой к интерактивной карте, центр бесплатных наград и промокодов, мониторинг изменений игры и персональный чек-лист прохождения для каждого персонажа.
 
-> **Статус:** этап 0, ревизия 4 (точечные исправления после третьего независимого ревью PR #1) — проектный фундамент и документация. Код приложения ещё не пишется: архитектура ожидает согласования владельца.
+> **Статус:** этап 0 завершён — архитектура ревизии 4 утверждена владельцем (ADR-0014…ADR-0028, ADR-0030…ADR-0033 — `accepted`), PR #1 объединён в `main` (merge commit `b31fd4c156`). Идёт этап 1: каркас монорепозитория (T-101) и проверка тулинга (T-109) выполнены в ветке `feat/step-1-monorepo-skeleton` (PR #2, ожидает ревью). Игровые модули, БД-миграции и аутентификация ещё не добавлены.
 
 ## Документация
 
@@ -19,10 +19,39 @@
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Журнал архитектурных решений (ADR-0001…ADR-0033) |
 | [docs/AI_HANDOFF.md](docs/AI_HANDOFF.md) | Передача контекста между исполнителями (разработчик ↔ ChatGPT ↔ владелец) |
 
-## Стек (предложение, проверено 2026-12-16)
+## Структура монорепозитория (этап 1, T-101)
 
-- **Runtime:** Node.js 26 LTS (запасной совместимый вариант — Node.js 24 LTS)
-- **Приложение:** Next.js 16 Active LTS (16.5.x), React 19, TypeScript 6.0.3 (консервативный базовый вариант; TS 7 — только после проверки `next dev`/`next build`/`typecheck`), Tailwind CSS 4
+```text
+apps/
+  web/        @stalcraft/web     — Next.js 16.5.2 (App Router), React 19.3.1, страница-заглушка
+  worker/     @stalcraft/worker  — точка входа фонового воркера (Node.js 26, нативный запуск .ts)
+packages/
+  shared/     @stalcraft/shared  — общие константы и типы
+  core/       @stalcraft/core    — доменные сервисы (позже)
+  db/         @stalcraft/db      — схема БД и Drizzle (позже)
+  sources/    @stalcraft/sources — адаптеры источников (позже)
+  map/        @stalcraft/map     — карта и маркеры (позже)
+  ui/         @stalcraft/ui      — UI-компоненты (позже)
+```
+
+Требования: **Node.js 26 LTS** (`engines.node >= 26.15.0 <27`, `.nvmrc`/`.node-version` → `26.15.0`) и **pnpm 12.29.0** (`packageManager`). Точные версии зафиксированы в `pnpm-lock.yaml`.
+
+```bash
+pnpm install            # установка зависимостей воркспейса
+pnpm dev                # next dev (apps/web)
+pnpm build              # next build (apps/web)
+pnpm start              # next start (apps/web)
+pnpm worker:start       # запуск воркера: node src/index.ts (apps/worker)
+pnpm worker:dev         # запуск воркера в watch-режиме
+pnpm typecheck          # tsc --noEmit во всех пакетах (pnpm -r --if-present typecheck)
+```
+
+Строгий TypeScript задан в `tsconfig.base.json` (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `noUnusedLocals`, `noUnusedParameters` и др.); пакеты импортируются через `workspace:*`, исходники пакетов подключаются в Next через `transpilePackages`.
+
+## Стек (проверено 2026-12-16)
+
+- **Runtime:** Node.js 26.15.x LTS — текущая поддерживаемая линия проекта (`engines.node >= 26.15.0 <27`, зафиксировано в `.nvmrc`/`.node-version`; Node.js 24 текущей конфигурацией не поддерживается)
+- **Приложение:** Next.js 16 Active LTS (16.5.x), React 19, TypeScript 6.0.3 (совместимость с Next.js 16.5.2 подтверждена проверками T-109: `next dev`, `next build`, `typecheck`; переход на TS 7 — только отдельным решением после проверки), Tailwind CSS 4
 - **Данные:** PostgreSQL 18, Drizzle ORM, pg-boss (единственная очередь — на PostgreSQL), S3-совместимое хранилище
 - **Карта:** MapLibre GL JS (движок), источник карты — отдельная сущность с лицензией и атрибуцией
 - **API:** REST `/api/v1` + Zod + OpenAPI; тесты — Vitest 5, Playwright 1.66

@@ -2,89 +2,123 @@
 
 > Обновляется после каждого этапа. Предназначен для независимой проверки ChatGPT через GitHub и для продолжения работы следующим исполнителем.
 
-**Дата:** 2026-12-16 (ревизия 4 — точечные исправления после третьего независимого ревью PR #1)
-**Этап:** 0 — фундамент и документация
-**Ветка:** `docs/foundation-architecture`
-**Pull Request:** [#1](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/1) — `docs/foundation-architecture` → `main` (обновлён, ожидает последнего ревью владельца и ChatGPT)
+**Дата:** 2026-12-16 (этап 1 — каркас монорепозитория T-101 и проверка тулинга T-109)
+**Этап:** 1 — каркас проекта, приватный доступ и CI (выполнены T-101 и T-109; остальные задачи этапа впереди)
+**Ветка:** `feat/step-1-monorepo-skeleton` (от `main` `b31fd4c156`)
+**Pull Request:** [#2](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/2) — `feat/step-1-monorepo-skeleton` → `main` (открыт, ожидает ревью ChatGPT; не смержен)
 
-## 1. Что выполнено (ревизия 4)
+## 1. Что выполнено
 
-Третье ревью приняло ревизию 3 по основным архитектурным направлениям. Устранены 4 точечных замечания:
+### 1.1. Синхронизация документации после утверждения этапа 0 (Part A)
 
-1. **Источник каждой ревизии (ADR-0030).** В `DATA_MODEL.md` §5.0: `source_id uuid NOT NULL REFERENCES sources(id) ON DELETE RESTRICT` (вместо nullable/SET NULL); триггеры запрещают изменение `source_id` и удаление ревизий; источники не удаляются физически (`RESTRICT`); добавлен обязательный seed-источник `manual_owner_observation` (`source_type = owner_observation`, `tier = 3`, `url = manual://owner-observation`, `fetch_config = {"manual": true}`) для ручных наблюдений владельца; доказательства обязательны и для него, статус утверждения только по нему — не выше `community`; `reward_campaign_revisions.source_id` также `NOT NULL` + `RESTRICT`. Согласовано: `DATA_MODEL.md` (§4, §5.0, §8.1), `ARCHITECTURE.md` (§4.1, §5), `SOURCES.md`, `TASKS.md` (T-102, T-202, T-301), `FEATURE_MATRIX.md` (строки 3, 11, B), `PROJECT_STATUS.md`.
-2. **Составной FK для истории получения наград (ADR-0031).** В `reward_campaign_revisions` добавлен `UNIQUE (id, campaign_id)`; в `account_reward_claims` и `character_reward_claims` — составной FK `(campaign_revision_id, campaign_id) REFERENCES reward_campaign_revisions (id, campaign_id) ON DELETE RESTRICT`. Добавлен негативный integration-тест T-606: ревизия кампании B не может быть записана в историю кампании A (ошибка FK `23503`), плюс положительный случай.
-3. **Историческая точность игровых ссылок (ADR-0032).**
-   - `reward_items.item_id` → `item_revision_id` (FK → `item_revisions`; `CHECK reward_type <> 'item' OR item_revision_id IS NOT NULL`).
-   - `step_reward_revisions.item_id` → `item_revision_id`.
-   - `choice_consequence_revisions.target_quest_id`/`target_step_id`/`target_item_id` → `target_quest_revision_id`/`target_step_revision_id`/`target_item_revision_id` (CHECK `num_nonnulls(...) <= 1`).
-   - `character_choices`: добавлены `dialogue_node_revision_id` и `dialogue_option_revision_id` (NOT NULL) + составные FK `(dialogue_node_revision_id, dialogue_node_id) → dialogue_node_revisions(id, node_id)` и `(dialogue_option_revision_id, dialogue_option_id) → dialogue_option_revisions(id, option_id)`; для этого введены `UNIQUE (id, node_id)` в `dialogue_node_revisions` и `UNIQUE (id, option_id)` в `dialogue_option_revisions`; сохранены составные FK `(dialogue_option_id, dialogue_node_id) → dialogue_options(id, node_id)` и `(playthrough_id, character_id) → playthroughs(id, character_id)`.
-   - В `DATA_MODEL.md` §5.1 добавлена таблица «Политика ссылок»: объяснено, какие ссылки намеренно остаются на стабильные идентификаторы (прогресс персонажа, ссылки ревизии на родителя, `map_marker_revisions` → задание/шаг/коллекция) и почему историческая неизменяемость обеспечивается `content_snapshot` и ревизиями.
-4. **Уточнённый CHECK для `note` (ADR-0033).** `guide_version_items_type_ref_chk`: для `item_type = 'note'` — все FK NULL и `note IS NOT NULL`; для всех остальных `item_type` — соответствующий единственный FK NOT NULL, все прочие FK NULL и `note IS NULL`. Тест-кейсы расширены: положительные P1–P7 и отрицательные N1–N13 (`DATA_MODEL.md` §6), включая `quest + note='x'`, `quest_step + note='x'`, `note` с `note IS NULL`, `note` с любым FK, несуществующий UUID (`23503`).
+- Этап 0 завершён: ревизия 4 архитектуры утверждена владельцем, PR #1 объединён в `main` (merge commit `b31fd4c156`).
+- `docs/DECISIONS.md`: ADR-0014…ADR-0028 и ADR-0030…ADR-0033 переведены из `proposed` в `accepted`; добавлена запись о решении владельца. ADR-0003, ADR-0006, ADR-0007, ADR-0008, ADR-0011, ADR-0012 **не изменялись** и остаются `proposed`; `superseded`/`amended` (ADR-0004, ADR-0005) и ранее принятые ADR не трогались.
+- `docs/TASKS.md`: T-014 и T-015 → `done`; заголовок этапа 0 — «завершён, ревизия 4 утверждена»; T-101 и T-109 → `review` (реализованы в этой ветке, ждут ревью PR #2); этап 1 отмечен текущим. Добавлены две будущие проверки БД (в этапе 1 **не реализуются**):
+  - **T-307** (этап 3): `choice_consequence_revisions` — сначала зафиксировать в `DATA_MODEL.md` матрицу допустимых пар `consequence_type` ↔ целевая ссылка (`target_quest_revision_id` / `target_step_revision_id` / `target_item_revision_id` / отсутствие цели), затем CHECK и integration-тесты (положительные/отрицательные).
+  - **T-608** (этап 6): `reward_items` — двустороннее соответствие `reward_type` ↔ `item_revision_id` (`reward_type = 'item'` → `item_revision_id IS NOT NULL`; иначе → `item_revision_id IS NULL`), сначала матрица в `DATA_MODEL.md`, затем CHECK и integration-тесты в обе стороны.
+- `docs/ROADMAP.md`: этап 0 закрыт (включая merge PR #1), этап 1 — текущий, пункты T-101 и T-109 отмечены выполненными (PR #2 на ревью).
+- `docs/PROJECT_STATUS.md`: переписан под этап 1 (статус, что сделано, таблица фактически выполненных проверок, оставшиеся задачи, открытые вопросы, риски).
+- `README.md`: актуальный статус, структура монорепозитория, требования Node 26 / pnpm 12.29.0 и команды; отметка, что совместимость TS 6.0.3 подтверждена проверками T-109.
 
-## 2. Какие файлы изменены / добавлены (ревизия 4)
+### 1.2. Каркас монорепозитория (T-101)
 
-| Файл | Действие | Что изменено |
+- Корень: `package.json` (`packageManager: pnpm@12.29.0`, `engines.node >= 26.15.0 <27`, скрипты `dev`/`build`/`start`/`worker:dev`/`worker:start`/`typecheck`, devDependency `typescript: 6.0.3`), `pnpm-workspace.yaml` (`apps/*`, `packages/*`), `pnpm-lock.yaml`, `tsconfig.base.json` (строгий TypeScript), `.nvmrc` и `.node-version` (`26.15.0`), `.gitignore` (все `.env*`, кроме шаблонов `!.env.example`, `!.env.*.example`).
+- `apps/web` (`@stalcraft/web`): Next.js 16.5.2 (App Router, Turbopack), React/React-DOM 19.3.1; `app/layout.tsx` (метаданные из `APP_NAME`, `lang="ru"`), `app/page.tsx` (минимальная страница-заглушка без игровых функций), `app/globals.css`, `next.config.ts` (`reactStrictMode: true`, `transpilePackages` для `@stalcraft/*`), `tsconfig.json`; `AGENTS.md` сгенерирован `next dev` (Next 16.5) и включён в коммит, чтобы дерево оставалось чистым.
+- `apps/worker` (`@stalcraft/worker`): `src/index.ts` — минимальная точка входа, печатает JSON `{"service":"stalcraft-worker","event":"startup","startedAt":...}`; `dev` — `node --watch src/index.ts`, `start` — `node src/index.ts` (Node 26 исполняет `.ts` нативно), `tsconfig.json` (NodeNext).
+- `packages/shared`, `packages/core`, `packages/db`, `packages/sources`, `packages/map`, `packages/ui`: каждый пакет — `package.json` (`type: module`, `exports: { ".": "./src/index.ts" }`, скрипт `typecheck`), `tsconfig.json` (наследует `tsconfig.base.json`) и `src/index.ts` с константой-заглушкой. В `apps/web` подключён только `@stalcraft/shared`.
+- Никаких игровых функций, игровых данных, миграций, аутентификации, Docker, CI, MinIO, pg-boss — согласно ограничениям задачи.
+
+### 1.3. Проверка тулинга (T-109)
+
+Фактически выполнена на Node.js 26.15.0 / pnpm 12.29.0 / Next.js 16.5.2 / React 19.3.1 / TypeScript 6.0.3. Все три обязательные команды (`typecheck`, `next build`, `next dev`) успешны; блокеров совместимости TS 6.0.3 с Next.js 16.5.2 нет, переход на TS 7 не требовался.
+
+### 1.4. Точечные исправления по ревью PR #2
+
+ChatGPT подтвердил корректность T-101 и T-109 и указал два замечания; оба исправлены в ветке `feat/step-1-monorepo-skeleton` (новый коммит в PR #2):
+
+1. **`.gitignore`:** вместо `.env*.local` добавлены правила `.env`, `.env.*`, `!.env.example`, `!.env.*.example` — обычные файлы окружения игнорируются, шаблоны `.example` можно хранить в Git (проверено `git check-ignore`).
+2. **`engines.node`:** в корневом `package.json` `>=26.0.0` → `>=26.15.0 <27` — согласовано с `.nvmrc`/`.node-version` (`26.15.0`); упоминания диапазона обновлены в `README.md`, `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md`.
+
+Версии Node, Next.js, React, TypeScript не менялись; `pnpm-lock.yaml` не менялся. Повторно выполнены `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm build` — все успешны.
+
+**Дополнение по финальному замечанию ревью (только документация):** устранено противоречие про Node.js 24. В `README.md` Node.js 26.15.x указан как текущая поддерживаемая линия проекта (формулировка о Node.js 24 как действующем запасном варианте убрана). В `docs/ARCHITECTURE.md` (§1.1) уточнено: Node.js 24 может быть совместим с отдельными зависимостями, но текущая конфигурация проекта его не поддерживает; возврат к Node.js 24 потребует отдельного решения и изменения `engines`, `.nvmrc` и `.node-version`. Та же формулировка приведена в соответствие в `docs/DECISIONS.md` (ADR-0014). `package.json`, версии зависимостей, `pnpm-lock.yaml` и исходный код не менялись.
+
+**Последняя точечная правка (только документация):** в `docs/DECISIONS.md` (ADR-0014) устаревшая фраза о неподтверждённой совместимости заменена на фактическую: совместимость связки Node.js 26.15.0 / Next.js 16.5.2 / React 19.3.1 / TypeScript 6.0.3 подтверждена на этапе 1 (T-109) — `next dev` (HTTP 200), `next build` и `typecheck` завершились успешно. Другие файлы, версии, lockfile и исходный код не менялись.
+
+## 2. Какие файлы созданы / изменены (PR #2)
+
+| Файл | Действие | Назначение |
 |---|---|---|
-| `README.md` | изменён | Статус «ревизия 4», диапазон ADR-0001…ADR-0033 |
-| `docs/DATA_MODEL.md` | изменён | `source_id NOT NULL`/`RESTRICT` в шаблоне ревизий и `reward_campaign_revisions`; seed `manual_owner_observation`; `UNIQUE (id, campaign_id)` и составные FK в историях наград; `item_revision_id`, `target_*_revision_id`, ревизии в `character_choices`; §5.1 «Политика ссылок»; CHECK `note` (P1–P7, N1–N13); обновлённая сводка §12 |
-| `docs/ARCHITECTURE.md` | изменён | Статус ревизии 4; §4.1 (обязательный источник, `manual_owner_observation`, историческая точность ссылок, CHECK `note`); §5 (правило ручных наблюдений); §12 (состав integration-тестов) |
-| `docs/DECISIONS.md` | изменён | Добавлены ADR-0030…ADR-0033; ADR-0015/0022/0023/0025 дополнены ссылками |
-| `docs/SOURCES.md` | изменён | Раздел о seed-источнике `manual_owner_observation`, правилах доказательств и ограничении статуса `community` |
-| `docs/TASKS.md` | изменён | T-013 (рев. 4, done), T-014 (ревью, review), T-015 (согласование, todo); уточнены T-102, T-202, T-301, T-304, T-402; добавлены T-606, T-607 |
-| `docs/FEATURE_MATRIX.md` | изменён | Критерии строк 3, 5, 9, 11, B и примечание о ревизии 4 |
-| `docs/PROJECT_STATUS.md` | изменён | Статус ревизии 4, 4 исправления, таблица фактически выполненных проверок и список запланированных |
+| `.gitignore` | создан | Игнор `node_modules/`, `.pnpm-store/`, `.next/`, `out/`, `dist/`, `coverage/`, `*.tsbuildinfo`, `next-env.d.ts`, всех `.env`/`.env.*` с исключениями `!.env.example`, `!.env.*.example`, служебных файлов ОС |
+| `.nvmrc`, `.node-version` | созданы | Фиксация Node.js `26.15.0` |
+| `package.json` | создан | Корневой манифест воркспейса, `packageManager: pnpm@12.29.0`, `engines.node >= 26.15.0 <27`, общие скрипты |
+| `pnpm-workspace.yaml` | создан | Workspace `apps/*`, `packages/*` (+ автоматически добавленный pnpm `minimumReleaseAgeExclude` для `next@16.5.2` и `@next/*`) |
+| `pnpm-lock.yaml` | создан | Lockfile (точные версии зависимостей) |
+| `tsconfig.base.json` | создан | Строгие настройки TS (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `noUnusedLocals`, `noUnusedParameters` и др.), `target ES2023`, `moduleResolution Bundler`, `noEmit` |
+| `apps/web/package.json` | создан | `@stalcraft/web`: `next 16.5.2`, `react 19.3.1`, `react-dom 19.3.1`, `@stalcraft/shared workspace:*`; `@types/node 26.6.12`, `@types/react 19.3.4`, `@types/react-dom 19.3.0` |
+| `apps/web/next.config.ts` | создан | `reactStrictMode`, `transpilePackages` для всех `@stalcraft/*` |
+| `apps/web/tsconfig.json` | создан | Настройки Next (jsx preserve, plugin next, DOM lib, paths `@/*`) |
+| `apps/web/app/layout.tsx`, `app/page.tsx`, `app/globals.css` | созданы | Минимальный layout и страница-заглушка |
+| `apps/web/AGENTS.md` | создан | Сгенерирован `next dev` (Next 16.5); включён в коммит |
+| `apps/worker/package.json`, `tsconfig.json`, `src/index.ts` | созданы | Минимальный воркер (JSON-лог старта), нативный запуск TS в Node 26 |
+| `packages/{shared,core,db,sources,map,ui}/package.json`, `tsconfig.json`, `src/index.ts` | созданы | 6 пакетов воркспейса с заглушками (18 файлов) |
+| `README.md` | изменён | Статус этапа 1, структура монорепозитория, требования и команды, отметка о подтверждённой совместимости TS 6.0.3 |
+| `docs/TASKS.md` | изменён | T-014/T-015 → `done`, этап 0 завершён, T-101/T-109 → `review`, добавлены T-307 и T-608 |
+| `docs/DECISIONS.md` | изменён | ADR-0014…0028 и ADR-0030…0033 → `accepted`; запись о решении владельца; остальные ADR не тронуты |
+| `docs/PROJECT_STATUS.md` | изменён | Статус этапа 1, выполненные проверки, оставшиеся задачи, открытые вопросы, риски |
+| `docs/ROADMAP.md` | изменён | Этап 0 закрыт, этап 1 текущий, T-101/T-109 отмечены |
 | `docs/AI_HANDOFF.md` | изменён | Этот документ |
-| `docs/PROJECT_BRIEF.md`, `docs/ROADMAP.md` | не менялись | Изменения ревизии 4 не затрагивают требования и этапы; roadmap-задачи отражены в `TASKS.md` |
 
-Игровые данные, миграции и код приложения не добавлялись. `main` не изменялся.
+`apps/web/next-env.d.ts` и `apps/web/.next/` — генерируются Next.js и в репозиторий не входят (`next-env.d.ts` добавлен в `.gitignore`); проверено, что `pnpm typecheck` проходит без них на чистом дереве. Игровые данные, миграции, секреты не добавлялись. `main` напрямую не изменялся.
 
-## 3. Какие решения приняты (новые, ревизия 4)
+## 3. Какие решения приняты
 
-- **ADR-0030 (proposed):** `source_id NOT NULL` + `ON DELETE RESTRICT` для всех ревизий; неизменяемость происхождения; seed `manual_owner_observation`; ограничение статуса для ручных наблюдений.
-- **ADR-0031 (proposed):** `UNIQUE (id, campaign_id)` + составной FK `(campaign_revision_id, campaign_id)` в `account_reward_claims` и `character_reward_claims`; негативный тест T-606.
-- **ADR-0032 (proposed):** исторические ссылки на ревизии в `reward_items`, `step_reward_revisions`, `choice_consequence_revisions`, `character_choices`; обоснование намеренно стабильных ссылок (§5.1).
-- **ADR-0033 (proposed):** уточнённый CHECK `note` в `guide_version_items` + расширенные тест-кейсы P1–P7/N1–N13.
+- Новых ADR нет. Проверка T-109 подтверждает ADR-0028 (TypeScript 6.0.3 как базовый вариант): связка Node 26.15.0 / Next.js 16.5.2 / React 19.3.1 / TypeScript 6.0.3 работоспособна, переход на TS 7 не требуется.
+- Стек ADR-0014 подтверждён фактически: Node.js 26 LTS (26.15.0), Next.js 16 Active LTS (16.5.2), React 19 (19.3.1), pnpm 12.29.0.
+- `next-env.d.ts` не коммитится (генерируется Next.js; стандартная практика create-next-app); `apps/web/AGENTS.md`, который `next dev` создаёт и пересоздаёт, закоммичен по рекомендации самого файла, чтобы дерево оставалось чистым.
+- Воркер запускается нативно через `node src/index.ts` (Node 26 исполняет TypeScript без сборки); отдельный сборщик/tsx для воркера на этом этапе не вводился.
+- Пакеты `@stalcraft/*` экспортируют исходники (`./src/index.ts`) и подключаются в Next через `transpilePackages`; сборка пакетов в `dist` на этапе каркаса не настраивалась.
 
-## 4. Проверки: что реально выполнено, а что запланировано
+## 4. Проверки: что реально выполнено
 
-### Реально выполнено в ревизии 4 (документация и GitHub)
+Окружение: портативная сборка Node.js **v26.15.0** (`C:\Users\Ditri\tools\node-v26.15.0-win-x64`, SHA-256 сверен с официальным `SHASUMS256.txt`), pnpm **12.29.0** (установлен в эту Node), Next.js **16.5.2** (Turbopack), React **19.3.1**, TypeScript **6.0.3**, `@types/node` 26.6.12, `@types/react` 19.3.4, `@types/react-dom` 19.3.0. Системный Node по умолчанию — v22.23.4, поэтому все команды выполнялись с Node 26 в `PATH`.
 
-- Обновлены документы и ADR; все изменённые файлы отправлены в ветку `docs/foundation-architecture` через официальный GitHub MCP Server и проверены чтением из ветки через GitHub API.
-- Проверено наличие ключевых изменений в удалённых файлах: `source_id NOT NULL`/`ON DELETE RESTRICT`, `manual_owner_observation`, `UNIQUE (id, campaign_id)`, `account_reward_claims`/`character_reward_claims` composite FK, `item_revision_id`, `target_quest_revision_id`/`target_step_revision_id`/`target_item_revision_id`, `dialogue_node_revision_id`/`dialogue_option_revision_id`, `note IS NULL` в CHECK, тест-кейсы P1–P7/N1–N13.
-- Локальная сверка `DATA_MODEL.md`: отсутствуют устаревшие колонки `item_id`, `target_quest_id`, `target_step_id`, `target_item_id`; `source_id` ревизий — `NOT NULL`/`RESTRICT`.
-- Сверка согласованности: `DATA_MODEL` ↔ `ARCHITECTURE` ↔ `SOURCES` ↔ `TASKS` ↔ `FEATURE_MATRIX` ↔ `DECISIONS` ↔ `PROJECT_STATUS` (единая терминология, ADR-0030…0033).
-- `main` не изменялся: GitHub API `commits?sha=main` → head `bf3fb16bb6` «Initial commit».
-- В репозитории только `README.md` и `docs/*.md`; секретов, кода приложения, миграций и игровых данных нет.
+| Команда | Результат |
+|---|---|
+| `pnpm install` | ✅ lockfile создан, воркспейс связан |
+| `pnpm typecheck` (`pnpm -r --if-present typecheck`) | ✅ exit 0; все 8 пакетов (`apps/web`, `apps/worker`, `packages/*`) — Done |
+| `pnpm build` (`next build`, Turbopack) | ✅ «Compiled successfully», проверка TypeScript пройдена, статические маршруты `/` и `/_not-found` |
+| `next dev -p 3100` (из `apps/web`) | ✅ HTTP 200, 9847 байт; в HTML `<title>STALCRAFT 100% Companion</title>` и `<h1>STALCRAFT 100% Companion</h1>`; сервер остановлен |
+| Чистая пересборка (удалены `.next` и `next-env.d.ts` → `pnpm build` → `pnpm typecheck`) | ✅ `next-env.d.ts` перегенерирован, сборка и typecheck успешны |
+| `pnpm typecheck` без `next-env.d.ts` и без `.next` | ✅ exit 0 (чистое дерево проверяется) |
+| `pnpm worker:start` | ✅ `{"service":"stalcraft-worker","event":"startup","startedAt":"2026-12-16T14:45:45.740Z"}` |
+| `main` не изменялся напрямую | ✅ head `main` = `b31fd4c15601eb597479cd2784f5c6ff023eac43` (merge PR #1); все изменения этапа 1 — в ветке `feat/step-1-monorepo-skeleton` |
 
-### Запланировано (не выполнено, этап 1+; код и миграции в этой корректировке не создаются)
+### Запланировано (не выполнено)
 
-- Integration-тесты CHECK `guide_version_items` (P1–P7, N1–N13) и `checklist_items` на PostgreSQL 18 — T-304, T-405.
-- Негативный тест составного FK `(campaign_revision_id, campaign_id)`: ревизия кампании B в истории кампании A → `23503` — T-606.
-- Тесты исторической точности ссылок (`character_choices` с чужой ревизией узла/варианта отклоняется; старые прохождения/гайды показывают исходные редакции; `choice_consequence_revisions`/`step_reward_revisions`/`reward_items` ссылаются на ревизии) — T-607.
-- Тесты `source_id NOT NULL`/`RESTRICT`, seed `manual_owner_observation`, запрета подтверждения без доказательства, ограничения статуса `community` — T-102, T-202, T-207.
-- Immutability-тесты после патчей — T-305, T-605.
-- Проверка тулинга `next dev`, `next build`, `typecheck` на связке Node 26 / Next 16.5.x / TS 6.0.3 — T-109.
-- Бэкапы/restore (`backup-verify`) — T-802.
+- Остальные задачи этапа 1: T-102 (PostgreSQL 18 + Drizzle + первая миграция), T-103 (приватный доступ email + пароль, Argon2id, сессии), T-104 (`/api/health`, layout), T-105 (CI GitHub Actions), T-106 (Docker Compose), T-107 (базовые тесты), T-108 (линтер/форматтер, pg-boss + `job_runs`).
+- T-307 и T-608 (будущие проверки БД, добавлены в `TASKS.md`, в этапе 1 не реализуются).
+- Integration-тесты ограничений БД (T-304, T-405, T-606, T-607, T-202, T-207), immutability-тесты (T-305, T-605), бэкапы/restore (T-802).
 
-## 5. Какие проблемы остались / открытые вопросы
+## 5. Что осталось / открытые вопросы
 
-1. ADR-0014…ADR-0033 в статусе `proposed` — ждут утверждения владельцем.
-2. `main` технически не защищена (`protected: false`, rulesets → 403 на текущем плане) — решение владельца: апгрейд плана или организационный контроль (T-904).
-3. Совместимость Node 26 / Next 16.5.x / TypeScript 6.0.3 не подтверждена до этапа 1 (T-109).
+1. PR #2 ожидает ревью ChatGPT; merge выполняет владелец.
+2. `main` технически не защищена (`protected: false`, ADR-0029) — решение владельца (T-904).
+3. ADR-0003, ADR-0006, ADR-0007, ADR-0008, ADR-0011, ADR-0012 остаются `proposed` — нужно отдельное решение владельца.
 4. PostgreSQL 18 против 19; хостинг; верификация источников; привязка фракций к сторонам; политика скриншотов/карт.
 5. `min_level`, Passkey и многократные награды вне v1.
 
-## 6. Что требует проверки ChatGPT (последнее ревью)
+## 6. Что требует проверки ChatGPT (ревью PR #2)
 
-1. **Источник ревизии:** `source_id NOT NULL` + `ON DELETE RESTRICT` в §5.0 и `reward_campaign_revisions`; неизменяемость происхождения (триггеры, запрет удаления источников); seed `manual_owner_observation` и правило статуса не выше `community`; согласованность ADR-0030 ↔ `DATA_MODEL` ↔ `TASKS` ↔ `FEATURE_MATRIX` ↔ `SOURCES`.
-2. **Составной FK истории наград:** `UNIQUE (id, campaign_id)` в `reward_campaign_revisions`; составной FK `(campaign_revision_id, campaign_id)` в обеих таблицах историй; наличие негативного теста T-606.
-3. **Историческая точность ссылок:** заменены ли `reward_items.item_id`, `step_reward_revisions.item_id`, `choice_consequence_revisions.target_*` на ревизии; сохранены ли в `character_choices` ревизии узла и варианта с составными FK согласованности; достаточно ли обоснование намеренно стабильных ссылок в §5.1; сохраняют ли старые гайды/прохождения исходное содержание.
-4. **CHECK `note`:** для `note` — все FK NULL и `note IS NOT NULL`; для остальных типов — единственный соответствующий FK NOT NULL, прочие FK NULL и `note IS NULL`; полнота положительных (P1–P7) и отрицательных (N1–N13) тест-кейсов.
-5. **Процесс:** изменены только необходимые документы и ADR; `main` не тронут; код/миграции/игровые данные/секреты не добавлялись; `AI_HANDOFF.md` и `PROJECT_STATUS.md` обновлены; в отчёте разделены выполненные и запланированные проверки.
+1. **Границы объёма:** в PR только синхронизация документации после утверждения этапа 0, каркас монорепозитория (T-101) и проверка тулинга (T-109); нет миграций, БД, аутентификации, Docker, CI, MinIO, pg-boss, игровых функций и игровых данных.
+2. **Документы:** T-014/T-015 → `done`, этап 0 завершён, этап 1 текущий; ADR-0014…0028 и ADR-0030…0033 → `accepted`, ADR-0003/0006/0007/0008/0011/0012 не изменены; ADR-0004/0005 (`superseded`/`amended`) не изменены; T-307 и T-608 добавлены как будущие проверки без реализации.
+3. **Структура и настройки:** `apps/web`, `apps/worker`, `packages/{shared,core,db,sources,map,ui}` соответствуют `ARCHITECTURE.md` §2; `engines.node >= 26.15.0 <27` (согласовано с `.nvmrc`/`.node-version` = `26.15.0`), `packageManager: pnpm@12.29.0`; строгий `tsconfig.base.json`; версии в `pnpm-lock.yaml`; `next-env.d.ts` и все `.env*` (кроме `!.env.example`, `!.env.*.example`) в `.gitignore`.
+4. **Проверка T-109:** достаточность фактических прогонов `pnpm typecheck`, `pnpm build`, `next dev` (HTTP 200) и `pnpm worker:start` на Node 26.15.0 / Next.js 16.5.2 / TypeScript 6.0.3; отсутствие необходимости в TS 7.
+5. **Процесс:** `main` не изменялся напрямую; PR #2 открыт в `main` и не смержен; секретов, игровых данных и выдуманных фактов нет.
 
 ## 7. Какой следующий шаг
 
-1. ChatGPT проводит последнее ревью ревизии 4 в PR #1; замечания (если есть) вносятся в ветку `docs/foundation-architecture`.
-2. Владелец утверждает архитектуру (ADR-0014…0033 переводятся в `accepted`) или возвращает на доработку.
-3. Только после согласования — этап 1: каркас монорепозитория, seed `manual_owner_observation`, миграции с новыми ограничениями, приватный доступ (email+пароль), проверка тулинга (T-109), CI, Docker Compose, базовые тесты (T-101…T-109).
-4. До согласования код приложения, миграции и игровые данные не создаются; `main` не изменяется.
+1. ChatGPT проверяет PR #2; замечания (если есть) вносятся в ветку `feat/step-1-monorepo-skeleton`.
+2. Владелец выполняет merge PR #2 в `main`.
+3. Следующая задача этапа 1 — **T-102**: PostgreSQL 18 + Drizzle + первая миграция ключевых таблиц (строгие CHECK `guide_version_items` с `note` и `checklist_items`, `source_id NOT NULL`/`RESTRICT`, seed `manual_owner_observation`, составные FK, ревизии сущностей, кампании наград). Затем T-103…T-108.
+4. До merge PR #2 новые задачи не начинаются; `main` напрямую не изменяется.

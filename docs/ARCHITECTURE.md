@@ -46,7 +46,7 @@
 
 | Слой | Выбор | Версия на 2026-12-16 | Обоснование / совместимость |
 |---|---|---|---|
-| Runtime | **Node.js 26 LTS (Lithium)** | 26.15.x (LTS, активная линия) | Активная LTS на дату проверки; `pg-boss` требует ≥22.12, `vitest` 5 — `^22.12 \|\| ^24 \|\| >=26`. **Node.js 24 LTS (Krypton)** совместим и допустим как запасной вариант (Maintenance LTS) |
+| Runtime | **Node.js 26 LTS (Lithium)** | 26.15.x (LTS, активная линия) | Текущая поддерживаемая линия проекта — **Node.js 26.15.x** (`engines.node >= 26.15.0 <27`, `.nvmrc`/`.node-version` = `26.15.0`). Node.js 24 может быть совместим с отдельными зависимостями (`pg-boss` требует ≥22.12, `vitest` 5 — `^22.12 \|\| ^24 \|\| >=26`), но текущая конфигурация проекта его не поддерживает: возврат к Node.js 24 потребует отдельного решения и изменения `engines`, `.nvmrc` и `.node-version` |
 | Фреймворк | **Next.js 16 (Active LTS)** | 16.5.x (Active LTS с 21.10.2025) | Официальная политика поддержки nextjs.org/support-policy: 16.x — Active LTS, 15.x — Maintenance LTS; `engines.node >= 20.9.0` |
 | UI | React 19 | 19.3.x | Требование Next.js 16 (`peerDependencies: react ^19`) |
 | Язык | **TypeScript 6.0.3 (базовый вариант)** | 6.0.3 (стабильная ветка 6.x) | **Консервативный выбор**: TypeScript 7.0.2 — нативный Go-порт без прежнего JavaScript Compiler API; совместимость с Next.js 16.5.x/ESLint не подтверждена. TS 7 рассматривается только после успешного `next dev`, `next build` и `typecheck` (возможно, с `experimental.useTypeScriptCli`) — отдельным ADR (ADR-0028) |

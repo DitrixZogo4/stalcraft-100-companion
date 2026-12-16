@@ -6,7 +6,7 @@
 
 > Трассировка задач к функциям и таблицам — через `FEATURE_MATRIX.md`. Терминология: `step_rewards`, `job_runs`, `reward_campaigns`/`reward_campaign_revisions`, `*_revisions`, `guide_versions.content_snapshot`, `account_reward_claims`/`character_reward_claims`.
 
-## Этап 0 — Фундамент (текущий, ревизия 3)
+## Этап 0 — Фундамент (завершён, ревизия 4 утверждена)
 
 | ID | Тип | Задача | Исполнитель | Статус | Критерии приёмки |
 |---|---|---|---|---|---|
@@ -23,14 +23,14 @@
 | T-011 | docs | Устранить замечания второго ревью (ревизия 3): очередь, строгие CHECK, неизменяемость кампаний, логика наград, ревизии связей/условий, claims предметов/фракций, авторизация, TypeScript, защита main | dev | done | Все 9 блоков отражены в документах и ADR-0022…0029 |
 | T-012 | review | Независимое ревью ревизии 3 (ChatGPT), раунд 3 | chatgpt | done | Ревизия 3 принята по основным направлениям, осталось 4 точечных замечания |
 | T-013 | docs | Точечные исправления ревизии 4: `source_id NOT NULL` + `manual_owner_observation`; составной FK `(campaign_revision_id, campaign_id)`; исторические ссылки (`reward_items`, `choice_consequence_revisions`, `character_choices`); уточнённый CHECK `note` | dev | done | ADR-0030…0033; обновлены `DATA_MODEL.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `TASKS.md`, `FEATURE_MATRIX.md`, `SOURCES.md`, `PROJECT_STATUS.md`, `AI_HANDOFF.md` |
-| T-014 | review | Последнее независимое ревью ревизии 4 (ChatGPT) | chatgpt | review | Замечания оформлены в PR #1 или подтверждено согласование |
-| T-015 | arch | Согласование архитектуры ревизии 4 владельцем | owner | todo | Явное решение в PR #1 (approve / changes requested); ADR `proposed` → `accepted` |
+| T-014 | review | Последнее независимое ревью ревизии 4 (ChatGPT) | chatgpt | done | Замечаний нет; ревизия 4 согласована, PR #1 объединён в `main` (merge commit `b31fd4c156`) |
+| T-015 | arch | Согласование архитектуры ревизии 4 владельцем | owner | done | Решение владельца: архитектура ревизии 4 утверждена; ADR-0014…ADR-0028 и ADR-0030…ADR-0033 переведены в `accepted` |
 
-## Этап 1 — Каркас проекта, приватный доступ и CI
+## Этап 1 — Каркас проекта, приватный доступ и CI (текущий)
 
 | ID | Тип | Задача | Исполнитель | Статус | Критерии приёмки |
 |---|---|---|---|---|---|
-| T-101 | infra | Инициализировать монорепозиторий (`apps/web`, `apps/worker`, `packages/*`) на Node.js 26 LTS, Next.js 16 Active LTS, TypeScript 6.0.3 strict | dev | todo | Структура из `ARCHITECTURE.md` §2; `engines`/`.nvmrc` фиксируют Node 26; версии в lockfile |
+| T-101 | infra | Инициализировать монорепозиторий (`apps/web`, `apps/worker`, `packages/*`) на Node.js 26 LTS, Next.js 16 Active LTS, TypeScript 6.0.3 strict | dev | review | Структура из `ARCHITECTURE.md` §2; `engines`/`.nvmrc` фиксируют Node 26; версии в lockfile. Реализовано в ветке `feat/step-1-monorepo-skeleton` (PR #2), ожидает ревью |
 | T-102 | infra | PostgreSQL 18 + Drizzle + первая миграция ключевых таблиц | dev | todo | Миграция применяется/откатывается; все таблицы с `id uuid PK`; seed-источник `manual_owner_observation`; `source_id NOT NULL`/`RESTRICT` в ревизиях; строгие CHECK `guide_version_items` (включая `note`) / `checklist_items`; составные FK `claim_sources(snapshot_id, source_id)` и `(campaign_revision_id, campaign_id)`; ревизии сущностей и таблицы кампаний наград |
 | T-103 | feat | Приватный доступ одного владельца: email + пароль (Argon2id), сессии, защита маршрутов | dev | todo | `password_hash NOT NULL`; все маршруты кроме `/login`, `/api/health` требуют сессию; регистрация закрыта; Passkey отсутствует в v1; тест 401/редиректа |
 | T-104 | feat | `/api/health`, базовый layout, страница-заглушка | dev | todo | Healthcheck 200, страница открывается после входа |
@@ -38,7 +38,7 @@
 | T-106 | infra | Docker Compose (web, worker, postgres, minio) | dev | todo | `docker compose up` поднимает окружение; внешние брокеры отсутствуют |
 | T-107 | test | Базовые unit/integration/smoke E2E тесты | dev | todo | Тесты запускаются в CI |
 | T-108 | infra | Линтер/форматтер/конвенции коммитов; pg-boss и журнал `job_runs` | dev | todo | ESLint/Prettier настроены; тестовое задание pg-boss пишет `job_runs` |
-| T-109 | test | Проверка тулинга: `next dev`, `next build`, `typecheck` на связке Node 26 / Next 16.5.x / TypeScript 6.0.3 | dev | todo | Все три команды успешны; при блокере — зафиксировать в ADR и выбрать запасной вариант (TS 6.x/Next 16.x патч); TS 7 не принимается без успешной проверки |
+| T-109 | test | Проверка тулинга: `next dev`, `next build`, `typecheck` на связке Node 26 / Next 16.5.x / TypeScript 6.0.3 | dev | review | Все три команды успешны (фактически выполнено: Node 26.15.0, pnpm 12.29.0, Next.js 16.5.2, React 19.3.1, TypeScript 6.0.3); TS 7 не потребовался; ожидает ревью PR #2 |
 
 ## Этап 2 — Источники, достоверность, импорт
 
@@ -62,6 +62,7 @@
 | T-304 | feat | Гайды и неизменяемые версии: `content_snapshot`, `content_hash`, `guide_version_items` на ревизии со строгим CHECK | dev | todo | Триггер запрещает UPDATE/DELETE `published`-версии; отображение читает только снимок; положительные P1–P7 и отрицательные N1–N13 тесты `item_type`/FK/`note` зелёные |
 | T-305 | test | Immutability-тест: изменение контента, связей, условий и кампаний после публикации не меняет старую версию | dev | todo | Тест воспроизводит сценарий `ARCHITECTURE.md` §4.2 (2 патча, включая `quest_edges`/`step_conditions`) и подтверждает неизменность v1/v2; связанные гайды получают `needs_review` |
 | T-306 | feat | Страницы гайдов, переключатель версий, баннер актуальности, поиск | dev | todo | SSR/SEO (внутри приватного доступа), поиск по контенту работает |
+| T-307 | test | Проверка БД: соответствие типа последствия и целевой ревизии в `choice_consequence_revisions` (будущая задача, в этапе 1 не реализуется) | dev | todo | Сначала зафиксировать в `DATA_MODEL.md` матрицу допустимых пар `consequence_type` ↔ целевая ссылка (`target_quest_revision_id` / `target_step_revision_id` / `target_item_revision_id` / отсутствие цели — по типу); затем CHECK-ограничение на матрицу и integration-тесты (положительные и отрицательные пары); без миграций и кода в этапе 1 |
 
 ## Этап 4 — Персонажи и прогресс
 
@@ -94,6 +95,7 @@
 | T-605 | test | Integration-тесты кампаний наград | dev | todo | Неизменяемость старой ревизии после создания новой; запрет повторного получения; переходы статусов; вычисляемый `expired`/`revoked`; `reward_items.item_revision_id` фиксирует ревизию предмета |
 | T-606 | test | Негативный integration-тест составного FK истории наград | dev | todo | Ревизия кампании B не может быть записана в `account_reward_claims`/`character_reward_claims` кампании A → ошибка FK `23503`; ревизия своей кампании записывается |
 | T-607 | test | Тесты исторической точности ссылок | dev | todo | `character_choices` с ревизией узла/варианта чужой сущности отклоняется составным FK; после новой ревизии контента старое прохождение и старая версия гайда показывают исходные редакции; `choice_consequence_revisions`/`step_reward_revisions`/`reward_items` ссылаются на ревизии |
+| T-608 | test | Проверка БД: двустороннее соответствие `reward_items.reward_type` ↔ `reward_items.item_revision_id` (будущая задача, в этапе 1 не реализуется) | dev | todo | Сначала зафиксировать в `DATA_MODEL.md` матрицу допустимых значений; затем CHECK в обе стороны: `reward_type = 'item'` → `item_revision_id IS NOT NULL`, `reward_type <> 'item'` → `item_revision_id IS NULL`; integration-тесты на обе стороны (положительные и отрицательные); без миграций и кода в этапе 1 |
 
 ## Этап 7 — Мониторинг и автообновление
 
