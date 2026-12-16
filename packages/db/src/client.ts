@@ -84,6 +84,76 @@ export async function closeDbClient(client: DbClient): Promise<void> {
   await client.pool.end();
 }
 
+export const HEALTH_CHECK_TIMEOUT_MS = 3_000;
+
+export interface DatabaseHealthCheckOptions {
+  /** Defaults to `DATABASE_URL`. */
+  databaseUrl?: string;
+  /** Total timeout budget in milliseconds (default 3000). */
+  timeoutMs?: number;
+}
+
+/**
+ * Bounded PostgreSQL health check (`SELECT 1`) for `/api/health`.
+ *
+ * Uses a dedicated short-lived `pg.Client` (never the shared pool, so other
+ * application queries are unaffected) with pg-native timeout controls:
+ * - `connectionTimeoutMillis` bounds TCP connect + startup handshake; pg
+ *   destroys the socket and rejects the connect promise on timeout;
+ * - `statement_timeout` makes PostgreSQL cancel the query server-side, so no
+ *   orphaned backend query keeps running after a timeout;
+ * - `query_timeout` bounds the client-side wait for a response (e.g. a hung
+ *   or unresponsive server after handshake);
+ * - an overall safety timer calls `client.end()`, which force-destroys the
+ *   socket if a query/connect is still active at the deadline.
+ *
+ * The client is always closed in `finally`, so a timed-out check never leaves
+ * a pending query, socket or occupied pooled connection behind. Background
+ * client errors are swallowed via a no-op `error` listener and never become
+ * unhandled events.
+ */
+export async function checkDatabaseHealth(
+  options: DatabaseHealthCheckOptions = {},
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? HEALTH_CHECK_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error("timeoutMs must be a positive number.");
+  }
+  const timeout = Math.max(1, Math.trunc(timeoutMs));
+  const databaseUrl = options.databaseUrl ?? getDatabaseUrl();
+
+  const client = new pg.Client({
+    connectionString: databaseUrl,
+    connectionTimeoutMillis: timeout,
+    statement_timeout: timeout,
+    query_timeout: timeout,
+    application_name: "stalcraft-health",
+  });
+  // A destroyed/hung socket must never surface as an unhandled 'error' event.
+  client.on("error", () => {});
+
+  let overallTimer: ReturnType<typeof setTimeout> | undefined;
+  const forceClose = () => {
+    // end() destroys the socket when a query/connect is still active.
+    void client.end().catch(() => {});
+  };
+  overallTimer = setTimeout(forceClose, timeout);
+
+  try {
+    await client.connect();
+    await client.query("select 1");
+  } finally {
+    if (overallTimer !== undefined) {
+      clearTimeout(overallTimer);
+    }
+    try {
+      await client.end();
+    } catch {
+      // end() destroys the socket on an active query/broken connection.
+    }
+  }
+}
+
 export interface ConnectionInfo {
   readonly database: string;
   readonly serverVersion: string;

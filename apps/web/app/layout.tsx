@@ -11,7 +11,17 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { readonly children: ReactNode }) {
   return (
     <html lang="ru">
-      <body>{children}</body>
+      <body>
+        <div className="app-shell">
+          <header className="app-header">
+            <div className="app-header-inner">
+              <span className="app-brand">{APP_NAME}</span>
+              <span className="app-subtitle">Компаньон для полного прохождения STALCRAFT: X</span>
+            </div>
+          </header>
+          <div className="app-content">{children}</div>
+        </div>
+      </body>
     </html>
   );
 }

@@ -17,18 +17,38 @@ export default async function HomePage() {
 
   return (
     <main className="page">
-      <h1>{APP_NAME}</h1>
-      <p>
-        Вы вошли как {session.account.displayName} ({session.account.email}).
-      </p>
-      <p>
-        Каркас монорепозитория (этап 1). Приватный доступ владельца включён (T-103);
-        игровые модули и базовый layout будут добавлены в следующих задачах.
-      </p>
-      <form className="logout-form" method="post" action="/api/auth/logout">
-        <input type="hidden" name={CSRF_FIELD_NAME} value={csrfToken} />
-        <button type="submit">Выйти</button>
-      </form>
+      <section className="hero-card">
+        <p className="eyebrow">Личный кабинет владельца</p>
+        <h1>{APP_NAME}</h1>
+        <p className="lead">
+          Приватный компаньон для полного (100%) прохождения STALCRAFT: X: пошаговые гайды,
+          ветвления диалогов и последствия выборов, карта тайников и коллекций, центр бесплатных
+          наград и персональный чек-лист.
+        </p>
+      </section>
+
+      <section className="info-card">
+        <h2>Статус разработки</h2>
+        <p>
+          Идёт этап 1 — базовая инфраструктура: монорепозиторий, PostgreSQL 18 + Drizzle,
+          приватный доступ владельца и health-check уже работают.
+        </p>
+        <p>
+          Игровые модули ещё разрабатываются: гайдов, заданий, карты и наград в приложении пока
+          нет. Они появятся в следующих этапах.
+        </p>
+      </section>
+
+      <section className="info-card">
+        <h2>Владелец</h2>
+        <p>
+          Вы вошли как {session.account.displayName} ({session.account.email}).
+        </p>
+        <form className="logout-form" method="post" action="/api/auth/logout">
+          <input type="hidden" name={CSRF_FIELD_NAME} value={csrfToken} />
+          <button type="submit">Выйти</button>
+        </form>
+      </section>
     </main>
   );
 }
