@@ -12,7 +12,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-stalcraft}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local-postgres}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       # PostgreSQL 18 official image keeps PGDATA under /var/lib/postgresql.
       - postgres_data:/var/lib/postgresql
@@ -32,8 +32,8 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-stalcraft}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-change-me-local-minio}
     ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - minio_data:/data
     healthcheck:
@@ -57,7 +57,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-stalcraft}:${POSTGRES_PASSWORD:-change-me-local-postgres}@postgres:5432/${POSTGRES_DB:-stalcraft}
       AUTH_SECRET: ${AUTH_SECRET:-local-dev-only-change-me-auth-secret-32bytes}
     ports:
-      - "${WEB_PORT:-3000}:3000"
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
     depends_on:
       postgres:
         condition: service_healthy

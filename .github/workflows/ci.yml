@@ -170,3 +170,153 @@ jobs:
           exit 1
       - name: Run test suites (db, core, web on PostgreSQL 18)
         run: pnpm test
+
+  docker-smoke:
+    name: Docker Compose smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      POSTGRES_DB: stalcraft
+      POSTGRES_USER: stalcraft
+      POSTGRES_PASSWORD: ci-local-postgres-password
+      MINIO_ROOT_USER: stalcraft
+      MINIO_ROOT_PASSWORD: ci-local-minio-password
+      AUTH_SECRET: ci-only-auth-secret-0123456789-abcdefghijklmnop
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Validate Docker Compose configuration
+        run: docker compose config --quiet
+      - name: Build and start the stack
+        run: docker compose up --build -d
+      - name: Wait for PostgreSQL, MinIO and web to become healthy
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 180))
+          for service in postgres minio web; do
+            container="$(docker compose ps -q "$service")"
+            if [ -z "$container" ]; then
+              echo "Service $service has no container" >&2
+              exit 1
+            fi
+            while true; do
+              status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container")"
+              if [ "$status" = "healthy" ]; then
+                echo "$service is healthy"
+                break
+              fi
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "Timed out waiting for $service (last status: $status)" >&2
+                exit 1
+              fi
+              sleep 2
+            done
+          done
+      - name: Check web health endpoint and login page
+        run: |
+          set -euo pipefail
+          health_code="$(curl -sS -o /tmp/health.json -w '%{http_code}' http://127.0.0.1:3000/api/health)"
+          cat /tmp/health.json
+          echo
+          test "$health_code" = "200"
+          grep -q '"status":"ok"' /tmp/health.json
+          login_code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/login)"
+          echo "GET /login -> $login_code"
+          test "$login_code" = "200"
+      - name: Check worker is running and logged startup
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if docker compose logs --no-color worker 2>/dev/null | grep -q '"event":"startup"'; then
+              break
+            fi
+            sleep 1
+          done
+          worker_id="$(docker compose ps -q worker)"
+          test -n "$worker_id"
+          running="$(docker inspect --format '{{.State.Running}}' "$worker_id")"
+          echo "worker running=$running"
+          test "$running" = "true"
+          docker compose logs --no-color worker > /tmp/worker.log
+          cat /tmp/worker.log
+          grep -q '"service":"stalcraft-worker"' /tmp/worker.log
+          grep -q '"event":"startup"' /tmp/worker.log
+      - name: Write test data to PostgreSQL
+        run: |
+          set -euo pipefail
+          docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" <<'SQL'
+          CREATE TABLE IF NOT EXISTS ci_smoke_persistence (
+            id text PRIMARY KEY,
+            note text NOT NULL
+          );
+          INSERT INTO ci_smoke_persistence (id, note)
+          VALUES ('t106-smoke', 'postgres-persisted')
+          ON CONFLICT (id) DO UPDATE SET note = EXCLUDED.note;
+          SQL
+          note="$(docker compose exec -T postgres psql -tAc "SELECT note FROM ci_smoke_persistence WHERE id='t106-smoke'" -U "$POSTGRES_USER" -d "$POSTGRES_DB")"
+          echo "stored PostgreSQL note: $note"
+          test "$note" = "postgres-persisted"
+      - name: Write and read test object via MinIO S3 API
+        run: |
+          set -euo pipefail
+          S3="http://127.0.0.1:9000"
+          printf 'minio-smoke-persisted' > /tmp/minio-object.txt
+          bucket_code="$(curl -sS --aws-sigv4 "aws:amz:us-east-1:s3" --user "${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}" -X PUT --data-binary '' -o /dev/null -w '%{http_code}' "$S3/stalcraft-smoke")"
+          echo "PUT bucket -> $bucket_code"
+          test "$bucket_code" = "200"
+          put_code="$(curl -sS --aws-sigv4 "aws:amz:us-east-1:s3" --user "${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}" -X PUT --upload-file /tmp/minio-object.txt -o /dev/null -w '%{http_code}' "$S3/stalcraft-smoke/smoke/persist.txt")"
+          echo "PUT object -> $put_code"
+          test "$put_code" = "200"
+          downloaded="$(curl -fsS --aws-sigv4 "aws:amz:us-east-1:s3" --user "${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}" "$S3/stalcraft-smoke/smoke/persist.txt")"
+          echo "downloaded MinIO object: $downloaded"
+          test "$downloaded" = "minio-smoke-persisted"
+      - name: Restart stack without removing volumes
+        run: |
+          set -euo pipefail
+          docker compose down
+          docker compose up -d
+      - name: Wait for PostgreSQL, MinIO and web to become healthy after restart
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 180))
+          for service in postgres minio web; do
+            container="$(docker compose ps -q "$service")"
+            if [ -z "$container" ]; then
+              echo "Service $service has no container" >&2
+              exit 1
+            fi
+            while true; do
+              status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container")"
+              if [ "$status" = "healthy" ]; then
+                echo "$service is healthy after restart"
+                break
+              fi
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "Timed out waiting for $service after restart (last status: $status)" >&2
+                exit 1
+              fi
+              sleep 2
+            done
+          done
+      - name: Verify PostgreSQL and MinIO data survived restart
+        run: |
+          set -euo pipefail
+          note="$(docker compose exec -T postgres psql -tAc "SELECT note FROM ci_smoke_persistence WHERE id='t106-smoke'" -U "$POSTGRES_USER" -d "$POSTGRES_DB")"
+          echo "PostgreSQL note after restart: $note"
+          test "$note" = "postgres-persisted"
+          downloaded="$(curl -fsS --aws-sigv4 "aws:amz:us-east-1:s3" --user "${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}" "http://127.0.0.1:9000/stalcraft-smoke/smoke/persist.txt")"
+          echo "MinIO object after restart: $downloaded"
+          test "$downloaded" = "minio-smoke-persisted"
+          health_code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/health)"
+          echo "GET /api/health after restart -> $health_code"
+          test "$health_code" = "200"
+      - name: Show logs on failure
+        if: failure()
+        run: |
+          docker compose ps -a || true
+          docker compose logs --no-color --tail=300 || true
+      - name: Stop stack and remove temporary volumes
+        if: always()
+        run: |
+          docker compose down -v --remove-orphans || true
+          rm -f /tmp/health.json /tmp/worker.log /tmp/minio-object.txt || true

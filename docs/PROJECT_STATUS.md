@@ -21,7 +21,7 @@
 | Приватная аутентификация владельца (T-103) | ✅ Готово (PR #4 объединён) | Argon2id, серверные сессии, cookie, CSRF, rate limit в PostgreSQL, `/login`, `proxy.ts`, CLI bootstrap, миграция `0011` |
 | `/api/health`, базовый layout, заглушка (T-104) | ✅ Готово (PR #5 объединён) | Публичный `GET /api/health` (`checkDatabaseHealth()`), 200/503, `Cache-Control: no-store`, без утечек; layout; защищённая главная |
 | CI GitHub Actions (T-105) | ✅ Готово (PR #6 объединён) | `.github/workflows/ci.yml`: `typecheck-build`, `migrate-check` (PostgreSQL 18), `tests` (PostgreSQL 18, 57 db + 11 core + 18 web); lint — T-108, unit-only — T-107 |
-| Docker Compose (T-106) | 🟡 Выполнено, на ревью (PR #7) | `compose.yaml`: `web`, `worker`, `postgres:18` (volume `postgres_data`), `minio` (volume `minio_data`, сборка из официального архива исходников); healthchecks PG/MinIO/web, `depends_on` с `service_healthy`, `.env.example`, `.dockerignore`; worker keep-alive; `next.config.ts` → `output: "standalone"`; проверка `docker compose config` в CI; локально проверены compose config, standalone-сервер, тесты/typecheck/build; Docker-демон в окружении отсутствует |
+| Docker Compose (T-106) | 🟡 Выполнено, на ревью (PR #7) | `compose.yaml`: `web`, `worker`, `postgres:18` (volume `postgres_data`), `minio` (volume `minio_data`, сборка из официального архива исходников); healthchecks PG/MinIO/web, `depends_on` с `service_healthy`; **все опубликованные порты привязаны к `127.0.0.1`**; worker keep-alive; `next.config.ts` → `output: "standalone"`; в CI: `docker compose config` + отдельный job `docker-smoke` (сборка/запуск стека, healthchecks, web `/api/health` и `/login`, worker startup, реальный S3 API MinIO и запись PostgreSQL с проверкой сохранности после рестарта); Docker-демон в локальном окружении отсутствует |
 | Код игровых модулей | ⛔ Не начат | Только каркас и заглушки; игровых данных нет |
 | pg-boss, линтер | ⛔ Не начаты | Задачи T-107/T-108 — следующие в этапе 1 |
 | GitHub-инфраструктура | ✅ Настроена | Официальный `github-official` MCP, Fine-grained PAT в Credential Manager |
@@ -57,6 +57,20 @@
 8. **CI**: в job `typecheck-build` добавлен шаг `docker compose config --quiet` (без сборки образов).
 9. **Документация:** `README.md` (раздел «Docker Compose»: запуск, остановка, логи, сброс volumes, порты, переменные, предупреждение о локальных учётных данных, MinIO, bootstrap владельца; обновлён раздел CI), `docs/TASKS.md` (T-105 → `done` с merge commit PR #6 `d8afdf4b…`, T-106 → `review`), `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md`.
 
+### Исправления по ревью PR #7
+
+1. **Публикация портов только на localhost (`compose.yaml`):** все четыре опубликованных порта привязаны к `127.0.0.1`: `127.0.0.1:${POSTGRES_PORT:-5432}:5432`, `127.0.0.1:${MINIO_API_PORT:-9000}:9000`, `127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001`, `127.0.0.1:${WEB_PORT:-3000}:3000`. Переменные портов и значения по умолчанию сохранены; внутренняя сеть Compose и взаимодействие сервисов (`postgres`, `minio`) не изменялись. Проверено `docker compose config` — у всех портов `host_ip: 127.0.0.1`.
+2. **Новый job `docker-smoke` в `.github/workflows/ci.yml`** (`ubuntu-latest`, `timeout-minutes: 30`, CI-only локальные env-значения без реальных секретов):
+   - `docker compose config --quiet`; `docker compose up --build -d`;
+   - ожидание `healthy` для `postgres`, `minio`, `web` (по `docker inspect`, дедлайн 180 с);
+   - `GET /api/health` → `200` и тело `{"status":"ok"}`; `GET /login` → `200`;
+   - worker: контейнер запущен (`State.Running=true`) и в логах есть `"service":"stalcraft-worker"` и `"event":"startup"`;
+   - PostgreSQL: создаётся таблица `ci_smoke_persistence` и запись `t106-smoke` = `postgres-persisted`, чтение проверяется до рестарта;
+   - MinIO: через реальный S3 API (`curl --aws-sigv4 "aws:amz:us-east-1:s3"`) создаётся bucket `stalcraft-smoke`, загружается объект `smoke/persist.txt` (`minio-smoke-persisted`) и читается обратно;
+   - `docker compose down` (без `-v`) → `docker compose up -d` → повторное ожидание `healthy` → проверка, что запись PostgreSQL и S3-объект сохранились, и `GET /api/health` снова `200`;
+   - при ошибке выводятся `docker compose ps -a` и `docker compose logs --no-color --tail=300`; всегда выполняется `docker compose down -v --remove-orphans` и удаление временных файлов.
+   - Существующие jobs (`typecheck-build`, `migrate-check`, `tests`) и проверки не изменялись/не ослаблялись.
+
 ## Фактически выполненные проверки T-106
 
 Окружение: Windows, Node.js **v26.15.0**, pnpm **12.29.0**, TypeScript **6.0.3**, Next.js **16.5.2**, PostgreSQL **18.7** (локальный кластер `127.0.0.1:55432`), Docker **отсутствует** (нет `docker` CLI, Docker Desktop и сервиса `com.docker.service`).
@@ -65,6 +79,7 @@
 |---|---|---|
 | Валидация `compose.yaml` | standalone `docker compose v5.8.1` (`docker-compose.exe -f compose.yaml config --quiet` и полный `config`) | ✅ exit 0; 4 сервиса, volumes, healthchecks, `depends_on`, интерполяция переменных и хосты `postgres` корректны |
 | `compose config` с `.env.example` | `docker-compose.exe --env-file .env.example -f compose.yaml config --quiet` | ✅ exit 0 |
+| Привязка портов к localhost | `docker compose config` (проверка `host_ip`) | ✅ у всех 4 портов (`postgres` 5432, `minio` 9000/9001, `web` 3000) `host_ip: 127.0.0.1`; переменные портов и defaults сохранены |
 | YAML-валидация | `npx --yes yaml-lint compose.yaml .github/workflows/ci.yml` | ✅ «YAML Lint successful» |
 | Линт workflow | `actionlint 1.7.12` по `.github/workflows/ci.yml` | ✅ exit 0, замечаний нет |
 | Образы base (Docker Hub API) | `node:26.15.0-bookworm-slim`, `golang:1.24.8-alpine`, `alpine:3.22`, `postgres:18` | ✅ теги существуют; у `postgres:18` проверены `PGDATA=/var/lib/postgresql/18/docker` и `VOLUME /var/lib/postgresql` |
@@ -76,10 +91,11 @@
 | Тесты web | `pnpm test:web` | ✅ **18/18** (production `next build` + `next start`) |
 | Все тесты | `pnpm test` | ✅ **86/86** (57 db + 11 core + 18 web) на PostgreSQL 18.7 |
 | `main` не изменялся напрямую | GitHub API `commits/main` | ✅ head `d8afdf4b2dcb94a1d218557ad0c2c544c4b30872` (merge PR #6) |
+| Новый job `docker-smoke` | `.github/workflows/ci.yml` + локальная проверка YAML/actionlint | ✅ job добавлен (yaml-lint, actionlint 1.7.12 — без замечаний); реальный запуск на GitHub Actions — после push ветки (см. примечание ниже) |
 
 ### Что не удалось выполнить в текущем окружении (честно)
 
-- **Docker-демон отсутствует**, поэтому не выполнялись: `docker compose up --build`, реальная сборка образов `web`/`worker`/`minio`, проверка healthcheck PostgreSQL и MinIO в контейнерах, HTTP-запрос к web из контейнера, сохранение данных в volumes после `docker compose down`/повторного `up`. Вместо этого проверены: `docker compose config` (standalone Compose v5.8.1), существование тегов базовых образов, SHA-256 архива MinIO, локальный запуск standalone-сервера Next.js и worker, а также полный набор тестов/typecheck/build.
+- **Docker-демон отсутствует**, поэтому локально не выполнялись: `docker compose up --build`, реальная сборка образов `web`/`worker`/`minio`, проверка healthcheck PostgreSQL и MinIO в контейнерах, HTTP-запрос к web из контейнера, сохранение данных в volumes после `docker compose down`/повторного `up`. Для этого добавлен job `docker-smoke` в GitHub Actions (на `ubuntu-latest` с Docker), который выполняет эти проверки в CI. Локально проверены `docker compose config` (включая `host_ip: 127.0.0.1`), YAML/actionlint, теги образов, SHA-256 архива MinIO, standalone web, worker, typecheck/build/тесты. Вместо этого проверены: `docker compose config` (standalone Compose v5.8.1), существование тегов базовых образов, SHA-256 архива MinIO, локальный запуск standalone-сервера Next.js и worker, а также полный набор тестов/typecheck/build.
 - Сборка MinIO из исходников локально не запускалась (нужен Docker/Go; команда сборки взята из официального `Makefile` MinIO, архив и Go-версия закреплены). Первая сборка образа MinIO в Docker ожидаемо занимает несколько минут (загрузка Go-модулей и компиляция).
 
 ## Запланированные (ещё не выполненные) задачи
@@ -125,4 +141,4 @@
 
 ## Следующий шаг
 
-ChatGPT проверяет PR #7 (T-106: `compose.yaml`, `Dockerfile`, `docker/minio/Dockerfile`, `.dockerignore`, `.env.example`, worker keep-alive, `output: "standalone"`, проверка compose config в CI, документация). После ревью и merge PR #7 — следующая задача этапа 1: T-107 (базовые unit/integration/smoke E2E тесты), затем T-108 (ESLint/Prettier + pg-boss и `job_runs`).
+ChatGPT проверяет PR #7 (T-106: `compose.yaml` с портами на `127.0.0.1`, `Dockerfile`, `docker/minio/Dockerfile`, `.dockerignore`, `.env.example`, worker keep-alive, `output: "standalone"`, проверка compose config и job `docker-smoke` в CI, документация). После ревью и merge PR #7 — следующая задача этапа 1: T-107 (базовые unit/integration/smoke E2E тесты), затем T-108 (ESLint/Prettier + pg-boss и `job_runs`).
