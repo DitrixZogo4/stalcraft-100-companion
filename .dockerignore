@@ -1,0 +1,16 @@
+.git
+.github
+.workbuddy-ai
+node_modules
+**/node_modules
+.pnpm-store
+.next
+**/.next
+**/.next-bak
+.env
+.env.*
+coverage
+dist
+out
+*.tsbuildinfo
+next-env.d.ts
