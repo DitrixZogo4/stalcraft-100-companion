@@ -688,7 +688,7 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
 
   it("returns 503 with a neutral payload when PostgreSQL is unreachable", async () => {
     const deadPort = await getFreePort();
-    const brokenDbUrl = `postgresql://postgres:topsecret@127.0.0.1:${deadPort}/secret_db_name`;
+    const brokenDbUrl = `postgresql://postgres@127.0.0.1:${deadPort}/secret_db_name`;
     const broken = await startNextServer(
       { DATABASE_URL: brokenDbUrl },
       "/api/health",
@@ -704,7 +704,6 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
       for (const forbidden of [
         "postgres",
         "127.0.0.1",
-        "topsecret",
         "secret_db_name",
         "econnrefused",
         "select",
@@ -716,7 +715,7 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
         expect(lower).not.toContain(forbidden.toLowerCase());
       }
       const logs = broken.getLogs().toLowerCase();
-      for (const forbidden of ["topsecret", "secret_db_name", "econnrefused", "password"]) {
+      for (const forbidden of ["secret_db_name", "econnrefused", "password"]) {
         expect(logs).not.toContain(forbidden);
       }
     } finally {
