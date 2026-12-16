@@ -46,5 +46,10 @@ export function proxy(request: NextRequest): NextResponse {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\..*).*)"],
+  // Exclude only concrete Next.js internals and root static files. Arbitrary
+  // paths containing a dot (e.g. /api/v1/export.json, /guide/v1.2) must still
+  // pass through the proxy and stay protected.
+  matcher: [
+    "/((?!_next/static|_next/image|_next/webpack-hmr|favicon\\.ico$|robots\\.txt$|sitemap\\.xml$).*)",
+  ],
 };

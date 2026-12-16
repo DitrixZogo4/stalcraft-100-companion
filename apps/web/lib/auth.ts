@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { join } from "node:path";
 import type { NextRequest } from "next/server";
 import { createDbClient, getDatabaseUrl, type DbClient } from "@stalcraft/db/client";
@@ -99,13 +100,57 @@ export function sanitizeNextPath(raw: string | null | undefined): string {
   return raw;
 }
 
-export function getClientIp(request: NextRequest): string | null {
-  const forwarded = request.headers.get("x-forwarded-for");
-  const candidate = forwarded?.split(",")[0]?.trim() || request.headers.get("x-real-ip")?.trim();
-  if (!candidate) {
+/**
+ * Trusted reverse proxy model for client IP extraction.
+ *
+ * The app never trusts client-supplied headers by default. An operator must
+ * explicitly configure `AUTH_TRUSTED_PROXY_IP_HEADER` to the single-value
+ * header that their trusted ingress/reverse proxy is guaranteed to strip and
+ * overwrite on every incoming request:
+ *   - `x-real-ip`         (nginx: proxy_set_header X-Real-IP $remote_addr;
+ *                          Caddy: header_up X-Real-IP {remote_host};
+ *                          Traefik: forwardedHeaders.trustedIPs)
+ *   - `cf-connecting-ip`  (Cloudflare, when traffic only reaches the app via CF)
+ *
+ * `x-forwarded-for` is intentionally NOT accepted as a trusted header because
+ * it is a comma-separated list that proxies often append to rather than
+ * overwrite, so clients can prepend arbitrary values. If the variable is
+ * unset (or set to an unsupported header name), no client IP is trusted and
+ * IP-based rate limiting is skipped — the per-email limit still applies.
+ */
+export const TRUSTED_PROXY_IP_HEADER_ENV = "AUTH_TRUSTED_PROXY_IP_HEADER";
+export const ALLOWED_TRUSTED_PROXY_IP_HEADERS = ["x-real-ip", "cf-connecting-ip"] as const;
+
+export function getTrustedProxyIpHeader(env: NodeJS.ProcessEnv = process.env): string | null {
+  loadRootEnv();
+  const configured = env[TRUSTED_PROXY_IP_HEADER_ENV]?.trim().toLowerCase();
+  if (!configured) {
     return null;
   }
-  return candidate.slice(0, 128);
+  return (ALLOWED_TRUSTED_PROXY_IP_HEADERS as readonly string[]).includes(configured)
+    ? configured
+    : null;
+}
+
+export function getClientIp(request: NextRequest): string | null {
+  const headerName = getTrustedProxyIpHeader();
+  if (!headerName) {
+    return null;
+  }
+  const raw = request.headers.get(headerName)?.trim();
+  if (!raw || raw.length > 64) {
+    return null;
+  }
+  // Only a single IP literal is accepted: reject comma-separated lists/ports.
+  if (raw.includes(",")) {
+    return null;
+  }
+  const candidate =
+    raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1).toLowerCase() : raw.toLowerCase();
+  if (isIP(candidate) === 0) {
+    return null;
+  }
+  return candidate;
 }
 
 export function getUserAgent(request: NextRequest): string | null {

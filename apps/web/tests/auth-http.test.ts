@@ -27,7 +27,8 @@ let db: DbClient;
 let ownerId: string;
 let server: ChildProcess | null = null;
 let baseUrl = "";
-let serverLogs = "";
+let mainServerLogs: () => string = () => "";
+let nextBinPath = "";
 const issuedTokens: string[] = [];
 
 function getTestDatabaseUrl(): string {
@@ -66,11 +67,16 @@ function getFreePort(): Promise<number> {
   });
 }
 
-async function waitForServer(url: string, timeoutMs = 30_000): Promise<void> {
+async function waitForServer(
+  url: string,
+  child: ChildProcess | null,
+  getLogs: () => string,
+  timeoutMs = 30_000,
+): Promise<void> {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
-    if (server?.exitCode !== null && server?.exitCode !== undefined) {
-      throw new Error(`Next server exited early with code ${server.exitCode}. Logs:/n${serverLogs}`);
+    if (child?.exitCode !== null && child?.exitCode !== undefined) {
+      throw new Error(`Next server exited early with code ${child.exitCode}. Logs://n${getLogs()}`);
     }
     try {
       const response = await fetch(`${url}/login`);
@@ -82,7 +88,52 @@ async function waitForServer(url: string, timeoutMs = 30_000): Promise<void> {
     }
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  throw new Error(`Next server did not start in time. Logs:/n${serverLogs}`);
+  throw new Error(`Next server did not start in time. Logs://n${getLogs()}`);
+}
+
+function stopServer(child: ChildProcess | null): void {
+  if (!child?.pid) {
+    return;
+  }
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+  } else {
+    child.kill("SIGTERM");
+  }
+}
+
+async function startNextServer(
+  extraEnv: Record<string, string | undefined>,
+): Promise<{ url: string; child: ChildProcess; getLogs: () => string }> {
+  const port = await getFreePort();
+  const url = `http://127.0.0.1:${port}`;
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    NODE_ENV: "production",
+    DATABASE_URL: getTestDatabaseUrl(),
+    AUTH_SECRET: TEST_AUTH_SECRET,
+    ...extraEnv,
+  };
+  for (const key of Object.keys(env)) {
+    if (env[key] === undefined) {
+      delete env[key];
+    }
+  }
+  const child = spawn(process.execPath, [nextBinPath, "start", "-p", String(port)], {
+    cwd: webDir,
+    env: env as NodeJS.ProcessEnv,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let logs = "";
+  child.stdout?.on("data", (chunk: Buffer) => {
+    logs += chunk.toString("utf8");
+  });
+  child.stderr?.on("data", (chunk: Buffer) => {
+    logs += chunk.toString("utf8");
+  });
+  const getLogs = () => logs;
+  await waitForServer(url, child, getLogs);
+  return { url, child, getLogs };
 }
 
 function extractSetCookie(response: Response, name: string): string | null {
@@ -171,9 +222,9 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
     });
     ownerId = boot.accountId;
 
-    const nextBin = join(webDir, "node_modules", "next", "dist", "bin", "next");
+    nextBinPath = join(webDir, "node_modules", "next", "dist", "bin", "next");
     try {
-      execFileSync(process.execPath, [nextBin, "build"], {
+      execFileSync(process.execPath, [nextBinPath, "build"], {
         cwd: webDir,
         env: { ...process.env, NODE_ENV: "production" },
         encoding: "utf8",
@@ -182,38 +233,19 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
       });
     } catch (error) {
       const failure = error as { stdout?: string; stderr?: string };
-      throw new Error(`next build failed:/n${failure.stdout ?? ""}\n${failure.stderr ?? ""}`);
+      throw new Error(`next build failed://n${failure.stdout ?? ""}\n${failure.stderr ?? ""}`);
     }
 
-    const port = await getFreePort();
-    baseUrl = `http://127.0.0.1:${port}`;
-    server = spawn(process.execPath, [nextBin, "start", "-p", String(port)], {
-      cwd: webDir,
-      env: {
-        ...process.env,
-        NODE_ENV: "production",
-        DATABASE_URL: testUrl,
-        AUTH_SECRET: TEST_AUTH_SECRET,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    server.stdout?.on("data", (chunk: Buffer) => {
-      serverLogs += chunk.toString("utf8");
-    });
-    server.stderr?.on("data", (chunk: Buffer) => {
-      serverLogs += chunk.toString("utf8");
-    });
-    await waitForServer(baseUrl);
+    // Main test server: configured with an explicit trusted reverse-proxy IP
+    // header (simulates nginx/Caddy overwriting X-Real-IP from the socket).
+    const main = await startNextServer({ AUTH_TRUSTED_PROXY_IP_HEADER: "x-real-ip" });
+    baseUrl = main.url;
+    server = main.child;
+    mainServerLogs = main.getLogs;
   });
 
   afterAll(async () => {
-    if (server?.pid) {
-      if (process.platform === "win32") {
-        spawnSync("taskkill", ["/pid", String(server.pid), "/T", "/F"], { stdio: "ignore" });
-      } else {
-        server.kill("SIGTERM");
-      }
-    }
+    stopServer(server);
     await closeDbClient(db);
   });
 
@@ -416,6 +448,7 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
 
   it("rate-limits brute-force login attempts and returns 429 with Retry-After", async () => {
     await clearAttempts();
+    // x-forwarded-for is not a trusted header here; the per-email limit still applies.
     const ipHeaders = { "x-forwarded-for": "198.51.100.7" };
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const failed = await loginJson({
@@ -489,8 +522,152 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
     expect(meAfter.status).toBe(401);
   });
 
+  it("keeps dot-containing pages and API routes protected by the proxy", async () => {
+    const pageWithDot = await fetch(`${baseUrl}/guide/v1.2/quest.1`, { redirect: "manual" });
+    expect([302, 303, 307, 308]).toContain(pageWithDot.status);
+    const pageLocation = locationUrl(pageWithDot);
+    expect(pageLocation.pathname).toBe("/login");
+    expect(pageLocation.searchParams.get("next")).toBe("/guide/v1.2/quest.1");
+
+    const exportGet = await fetch(`${baseUrl}/api/v1/export.json`, { redirect: "manual" });
+    expect(exportGet.status).toBe(401);
+    expect(await exportGet.json()).toEqual({ error: "unauthorized" });
+
+    const exportPost = await postJson("/api/v1/export.json", { hello: "world" });
+    expect(exportPost.status).toBe(401);
+    expect(await exportPost.json()).toEqual({ error: "unauthorized" });
+
+    // Concrete static/system files stay publicly accessible.
+    const favicon = await fetch(`${baseUrl}/favicon.ico`, { redirect: "manual" });
+    expect([302, 303, 307, 308, 401]).not.toContain(favicon.status);
+    expect([200, 404]).toContain(favicon.status);
+
+    // With a valid session the same dot-containing URLs pass the proxy and
+    // reach Next.js routing (404 = no such route, not a redirect/401).
+    await clearAttempts();
+    const login = await loginJson();
+    expect(login.status).toBe(200);
+    const token = extractSetCookie(login, SESSION_COOKIE_NAME);
+    if (!token) throw new Error("No session token");
+    issuedTokens.push(token);
+    const apiWithSession = await fetch(`${baseUrl}/api/v1/export.json`, {
+      headers: cookieHeader(token),
+      redirect: "manual",
+    });
+    expect(apiWithSession.status).toBe(404);
+    const pageWithSession = await fetch(`${baseUrl}/guide/v1.2/quest.1`, {
+      headers: cookieHeader(token),
+      redirect: "manual",
+    });
+    expect(pageWithSession.status).toBe(404);
+  });
+
+  it("uses only the configured trusted proxy header for IP rate limiting (ignores spoofed x-forwarded-for)", async () => {
+    await clearAttempts();
+    // Spoofed x-forwarded-for must not become the stored IP; trusted x-real-ip is used.
+    const wrong = await loginJson({
+      password: "Wrong-Password-for-IP-check-1",
+      headers: { "x-real-ip": "203.0.113.50", "x-forwarded-for": "198.51.100.1" },
+    });
+    expect(wrong.status).toBe(401);
+    const stored = await db.pool.query<{ ip: string | null }>(
+      "select ip from auth_login_attempts order by attempted_at desc limit 1",
+    );
+    expect(stored.rows[0]?.ip).toBe("203.0.113.50");
+
+    // 20 failures for 20 different emails from the same trusted IP while the
+    // attacker rotates x-forwarded-for on every request.
+    await clearAttempts();
+    for (let index = 0; index < 20; index += 1) {
+      const failed = await loginJson({
+        email: `ip-spoof-${index}@example.invalid`,
+        password: "Wrong-Password-IP-Limit-1",
+        headers: { "x-real-ip": "203.0.113.60", "x-forwarded-for": `198.51.100.${index + 1}` },
+      });
+      expect(failed.status).toBe(401);
+    }
+    const blocked = await loginJson({
+      headers: { "x-real-ip": "203.0.113.60", "x-forwarded-for": "198.51.100.250" },
+    });
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toEqual({ error: "rate_limited" });
+    expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(extractSetCookie(blocked, SESSION_COOKIE_NAME)).toBeNull();
+
+    const storedIps = await db.pool.query<{ ip: string | null; count: number }>(
+      "select ip, count(*)::int as count from auth_login_attempts group by ip",
+    );
+    expect(storedIps.rows).toEqual([{ ip: "203.0.113.60", count: 20 }]);
+
+    // A different trusted IP is not affected.
+    const otherIp = await loginJson({
+      headers: { "x-real-ip": "203.0.113.61", "x-forwarded-for": "198.51.100.60" },
+    });
+    expect(otherIp.status).toBe(200);
+    const token = extractSetCookie(otherIp, SESSION_COOKIE_NAME);
+    if (token) issuedTokens.push(token);
+  });
+
+  it("does not trust client-supplied headers without the trusted header and keeps the per-email limit", async () => {
+    await clearAttempts();
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const failed = await loginJson({
+        password: `Xff-Only-Wrong-${attempt}-xx`,
+        headers: { "x-forwarded-for": `198.51.100.${attempt + 10}` },
+      });
+      expect(failed.status).toBe(401);
+    }
+    const rows = await db.pool.query<{ ip: string | null }>(
+      "select ip from auth_login_attempts where email = $1",
+      [OWNER_EMAIL],
+    );
+    expect(rows.rows).toHaveLength(5);
+    expect(rows.rows.every((row) => row.ip === null)).toBe(true);
+    // 6th attempt with the correct password is still blocked by the per-email
+    // limit even though x-forwarded-for changed on every request.
+    const blocked = await loginJson({ headers: { "x-forwarded-for": "198.51.100.99" } });
+    expect(blocked.status).toBe(429);
+    expect(extractSetCookie(blocked, SESSION_COOKIE_NAME)).toBeNull();
+  });
+
+  it("ignores spoofed IP headers in production when no trusted proxy header is configured", async () => {
+    await clearAttempts();
+    const unconfigured = await startNextServer({ AUTH_TRUSTED_PROXY_IP_HEADER: undefined });
+    try {
+      const loginPage = await fetch(`${unconfigured.url}/login`);
+      expect(loginPage.status).toBe(200);
+      const html = await loginPage.text();
+      const match = CSRF_TOKEN_PATTERN.exec(html);
+      if (!match?.[1]) throw new Error("CSRF token not found");
+      const failed = await fetch(`${unconfigured.url}/api/auth/login`, {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-for": "203.0.113.200",
+          "x-real-ip": "203.0.113.201",
+          "cf-connecting-ip": "203.0.113.202",
+        },
+        body: JSON.stringify({
+          email: "unconfigured-ip@example.invalid",
+          password: "Wrong-Password-Unconfigured-1",
+          [CSRF_FIELD_NAME]: match[1],
+        }),
+      });
+      expect(failed.status).toBe(401);
+      const rows = await db.pool.query<{ ip: string | null }>(
+        "select ip from auth_login_attempts where email = $1",
+        ["unconfigured-ip@example.invalid"],
+      );
+      expect(rows.rows).toHaveLength(1);
+      expect(rows.rows[0]?.ip).toBeNull();
+    } finally {
+      stopServer(unconfigured.child);
+    }
+  });
+
   it("does not log passwords, session tokens, hashes or the auth secret", async () => {
-    const logs = serverLogs;
+    const logs = mainServerLogs();
     expect(logs.length).toBeGreaterThan(0);
     expect(logs).toContain("auth_login_success");
     for (const secret of [OWNER_PASSWORD, TEST_AUTH_SECRET, "$argon2id", "Http-Correct-Horse"]) {
@@ -499,5 +676,9 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
     for (const token of issuedTokens) {
       expect(logs).not.toContain(token);
     }
+    // No PII (IP addresses, email) in logs either.
+    expect(logs).not.toContain("203.0.113.");
+    expect(logs).not.toContain("198.51.100.");
+    expect(logs).not.toContain(OWNER_EMAIL);
   });
 });
