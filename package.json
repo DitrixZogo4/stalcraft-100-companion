@@ -13,7 +13,13 @@
     "start": "pnpm --filter @stalcraft/web start",
     "worker:dev": "pnpm --filter @stalcraft/worker dev",
     "worker:start": "pnpm --filter @stalcraft/worker start",
-    "typecheck": "pnpm -r --if-present typecheck"
+    "typecheck": "pnpm -r --if-present typecheck",
+    "db:generate": "pnpm --filter @stalcraft/db generate",
+    "db:check": "pnpm --filter @stalcraft/db check",
+    "db:migrate": "pnpm --filter @stalcraft/db migrate",
+    "db:rollback": "pnpm --filter @stalcraft/db rollback",
+    "db:verify": "pnpm --filter @stalcraft/db verify",
+    "test:db": "pnpm --filter @stalcraft/db test"
   },
   "devDependencies": {
     "typescript": "6.0.3"

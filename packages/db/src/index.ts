@@ -1,5 +1,8 @@
 /**
- * Database package placeholder (skeleton).
- * Drizzle schema and migrations will be added in later stage 1 tasks.
+ * @stalcraft/db — PostgreSQL 18 + Drizzle ORM.
+ *
+ * The only entry point for database access in the monorepo. UI code must not
+ * connect to PostgreSQL directly; use repositories/services built on this package.
  */
-export const dbPackageName = "@stalcraft/db" as const;
+export * from "./client.ts";
+export * from "./schema/index.ts";

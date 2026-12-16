@@ -1,0 +1,9 @@
+-- Down migration for 0004_reward_campaigns.sql
+DROP TABLE IF EXISTS "reward_rules";
+DROP TABLE IF EXISTS "reward_region_rules";
+DROP TABLE IF EXISTS "reward_items";
+DROP TABLE IF EXISTS "reward_campaign_revocations";
+DROP TABLE IF EXISTS "promo_codes";
+DROP TABLE IF EXISTS "account_reward_claims";
+DROP TABLE IF EXISTS "reward_campaign_revisions";
+DROP TABLE IF EXISTS "reward_campaigns";

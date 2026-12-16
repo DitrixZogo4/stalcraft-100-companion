@@ -1,0 +1,1267 @@
+import type pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { closeDbClient, type DbClient } from "../src/client.ts";
+import { applyMigrations } from "../src/migrations.ts";
+import { createTestClient, resetTestDatabase } from "./helpers.ts";
+
+let client: DbClient;
+
+async function q<T extends pg.QueryResultRow = pg.QueryResultRow>(
+  text: string,
+  params: unknown[] = [],
+): Promise<T[]> {
+  const result = await client.pool.query<T>(text, params);
+  return result.rows;
+}
+
+async function q1<T extends pg.QueryResultRow = pg.QueryResultRow>(
+  text: string,
+  params: unknown[] = [],
+): Promise<T> {
+  const rows = await q<T>(text, params);
+  const row = rows[0];
+  if (!row) {
+    throw new Error(`Expected a row for query: ${text}`);
+  }
+  return row;
+}
+
+const CHECK_VIOLATION = { code: "23514" };
+const FK_VIOLATION = { code: "23503" };
+const RESTRICT_VIOLATION = { code: "23001" };
+const NOT_NULL_VIOLATION = { code: "23502" };
+const UNIQUE_VIOLATION = { code: "23505" };
+
+// Fixture identifiers (created once per suite after a clean migrate).
+let seedSourceId: string;
+let sourceAId: string;
+let sourceBId: string;
+let accountId: string;
+let account2Id: string;
+let characterId: string;
+let character2Id: string;
+let playthroughId: string;
+let playthroughBId: string;
+let playthrough2Id: string;
+let questId: string;
+let questRev1Id: string;
+let stepId: string;
+let stepRevId: string;
+let itemId: string;
+let itemRev1Id: string;
+let itemRev2Id: string;
+let dialogueNode1Id: string;
+let dialogueNodeRev1Id: string;
+let dialogueNodeRev2Id: string;
+let dialogueNode2Id: string;
+let dialogueNode2Rev1Id: string;
+let dialogueOption1Id: string;
+let dialogueOptionRev1Id: string;
+let dialogueOptionRev2Id: string;
+let dialogueOption2Id: string;
+let dialogueOption2Rev1Id: string;
+let mapMarkerId: string;
+let mapMarkerRevId: string;
+let collectibleId: string;
+let collectibleRevId: string;
+let campaignAId: string;
+let campaignRevA1Id: string;
+let campaignBId: string;
+let campaignRevB1Id: string;
+let guideId: string;
+let guideVersionId: string;
+
+async function createChecklist(): Promise<string> {
+  const row = await q1<{ id: string }>(
+    "insert into checklists (character_id, scope, created_at) values ($1, 'full', now()) returning id",
+    [characterId],
+  );
+  return row.id;
+}
+
+async function insertGuideItem(
+  itemType: string,
+  refs: Partial<{
+    quest: string;
+    step: string;
+    option: string;
+    marker: string;
+    collectible: string;
+    campaign: string;
+  }>,
+  note: string | null = null,
+): Promise<string> {
+  const position = await q1<{ next: number }>(
+    "select coalesce(max(position) + 1, 0)::int as next from guide_version_items where guide_version_id = $1",
+    [guideVersionId],
+  );
+  const row = await q1<{ id: string }>(
+    `insert into guide_version_items
+       (guide_version_id, position, item_type, quest_revision_id, quest_step_revision_id,
+        dialogue_option_revision_id, map_marker_revision_id, collectible_revision_id,
+        reward_campaign_revision_id, note)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     returning id`,
+    [
+      guideVersionId,
+      position.next,
+      itemType,
+      refs.quest ?? null,
+      refs.step ?? null,
+      refs.option ?? null,
+      refs.marker ?? null,
+      refs.collectible ?? null,
+      refs.campaign ?? null,
+      note,
+    ],
+  );
+  return row.id;
+}
+
+async function insertChecklistItem(
+  checklistId: string,
+  itemType: string,
+  refs: Partial<{
+    quest: string;
+    step: string;
+    marker: string;
+    collectible: string;
+    campaign: string;
+  }>,
+) {
+  return client.pool.query(
+    `insert into checklist_items
+       (checklist_id, item_type, quest_id, step_id, marker_id, collectible_id, campaign_id, position)
+     values ($1, $2, $3, $4, $5, $6, $7, 0)`,
+    [
+      checklistId,
+      itemType,
+      refs.quest ?? null,
+      refs.step ?? null,
+      refs.marker ?? null,
+      refs.collectible ?? null,
+      refs.campaign ?? null,
+    ],
+  );
+}
+
+describe("database integrity on real PostgreSQL 18", () => {
+  beforeAll(async () => {
+    client = await createTestClient();
+    await resetTestDatabase(client);
+    await applyMigrations(client);
+
+    const seed = await q1<{ id: string }>(
+      "select id from sources where code = 'manual_owner_observation'",
+    );
+    seedSourceId = seed.id;
+
+    sourceAId = (
+      await q1<{ id: string }>(
+        `insert into sources (code, title, url, source_type, tier, created_at, updated_at)
+         values ('test_official_news', 'Test official news', 'https://example.invalid/news',
+                 'official_news', 1, now(), now()) returning id`,
+      )
+    ).id;
+    sourceBId = (
+      await q1<{ id: string }>(
+        `insert into sources (code, title, url, source_type, tier, created_at, updated_at)
+         values ('test_community', 'Test community', 'https://example.invalid/community',
+                 'community_guide', 2, now(), now()) returning id`,
+      )
+    ).id;
+
+    accountId = (
+      await q1<{ id: string }>(
+        `insert into accounts (email, password_hash, display_name, created_at, updated_at)
+         values ('owner@example.invalid', 'not-a-real-hash', 'Owner', now(), now()) returning id`,
+      )
+    ).id;
+    account2Id = (
+      await q1<{ id: string }>(
+        `insert into accounts (email, password_hash, display_name, created_at, updated_at)
+         values ('owner2@example.invalid', 'not-a-real-hash', 'Owner Two', now(), now()) returning id`,
+      )
+    ).id;
+
+    characterId = (
+      await q1<{ id: string }>(
+        `insert into characters (account_id, name, side, created_at, updated_at)
+         values ($1, 'Char One', 'stalker', now(), now()) returning id`,
+        [accountId],
+      )
+    ).id;
+    character2Id = (
+      await q1<{ id: string }>(
+        `insert into characters (account_id, name, side, created_at, updated_at)
+         values ($1, 'Char Two', 'bandit', now(), now()) returning id`,
+        [accountId],
+      )
+    ).id;
+
+    playthroughId = (
+      await q1<{ id: string }>(
+        `insert into playthroughs (character_id, title, started_at, is_active)
+         values ($1, 'Playthrough 1', now(), true) returning id`,
+        [characterId],
+      )
+    ).id;
+    playthroughBId = (
+      await q1<{ id: string }>(
+        `insert into playthroughs (character_id, title, started_at, is_active)
+         values ($1, 'Playthrough 1 alt', now(), false) returning id`,
+        [characterId],
+      )
+    ).id;
+    playthrough2Id = (
+      await q1<{ id: string }>(
+        `insert into playthroughs (character_id, title, started_at, is_active)
+         values ($1, 'Playthrough 2', now(), true) returning id`,
+        [character2Id],
+      )
+    ).id;
+
+    questId = (
+      await q1<{ id: string }>(
+        `insert into quests (slug, quest_type, created_at, updated_at)
+         values ('test-quest-1', 'main', now(), now()) returning id`,
+      )
+    ).id;
+    questRev1Id = (
+      await q1<{ id: string }>(
+        `insert into quest_revisions (quest_id, revision_no, source_id, created_at, title)
+         values ($1, 1, $2, now(), 'Quest One') returning id`,
+        [questId, seedSourceId],
+      )
+    ).id;
+    await q("update quest_revisions set is_current = false where id = $1", [questRev1Id]);
+    await (
+      await q1<{ id: string }>(
+        `insert into quest_revisions (quest_id, revision_no, source_id, created_at, title)
+         values ($1, 2, $2, now(), 'Quest One v2') returning id`,
+        [questId, seedSourceId],
+      )
+    ).id;
+
+    stepId = (
+      await q1<{ id: string }>(
+        `insert into quest_steps (quest_id, step_key, position, created_at, updated_at)
+         values ($1, 'step-1', 0, now(), now()) returning id`,
+        [questId],
+      )
+    ).id;
+    stepRevId = (
+      await q1<{ id: string }>(
+        `insert into quest_step_revisions
+           (quest_step_id, revision_no, source_id, created_at, title, description, step_type)
+         values ($1, 1, $2, now(), 'Step One', 'Do step one', 'talk') returning id`,
+        [stepId, seedSourceId],
+      )
+    ).id;
+
+    itemId = (
+      await q1<{ id: string }>(
+        "insert into items (slug, created_at) values ('test-item-1', now()) returning id",
+      )
+    ).id;
+    itemRev1Id = (
+      await q1<{ id: string }>(
+        `insert into item_revisions (item_id, revision_no, source_id, created_at, name, item_type)
+         values ($1, 1, $2, now(), 'Item Rev 1', 'weapon') returning id`,
+        [itemId, seedSourceId],
+      )
+    ).id;
+    await q("update item_revisions set is_current = false where id = $1", [itemRev1Id]);
+    itemRev2Id = (
+      await q1<{ id: string }>(
+        `insert into item_revisions (item_id, revision_no, source_id, created_at, name, item_type)
+         values ($1, 2, $2, now(), 'Item Rev 2', 'weapon') returning id`,
+        [itemId, seedSourceId],
+      )
+    ).id;
+
+    const dialogueId = "00000000-0000-7000-8000-000000000001";
+    dialogueNode1Id = (
+      await q1<{ id: string }>(
+        "insert into dialogue_nodes (dialogue_id, node_key, created_at) values ($1, 'n1', now()) returning id",
+        [dialogueId],
+      )
+    ).id;
+    dialogueNode2Id = (
+      await q1<{ id: string }>(
+        "insert into dialogue_nodes (dialogue_id, node_key, created_at) values ($1, 'n2', now()) returning id",
+        [dialogueId],
+      )
+    ).id;
+    dialogueNodeRev1Id = (
+      await q1<{ id: string }>(
+        `insert into dialogue_node_revisions
+           (node_id, revision_no, source_id, created_at, speaker, text, position)
+         values ($1, 1, $2, now(), 'npc', 'Hello old text', 0) returning id`,
+        [dialogueNode1Id, seedSourceId],
+      )
+    ).id;
+    await q("update dialogue_node_revisions set is_current = false where id = $1", [
+      dialogueNodeRev1Id,
+    ]);
+    dialogueNodeRev2Id = (
+      await q1<{ id: string }>(
+        `insert into dialogue_node_revisions
+           (node_id, revision_no, source_id, created_at, speaker, text, position)
+         values ($1, 2, $2, now(), 'npc', 'Hello new text', 0) returning id`,
+        [dialogueNode1Id, seedSourceId],
+      )
+    ).id;
+    dialogueNode2Rev1Id = (
+      await q1<{ id: string }>(
+        `insert into dialogue_node_revisions
+           (node_id, revision_no, source_id, created_at, speaker, text, position)
+         values ($1, 1, $2, now(), 'npc', 'Second node', 0) returning id`,
+        [dialogueNode2Id, seedSourceId],
+      )
+    ).id;
+
+    dialogueOption1Id = (
+      await q1<{ id: string }>(
+        "insert into dialogue_options (node_id, option_key, created_at) values ($1, 'o1', now()) returning id",
+        [dialogueNode1Id],
+      )
+    ).id;
+    dialogueOption2Id = (
+      await q1<{ id: string }>(
+        "insert into dialogue_options (node_id, option_key, created_at) values ($1, 'o2', now()) returning id",
+        [dialogueNode2Id],
+      )
+    ).id;
+    dialogueOptionRev1Id = (
+      await q1<{ id: string }>(
+        `insert into dialogue_option_revisions
+           (option_id, revision_no, source_id, created_at, text, position)
+         values ($1, 1, $2, now(), 'Old option text', 0) returning id`,
+        [dialogueOption1Id, seedSourceId],
+      )
+    ).id;
+    await q("update dialogue_option_revisions set is_current = false where id = $1", [
+      dialogueOptionRev1Id,
+    ]);
+    dialogueOptionRev2Id = (
+      await q1<{ id: string }>(
+        `insert into dialogue_option_revisions
+           (option_id, revision_no, source_id, created_at, text, position)
+         values ($1, 2, $2, now(), 'New option text', 0) returning id`,
+        [dialogueOption1Id, seedSourceId],
+      )
+    ).id;
+    dialogueOption2Rev1Id = (
+      await q1<{ id: string }>(
+        `insert into dialogue_option_revisions
+           (option_id, revision_no, source_id, created_at, text, position)
+         values ($1, 1, $2, now(), 'Option on node 2', 0) returning id`,
+        [dialogueOption2Id, seedSourceId],
+      )
+    ).id;
+
+    const mapSourceId = (
+      await q1<{ id: string }>(
+        `insert into map_sources
+           (title, license_name, attribution_text, tile_url_template, coordinate_system, created_at, updated_at)
+         values ('Test Map Source', 'Test License', 'Test attribution',
+                 'https://tiles.example.invalid/{z}/{x}/{y}.png', '{}'::jsonb, now(), now()) returning id`,
+      )
+    ).id;
+    const mapLayerId = (
+      await q1<{ id: string }>(
+        `insert into map_layers (map_source_id, code, title, layer_type, coordinate_system, created_at)
+         values ($1, 'test-layer', 'Test layer', 'base_map', '{}'::jsonb, now()) returning id`,
+        [mapSourceId],
+      )
+    ).id;
+    mapMarkerId = (
+      await q1<{ id: string }>(
+        "insert into map_markers (layer_id, marker_key, created_at) values ($1, 'marker-1', now()) returning id",
+        [mapLayerId],
+      )
+    ).id;
+    mapMarkerRevId = (
+      await q1<{ id: string }>(
+        `insert into map_marker_revisions
+           (marker_id, revision_no, source_id, created_at, marker_type, title, x_norm, y_norm)
+         values ($1, 1, $2, now(), 'stash', 'Test stash', 0.5, 0.5) returning id`,
+        [mapMarkerId, seedSourceId],
+      )
+    ).id;
+
+    collectibleId = (
+      await q1<{ id: string }>(
+        "insert into collectibles (code, created_at) values ('test-collectible-1', now()) returning id",
+      )
+    ).id;
+    collectibleRevId = (
+      await q1<{ id: string }>(
+        `insert into collectible_revisions (collectible_id, revision_no, source_id, created_at, title)
+         values ($1, 1, $2, now(), 'Collectible One') returning id`,
+        [collectibleId, seedSourceId],
+      )
+    ).id;
+
+    campaignAId = (
+      await q1<{ id: string }>(
+        `insert into reward_campaigns (slug, kind, created_at, updated_at)
+         values ('test-campaign-a', 'promo_code', now(), now()) returning id`,
+      )
+    ).id;
+    campaignRevA1Id = (
+      await q1<{ id: string }>(
+        `insert into reward_campaign_revisions (campaign_id, revision_no, title, source_id, created_at)
+         values ($1, 1, 'Campaign A v1', $2, now()) returning id`,
+        [campaignAId, seedSourceId],
+      )
+    ).id;
+    campaignBId = (
+      await q1<{ id: string }>(
+        `insert into reward_campaigns (slug, kind, created_at, updated_at)
+         values ('test-campaign-b', 'giveaway', now(), now()) returning id`,
+      )
+    ).id;
+    campaignRevB1Id = (
+      await q1<{ id: string }>(
+        `insert into reward_campaign_revisions (campaign_id, revision_no, title, source_id, created_at)
+         values ($1, 1, 'Campaign B v1', $2, now()) returning id`,
+        [campaignBId, seedSourceId],
+      )
+    ).id;
+
+    guideId = (
+      await q1<{ id: string }>(
+        `insert into guides (slug, title, guide_type, created_at, updated_at)
+         values ('test-guide-1', 'Test Guide', 'walkthrough', now(), now()) returning id`,
+      )
+    ).id;
+    guideVersionId = (
+      await q1<{ id: string }>(
+        `insert into guide_versions (guide_id, version_no, status, content_snapshot, content_hash, created_at)
+         values ($1, 1, 'draft', '{}'::jsonb, 'hash-1', now()) returning id`,
+        [guideId],
+      )
+    ).id;
+  });
+
+  afterAll(async () => {
+    await closeDbClient(client);
+  });
+
+  describe("source provenance (DATA_MODEL §4, §5.0)", () => {
+    it("rejects a revision with source_id NULL", async () => {
+      await expect(
+        q(
+          `insert into item_revisions (item_id, revision_no, created_at, name)
+           values ($1, 90, now(), 'No source')`,
+          [itemId],
+        ),
+      ).rejects.toMatchObject(NOT_NULL_VIOLATION);
+    });
+
+    it("prevents physical deletion of a source that has revisions (ON DELETE RESTRICT)", async () => {
+      const tempSourceId = (
+        await q1<{ id: string }>(
+          `insert into sources (code, title, url, source_type, tier, created_at, updated_at)
+           values ('test_temp_source', 'Temp', 'https://example.invalid/temp', 'other', 4, now(), now())
+           returning id`,
+        )
+      ).id;
+      const tempItemId = (
+        await q1<{ id: string }>(
+          "insert into items (slug, created_at) values ('test-temp-item', now()) returning id",
+        )
+      ).id;
+      const tempRevisionId = (
+        await q1<{ id: string }>(
+          `insert into item_revisions (item_id, revision_no, source_id, created_at, name)
+           values ($1, 1, $2, now(), 'Temp revision') returning id`,
+          [tempItemId, tempSourceId],
+        )
+      ).id;
+
+      // PostgreSQL reports ON DELETE RESTRICT violations as 23001 (restrict_violation).
+      await expect(q("delete from sources where id = $1", [tempSourceId])).rejects.toMatchObject(
+        RESTRICT_VIOLATION,
+      );
+      const stillThere = await q1<{ count: string }>(
+        "select count(*)::text as count from item_revisions where id = $1",
+        [tempRevisionId],
+      );
+      expect(Number(stillThere.count)).toBe(1);
+    });
+
+    it("protects the manual_owner_observation seed from deletion and deactivation", async () => {
+      await expect(
+        q("update sources set is_active = false where id = $1", [seedSourceId]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(q("delete from sources where id = $1", [seedSourceId])).rejects.toMatchObject(
+        CHECK_VIOLATION,
+      );
+      const seed = await q1<{ is_active: boolean }>(
+        "select is_active from sources where id = $1",
+        [seedSourceId],
+      );
+      expect(seed.is_active).toBe(true);
+    });
+  });
+
+  describe("guide_version_items CHECK (P1–P7, N1–N13)", () => {
+    let p1ItemId: string;
+
+    it("P1–P7: accepts every valid item_type/reference combination", async () => {
+      p1ItemId = await insertGuideItem("quest", { quest: questRev1Id });
+      await insertGuideItem("quest_step", { step: stepRevId });
+      await insertGuideItem("dialogue_option", { option: dialogueOptionRev1Id });
+      await insertGuideItem("map_marker", { marker: mapMarkerRevId });
+      await insertGuideItem("collectible", { collectible: collectibleRevId });
+      await insertGuideItem("reward_campaign", { campaign: campaignRevA1Id });
+      await insertGuideItem("note", {}, "Free-form note");
+
+      const count = await q1<{ count: string }>(
+        "select count(*)::text as count from guide_version_items where guide_version_id = $1",
+        [guideVersionId],
+      );
+      expect(Number(count.count)).toBe(7);
+    });
+
+    it("N1: quest with only quest_step_revision_id is rejected", async () => {
+      await expect(insertGuideItem("quest", { step: stepRevId })).rejects.toMatchObject(
+        CHECK_VIOLATION,
+      );
+    });
+
+    it("N2: quest with quest_revision_id + map_marker_revision_id is rejected", async () => {
+      await expect(
+        insertGuideItem("quest", { quest: questRev1Id, marker: mapMarkerRevId }),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("N3: quest with quest_revision_id + note is rejected", async () => {
+      await expect(
+        insertGuideItem("quest", { quest: questRev1Id }, "note not allowed"),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("N4: quest_step with only quest_revision_id is rejected", async () => {
+      await expect(insertGuideItem("quest_step", { quest: questRev1Id })).rejects.toMatchObject(
+        CHECK_VIOLATION,
+      );
+    });
+
+    it("N5: quest_step with quest_step_revision_id + note is rejected", async () => {
+      await expect(
+        insertGuideItem("quest_step", { step: stepRevId }, "note not allowed"),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("N6: dialogue_option with only quest_step_revision_id is rejected", async () => {
+      await expect(insertGuideItem("dialogue_option", { step: stepRevId })).rejects.toMatchObject(
+        CHECK_VIOLATION,
+      );
+    });
+
+    it("N7: map_marker with only collectible_revision_id is rejected", async () => {
+      await expect(
+        insertGuideItem("map_marker", { collectible: collectibleRevId }),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("N8: collectible with only map_marker_revision_id is rejected", async () => {
+      await expect(insertGuideItem("collectible", { marker: mapMarkerRevId })).rejects.toMatchObject(
+        CHECK_VIOLATION,
+      );
+    });
+
+    it("N9: reward_campaign with only quest_revision_id is rejected", async () => {
+      await expect(insertGuideItem("reward_campaign", { quest: questRev1Id })).rejects.toMatchObject(
+        CHECK_VIOLATION,
+      );
+    });
+
+    it("N10: note with NULL note and no references is rejected", async () => {
+      await expect(insertGuideItem("note", {}, null)).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("N11: note with a reference and note text is rejected", async () => {
+      await expect(
+        insertGuideItem("note", { quest: questRev1Id }, "note text"),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("N12: any non-note type with all references NULL is rejected (with and without note)", async () => {
+      await expect(insertGuideItem("quest", {}, null)).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(insertGuideItem("quest", {}, "note text")).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(insertGuideItem("quest_step", {}, null)).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(insertGuideItem("map_marker", {}, null)).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("N13: quest with a non-existent quest_revision_id is rejected by FK", async () => {
+      await expect(
+        insertGuideItem("quest", { quest: "00000000-0000-7000-8000-0000000000ff" }),
+      ).rejects.toMatchObject(FK_VIOLATION);
+    });
+
+    it("guide_version_items rows are immutable (UPDATE/DELETE rejected)", async () => {
+      await expect(
+        q("update guide_version_items set position = 999 where id = $1", [p1ItemId]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(q("delete from guide_version_items where id = $1", [p1ItemId])).rejects.toMatchObject(
+        CHECK_VIOLATION,
+      );
+    });
+  });
+
+  describe("checklist_items CHECK", () => {
+    it("accepts valid item_type/reference combinations", async () => {
+      for (const [itemType, refs] of [
+        ["quest", { quest: questId }],
+        ["quest_step", { step: stepId }],
+        ["map_marker", { marker: mapMarkerId }],
+        ["collectible", { collectible: collectibleId }],
+        ["reward_campaign", { campaign: campaignAId }],
+      ] as const) {
+        const checklistId = await createChecklist();
+        await expect(insertChecklistItem(checklistId, itemType, refs)).resolves.toBeDefined();
+      }
+    });
+
+    it("rejects invalid item_type/reference combinations", async () => {
+      const invalidCases: Array<[
+        string,
+        Partial<{ quest: string; step: string; marker: string; collectible: string; campaign: string }>,
+      ]> = [
+        ["quest", { step: stepId }],
+        ["quest", { quest: questId, marker: mapMarkerId }],
+        ["quest_step", { quest: questId }],
+        ["map_marker", { collectible: collectibleId }],
+        ["reward_campaign", { marker: mapMarkerId }],
+        ["quest", {}],
+        ["quest_step", {}],
+        ["map_marker", {}],
+        ["collectible", {}],
+        ["reward_campaign", {}],
+      ];
+      for (const [itemType, refs] of invalidCases) {
+        const checklistId = await createChecklist();
+        await expect(insertChecklistItem(checklistId, itemType, refs)).rejects.toMatchObject(
+          CHECK_VIOLATION,
+        );
+      }
+    });
+
+    it("enforces partial unique indexes per checklist", async () => {
+      const checklistId = await createChecklist();
+      await insertChecklistItem(checklistId, "quest", { quest: questId });
+      await expect(insertChecklistItem(checklistId, "quest", { quest: questId })).rejects.toMatchObject(
+        UNIQUE_VIOLATION,
+      );
+    });
+  });
+
+  describe("claim_sources composite FK (snapshot must belong to the same source)", () => {
+    let claimId: string;
+    let snapshotAId: string;
+
+    beforeAll(async () => {
+      snapshotAId = (
+        await q1<{ id: string }>(
+          `insert into source_snapshots
+             (source_id, fetched_at, url, http_status, content_hash, raw_object_key, created_at)
+           values ($1, now(), 'https://example.invalid/news', 200, 'hash-a', 'raw/a', now())
+           returning id`,
+          [sourceAId],
+        )
+      ).id;
+      claimId = (
+        await q1<{ id: string }>(
+          `insert into claims (claim_key, value, confidence, quest_revision_id, created_at, updated_at)
+           values ('quest.title', '{"text":"Quest One"}'::jsonb, 'unconfirmed', $1, now(), now())
+           returning id`,
+          [questRev1Id],
+        )
+      ).id;
+    });
+
+    it("rejects a snapshot that belongs to a different source", async () => {
+      await expect(
+        q(
+          `insert into claim_sources (claim_id, source_id, snapshot_id, url, seen_at)
+           values ($1, $2, $3, 'https://example.invalid/community', now())`,
+          [claimId, sourceBId, snapshotAId],
+        ),
+      ).rejects.toMatchObject(FK_VIOLATION);
+    });
+
+    it("accepts a snapshot of the same source and multiple evidences for one source", async () => {
+      await expect(
+        q(
+          `insert into claim_sources (claim_id, source_id, snapshot_id, url, seen_at)
+           values ($1, $2, $3, 'https://example.invalid/news#1', now())`,
+          [claimId, sourceAId, snapshotAId],
+        ),
+      ).resolves.toBeDefined();
+      await expect(
+        q(
+          `insert into claim_sources (claim_id, source_id, snapshot_id, url, seen_at)
+           values ($1, $2, $3, 'https://example.invalid/news#2', now())`,
+          [claimId, sourceAId, null],
+        ),
+      ).resolves.toBeDefined();
+      const count = await q1<{ count: string }>(
+        "select count(*)::text as count from claim_sources where claim_id = $1 and source_id = $2",
+        [claimId, sourceAId],
+      );
+      expect(Number(count.count)).toBe(2);
+    });
+
+    it("claim_sources rows are append-only", async () => {
+      await expect(
+        q("update claim_sources set url = 'https://example.invalid/changed' where claim_id = $1", [
+          claimId,
+        ]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(q("delete from claim_sources where claim_id = $1", [claimId])).rejects.toMatchObject(
+        CHECK_VIOLATION,
+      );
+    });
+  });
+
+  describe("claims: exactly one subject and evidence rules", () => {
+    it("rejects a claim with zero or more than one subject reference", async () => {
+      await expect(
+        q(
+          `insert into claims (claim_key, value, confidence, created_at, updated_at)
+           values ('no.subject', '{}'::jsonb, 'unconfirmed', now(), now())`,
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(
+        q(
+          `insert into claims (claim_key, value, confidence, quest_revision_id, quest_step_revision_id, created_at, updated_at)
+           values ('two.subjects', '{}'::jsonb, 'unconfirmed', $1, $2, now(), now())`,
+          [questRev1Id, stepRevId],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("rejects a claim with confidence above unconfirmed without claim_sources evidence", async () => {
+      await expect(
+        q(
+          `insert into claims (claim_key, value, confidence, quest_revision_id, created_at, updated_at)
+           values ('quest.title', '{"text":"No evidence"}'::jsonb, 'community', $1, now(), now())`,
+          [questRev1Id],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("allows evidence and confidence to be created in the same transaction (deferred trigger)", async () => {
+      const conn = await client.pool.connect();
+      let claimId = "";
+      try {
+        await conn.query("begin");
+        const inserted = await conn.query<{ id: string }>(
+          `insert into claims (claim_key, value, confidence, quest_revision_id, created_at, updated_at)
+           values ('quest.title', '{"text":"Transactional"}'::jsonb, 'unconfirmed', $1, now(), now())
+           returning id`,
+          [questRev1Id],
+        );
+        claimId = inserted.rows[0]!.id;
+        await conn.query(
+          `insert into claim_sources (claim_id, source_id, url, seen_at)
+           values ($1, $2, 'https://example.invalid/news#tx', now())`,
+          [claimId, sourceAId],
+        );
+        await conn.query(
+          "update claims set confidence = 'community', updated_at = now() where id = $1",
+          [claimId],
+        );
+        await conn.query("commit");
+      } catch (error) {
+        await conn.query("rollback");
+        throw error;
+      } finally {
+        conn.release();
+      }
+      const stored = await q1<{ confidence: string }>(
+        "select confidence from claims where id = $1",
+        [claimId],
+      );
+      expect(stored.confidence).toBe("community");
+    });
+
+    it("does not allow verified_official/verified_multi when confirmed only by manual_owner_observation", async () => {
+      const claimId = (
+        await q1<{ id: string }>(
+          `insert into claims (claim_key, value, confidence, quest_revision_id, created_at, updated_at)
+           values ('quest.title', '{"text":"Manual only"}'::jsonb, 'unconfirmed', $1, now(), now())
+           returning id`,
+          [questRev1Id],
+        )
+      ).id;
+      await q(
+        `insert into claim_sources (claim_id, source_id, url, seen_at)
+         values ($1, $2, 'manual://owner-observation', now())`,
+        [claimId, seedSourceId],
+      );
+      await expect(
+        q("update claims set confidence = 'community', updated_at = now() where id = $1", [claimId]),
+      ).resolves.toBeDefined();
+      await expect(
+        q("update claims set confidence = 'verified_official', updated_at = now() where id = $1", [
+          claimId,
+        ]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+
+      await q(
+        `insert into claim_sources (claim_id, source_id, url, seen_at)
+         values ($1, $2, 'https://example.invalid/news#manual-plus-official', now())`,
+        [claimId, sourceAId],
+      );
+      await expect(
+        q("update claims set confidence = 'verified_official', updated_at = now() where id = $1", [
+          claimId,
+        ]),
+      ).resolves.toBeDefined();
+    });
+  });
+
+  describe("reward campaign history composite FK and status machine", () => {
+    it("rejects a revision of campaign B in campaign A history (account and character)", async () => {
+      await expect(
+        q(
+          `insert into account_reward_claims
+             (account_id, campaign_id, campaign_revision_id, status, claimed_at, created_at, updated_at)
+           values ($1, $2, $3, 'claimed', now(), now(), now())`,
+          [account2Id, campaignAId, campaignRevB1Id],
+        ),
+      ).rejects.toMatchObject(FK_VIOLATION);
+      await expect(
+        q(
+          `insert into character_reward_claims
+             (character_id, campaign_id, campaign_revision_id, status, claimed_at, created_at, updated_at)
+           values ($1, $2, $3, 'claimed', now(), now(), now())`,
+          [character2Id, campaignAId, campaignRevB1Id],
+        ),
+      ).rejects.toMatchObject(FK_VIOLATION);
+    });
+
+    it("accepts the matching campaign revision and enforces UNIQUE(account/character, campaign)", async () => {
+      await expect(
+        q(
+          `insert into account_reward_claims
+             (account_id, campaign_id, campaign_revision_id, status, claimed_at, created_at, updated_at)
+           values ($1, $2, $3, 'claimed', now(), now(), now())`,
+          [accountId, campaignAId, campaignRevA1Id],
+        ),
+      ).resolves.toBeDefined();
+      await expect(
+        q(
+          `insert into account_reward_claims
+             (account_id, campaign_id, campaign_revision_id, status, claimed_at, created_at, updated_at)
+           values ($1, $2, $3, 'claimed', now(), now(), now())`,
+          [accountId, campaignAId, campaignRevA1Id],
+        ),
+      ).rejects.toMatchObject(UNIQUE_VIOLATION);
+      await expect(
+        q(
+          `insert into character_reward_claims
+             (character_id, campaign_id, campaign_revision_id, status, claimed_at, created_at, updated_at)
+           values ($1, $2, $3, 'claimed', now(), now(), now())`,
+          [characterId, campaignAId, campaignRevA1Id],
+        ),
+      ).resolves.toBeDefined();
+    });
+
+    it("enforces the allowed status transitions", async () => {
+      const claimRow = await q1<{ id: string }>(
+        "select id from account_reward_claims where account_id = $1 and campaign_id = $2",
+        [accountId, campaignAId],
+      );
+      // claimed -> used is allowed
+      await expect(
+        q("update account_reward_claims set status = 'used', used_at = now(), updated_at = now() where id = $1", [
+          claimRow.id,
+        ]),
+      ).resolves.toBeDefined();
+      // used is terminal
+      await expect(
+        q("update account_reward_claims set status = 'missed', missed_at = now(), updated_at = now() where id = $1", [
+          claimRow.id,
+        ]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+
+      // cannot insert with status missed or used
+      await expect(
+        q(
+          `insert into character_reward_claims
+             (character_id, campaign_id, campaign_revision_id, status, missed_at, created_at, updated_at)
+           values ($1, $2, $3, 'missed', now(), now(), now())`,
+          [character2Id, campaignBId, campaignRevB1Id],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+
+      // skipped -> claimed is allowed; claimed -> skipped is forbidden
+      const skippedId = (
+        await q1<{ id: string }>(
+          `insert into character_reward_claims
+             (character_id, campaign_id, campaign_revision_id, status, skipped_at, created_at, updated_at)
+           values ($1, $2, $3, 'skipped', now(), now(), now()) returning id`,
+          [character2Id, campaignBId, campaignRevB1Id],
+        )
+      ).id;
+      await expect(
+        q("update character_reward_claims set status = 'claimed', claimed_at = now(), updated_at = now() where id = $1", [
+          skippedId,
+        ]),
+      ).resolves.toBeDefined();
+      await expect(
+        q("update character_reward_claims set status = 'skipped', skipped_at = now(), updated_at = now() where id = $1", [
+          skippedId,
+        ]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("keeps campaign revision children immutable and enforces reward/reference checks", async () => {
+      await q(
+        `insert into promo_codes (campaign_revision_id, code, code_normalized, created_at)
+         values ($1, 'TEST-CODE', 'test-code', now())`,
+        [campaignRevA1Id],
+      );
+      await expect(
+        q("update promo_codes set code = 'CHANGED' where campaign_revision_id = $1", [campaignRevA1Id]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(
+        q("delete from promo_codes where campaign_revision_id = $1", [campaignRevA1Id]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+
+      // reward_type 'item' requires item_revision_id
+      await expect(
+        q(
+          `insert into reward_items (campaign_revision_id, position, reward_type, created_at)
+           values ($1, 0, 'item', now())`,
+          [campaignRevA1Id],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await q(
+        `insert into reward_items (campaign_revision_id, position, reward_type, item_revision_id, created_at)
+         values ($1, 0, 'item', $2, now())`,
+        [campaignRevA1Id, itemRev1Id],
+      );
+      await expect(
+        q("update reward_items set note = 'changed' where campaign_revision_id = $1", [campaignRevA1Id]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+
+      await expect(
+        q(
+          `insert into reward_region_rules (campaign_revision_id, mode, country_code, created_at)
+           values ($1, 'allow', 'USA', now())`,
+          [campaignRevA1Id],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await q(
+        `insert into reward_region_rules (campaign_revision_id, mode, country_code, created_at)
+         values ($1, 'allow', 'US', now())`,
+        [campaignRevA1Id],
+      );
+
+      await expect(
+        q(
+          `insert into reward_campaign_revisions
+             (campaign_id, revision_no, title, source_id, starts_at, ends_at, is_current, created_at)
+           values ($1, 2, 'Bad dates', $2, now(), now() - interval '1 hour', false, now())`,
+          [campaignAId, seedSourceId],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+  });
+
+  describe("character_choices: historical node/option revisions and composite FKs", () => {
+    let choiceId: string;
+
+    it("accepts a choice that pins historical (non-current) node and option revisions", async () => {
+      const row = await q1<{ id: string }>(
+        `insert into character_choices
+           (playthrough_id, character_id, dialogue_node_id, dialogue_node_revision_id,
+            dialogue_option_id, dialogue_option_revision_id, chosen_at, created_at)
+         values ($1, $2, $3, $4, $5, $6, now(), now()) returning id`,
+        [
+          playthroughId,
+          characterId,
+          dialogueNode1Id,
+          dialogueNodeRev1Id,
+          dialogueOption1Id,
+          dialogueOptionRev1Id,
+        ],
+      );
+      choiceId = row.id;
+      expect(choiceId).toBeTruthy();
+    });
+
+    it("rejects a second choice for the same node in the same playthrough", async () => {
+      await expect(
+        q(
+          `insert into character_choices
+             (playthrough_id, character_id, dialogue_node_id, dialogue_node_revision_id,
+              dialogue_option_id, dialogue_option_revision_id, chosen_at, created_at)
+           values ($1, $2, $3, $4, $5, $6, now(), now())`,
+          [
+            playthroughId,
+            characterId,
+            dialogueNode1Id,
+            dialogueNodeRev2Id,
+            dialogueOption1Id,
+            dialogueOptionRev2Id,
+          ],
+        ),
+      ).rejects.toMatchObject(UNIQUE_VIOLATION);
+    });
+
+    it("rejects a node revision that belongs to a different node", async () => {
+      await expect(
+        q(
+          `insert into character_choices
+             (playthrough_id, character_id, dialogue_node_id, dialogue_node_revision_id,
+              dialogue_option_id, dialogue_option_revision_id, chosen_at, created_at)
+           values ($1, $2, $3, $4, $5, $6, now(), now())`,
+          [
+            playthroughBId,
+            characterId,
+            dialogueNode1Id,
+            dialogueNode2Rev1Id,
+            dialogueOption1Id,
+            dialogueOptionRev1Id,
+          ],
+        ),
+      ).rejects.toMatchObject(FK_VIOLATION);
+    });
+
+    it("rejects an option that belongs to a different node", async () => {
+      await expect(
+        q(
+          `insert into character_choices
+             (playthrough_id, character_id, dialogue_node_id, dialogue_node_revision_id,
+              dialogue_option_id, dialogue_option_revision_id, chosen_at, created_at)
+           values ($1, $2, $3, $4, $5, $6, now(), now())`,
+          [
+            playthroughBId,
+            characterId,
+            dialogueNode1Id,
+            dialogueNodeRev1Id,
+            dialogueOption2Id,
+            dialogueOption2Rev1Id,
+          ],
+        ),
+      ).rejects.toMatchObject(FK_VIOLATION);
+    });
+
+    it("rejects an option revision that belongs to a different option", async () => {
+      await expect(
+        q(
+          `insert into character_choices
+             (playthrough_id, character_id, dialogue_node_id, dialogue_node_revision_id,
+              dialogue_option_id, dialogue_option_revision_id, chosen_at, created_at)
+           values ($1, $2, $3, $4, $5, $6, now(), now())`,
+          [
+            playthroughBId,
+            characterId,
+            dialogueNode1Id,
+            dialogueNodeRev1Id,
+            dialogueOption1Id,
+            dialogueOption2Rev1Id,
+          ],
+        ),
+      ).rejects.toMatchObject(FK_VIOLATION);
+    });
+
+    it("rejects a playthrough that belongs to a different character", async () => {
+      await expect(
+        q(
+          `insert into character_choices
+             (playthrough_id, character_id, dialogue_node_id, dialogue_node_revision_id,
+              dialogue_option_id, dialogue_option_revision_id, chosen_at, created_at)
+           values ($1, $2, $3, $4, $5, $6, now(), now())`,
+          [
+            playthrough2Id,
+            characterId,
+            dialogueNode1Id,
+            dialogueNodeRev1Id,
+            dialogueOption1Id,
+            dialogueOptionRev1Id,
+          ],
+        ),
+      ).rejects.toMatchObject(FK_VIOLATION);
+    });
+
+    it("keeps the original node/option revision text after newer revisions exist", async () => {
+      const stored = await q1<{
+        node_rev: string;
+        option_rev: string;
+        node_text: string;
+        option_text: string;
+      }>(
+        `select cc.dialogue_node_revision_id as node_rev,
+                cc.dialogue_option_revision_id as option_rev,
+                dnr.text as node_text,
+                dor.text as option_text
+           from character_choices cc
+           join dialogue_node_revisions dnr on dnr.id = cc.dialogue_node_revision_id
+           join dialogue_option_revisions dor on dor.id = cc.dialogue_option_revision_id
+          where cc.id = $1`,
+        [choiceId],
+      );
+      expect(stored.node_rev).toBe(dialogueNodeRev1Id);
+      expect(stored.option_rev).toBe(dialogueOptionRev1Id);
+      expect(stored.node_text).toBe("Hello old text");
+      expect(stored.option_text).toBe("Old option text");
+    });
+  });
+
+  describe("historical revision references and revision immutability", () => {
+    let stepRewardId: string;
+    let consequenceId: string;
+    let consequenceRevId: string;
+
+    beforeAll(async () => {
+      stepRewardId = (
+        await q1<{ id: string }>(
+          "insert into step_rewards (step_id, reward_key, created_at) values ($1, 'reward-1', now()) returning id",
+          [stepId],
+        )
+      ).id;
+      consequenceId = (
+        await q1<{ id: string }>(
+          "insert into choice_consequences (option_id, consequence_key, created_at) values ($1, 'consequence-1', now()) returning id",
+          [dialogueOption1Id],
+        )
+      ).id;
+    });
+
+    it("step_reward_revisions can point to a historical (non-current) item revision", async () => {
+      await q(
+        `insert into step_reward_revisions
+           (step_reward_id, revision_no, source_id, created_at, item_revision_id, reward_type)
+         values ($1, 1, $2, now(), $3, 'item')`,
+        [stepRewardId, seedSourceId, itemRev1Id],
+      );
+      const stored = await q1<{ item_revision_id: string }>(
+        "select item_revision_id from step_reward_revisions where step_reward_id = $1 and revision_no = 1",
+        [stepRewardId],
+      );
+      expect(stored.item_revision_id).toBe(itemRev1Id);
+
+      await expect(
+        q(
+          `insert into step_reward_revisions
+             (step_reward_id, revision_no, source_id, created_at, reward_type, is_current)
+           values ($1, 2, $2, now(), 'item', false)`,
+          [stepRewardId, seedSourceId],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("choice_consequence_revisions can point to historical target revisions and allows at most one target", async () => {
+      consequenceRevId = (
+        await q1<{ id: string }>(
+          `insert into choice_consequence_revisions
+             (choice_consequence_id, revision_no, source_id, created_at, consequence_type,
+              target_item_revision_id, description)
+           values ($1, 1, $2, now(), 'item', $3, 'Gives the historical item revision') returning id`,
+          [consequenceId, seedSourceId, itemRev1Id],
+        )
+      ).id;
+      const stored = await q1<{ target_item_revision_id: string }>(
+        "select target_item_revision_id from choice_consequence_revisions where id = $1",
+        [consequenceRevId],
+      );
+      expect(stored.target_item_revision_id).toBe(itemRev1Id);
+
+      await expect(
+        q(
+          `insert into choice_consequence_revisions
+             (choice_consequence_id, revision_no, source_id, created_at, consequence_type,
+              target_quest_revision_id, target_item_revision_id, description)
+           values ($1, 2, $2, now(), 'item', $3, $4, 'Two targets')`,
+          [consequenceId, seedSourceId, questRev1Id, itemRev1Id],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("historical references remain unchanged after the item gets a newer revision", async () => {
+      // itemRev2 already exists and is current; old references must still point to itemRev1.
+      const stepReward = await q1<{ item_revision_id: string }>(
+        "select item_revision_id from step_reward_revisions where step_reward_id = $1 and revision_no = 1",
+        [stepRewardId],
+      );
+      const consequence = await q1<{ target_item_revision_id: string }>(
+        "select target_item_revision_id from choice_consequence_revisions where id = $1",
+        [consequenceRevId],
+      );
+      expect(stepReward.item_revision_id).toBe(itemRev1Id);
+      expect(consequence.target_item_revision_id).toBe(itemRev1Id);
+    });
+
+    it("forbids UPDATE of revision content/provenance and DELETE of revision rows, but allows is_current toggle", async () => {
+      await expect(
+        q("update item_revisions set name = 'Changed' where id = $1", [itemRev1Id]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(
+        q("update item_revisions set source_id = $1 where id = $2", [sourceAId, itemRev1Id]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(q("delete from item_revisions where id = $1", [itemRev1Id])).rejects.toMatchObject(
+        CHECK_VIOLATION,
+      );
+
+      // Toggling is_current only is allowed (controlled transaction for a new revision).
+      await q("update item_revisions set is_current = false where id = $1", [itemRev2Id]);
+      await q("update item_revisions set is_current = true where id = $1", [itemRev1Id]);
+      const current = await q1<{ is_current: boolean }>(
+        "select is_current from item_revisions where id = $1",
+        [itemRev1Id],
+      );
+      expect(current.is_current).toBe(true);
+      await q("update item_revisions set is_current = false where id = $1", [itemRev1Id]);
+      await q("update item_revisions set is_current = true where id = $1", [itemRev2Id]);
+    });
+  });
+
+  describe("guide_versions immutability", () => {
+    it("requires published_at for published versions and freezes published content", async () => {
+      await expect(
+        q(
+          `insert into guide_versions (guide_id, version_no, status, content_snapshot, content_hash, created_at)
+           values ($1, 2, 'published', '{}'::jsonb, 'hash-2', now())`,
+          [guideId],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+
+      const publishedId = (
+        await q1<{ id: string }>(
+          `insert into guide_versions
+             (guide_id, version_no, status, content_snapshot, content_hash, published_at, created_at)
+           values ($1, 2, 'published', '{"items":[]}'::jsonb, 'hash-2', now(), now()) returning id`,
+          [guideId],
+        )
+      ).id;
+
+      await expect(
+        q("update guide_versions set content_snapshot = '{\"changed\":true}'::jsonb where id = $1", [
+          publishedId,
+        ]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(
+        q("update guide_versions set content_hash = 'changed' where id = $1", [publishedId]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(q("delete from guide_versions where id = $1", [publishedId])).rejects.toMatchObject(
+        CHECK_VIOLATION,
+      );
+
+      // Allowed status change for a published version.
+      await expect(
+        q("update guide_versions set status = 'needs_review' where id = $1", [publishedId]),
+      ).resolves.toBeDefined();
+    });
+  });
+});
+
