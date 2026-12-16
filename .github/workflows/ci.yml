@@ -216,10 +216,10 @@ jobs:
           done
           docker compose logs --no-color migrate
           expected="$(grep -c '"tag":' packages/db/drizzle/meta/_journal.json)"
-          applied="$(docker compose exec -T postgres psql -tAc "SELECT count(*) FROM drizzle.__drizzle_migrations" -U "$POSTGRES_USER" -d "$POSTGRES_DB")"
+          applied="$(docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*) FROM drizzle.__drizzle_migrations")"
           echo "applied migrations: $applied / expected: $expected"
           test "$applied" = "$expected"
-          accounts_exists="$(docker compose exec -T postgres psql -tAc "SELECT to_regclass('public.accounts') IS NOT NULL" -U "$POSTGRES_USER" -d "$POSTGRES_DB")"
+          accounts_exists="$(docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT to_regclass('public.accounts') IS NOT NULL")"
           echo "accounts table exists: $accounts_exists"
           test "$accounts_exists" = "t"
       - name: Wait for PostgreSQL, MinIO and web to become healthy
@@ -286,7 +286,7 @@ jobs:
           VALUES ('t106-smoke', 'postgres-persisted')
           ON CONFLICT (id) DO UPDATE SET note = EXCLUDED.note;
           SQL
-          note="$(docker compose exec -T postgres psql -tAc "SELECT note FROM ci_smoke_persistence WHERE id='t106-smoke'" -U "$POSTGRES_USER" -d "$POSTGRES_DB")"
+          note="$(docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT note FROM ci_smoke_persistence WHERE id='t106-smoke'")"
           echo "stored PostgreSQL note: $note"
           test "$note" = "postgres-persisted"
       - name: Write and read test object via MinIO S3 API
@@ -335,10 +335,10 @@ jobs:
           done
           docker compose logs --no-color migrate
           expected="$(grep -c '"tag":' packages/db/drizzle/meta/_journal.json)"
-          applied="$(docker compose exec -T postgres psql -tAc "SELECT count(*) FROM drizzle.__drizzle_migrations" -U "$POSTGRES_USER" -d "$POSTGRES_DB")"
+          applied="$(docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*) FROM drizzle.__drizzle_migrations")"
           echo "applied migrations after restart: $applied / expected: $expected"
           test "$applied" = "$expected"
-          accounts_exists="$(docker compose exec -T postgres psql -tAc "SELECT to_regclass('public.accounts') IS NOT NULL" -U "$POSTGRES_USER" -d "$POSTGRES_DB")"
+          accounts_exists="$(docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT to_regclass('public.accounts') IS NOT NULL")"
           echo "accounts table exists after restart: $accounts_exists"
           test "$accounts_exists" = "t"
       - name: Wait for PostgreSQL, MinIO and web to become healthy after restart
@@ -367,7 +367,7 @@ jobs:
       - name: Verify PostgreSQL and MinIO data survived restart
         run: |
           set -euo pipefail
-          note="$(docker compose exec -T postgres psql -tAc "SELECT note FROM ci_smoke_persistence WHERE id='t106-smoke'" -U "$POSTGRES_USER" -d "$POSTGRES_DB")"
+          note="$(docker compose exec -T postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT note FROM ci_smoke_persistence WHERE id='t106-smoke'")"
           echo "PostgreSQL note after restart: $note"
           test "$note" = "postgres-persisted"
           downloaded="$(curl -fsS --aws-sigv4 "aws:amz:us-east-1:s3" --user "${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}" "http://127.0.0.1:9000/stalcraft-smoke/smoke/persist.txt")"
