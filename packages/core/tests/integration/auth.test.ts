@@ -6,27 +6,23 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { closeDbClient, type DbClient } from "@stalcraft/db/client";
 import { applyMigrations } from "@stalcraft/db/migrations";
 import {
-  ARGON2_OPTIONS,
   OwnerAlreadyExistsError,
   authenticateWithPassword,
   bootstrapOwner,
-  createCsrfToken,
   createSession,
-  getAuthSecret,
-  hashPassword,
+  hasOwnerAccount,
   hashSessionToken,
   logAuthEvent,
+  revokeSessionById,
   revokeSessionByToken,
   validateSession,
-  verifyCsrfToken,
   verifyPassword,
-} from "../src/index.ts";
-import { createTestClient, resetTestDatabase } from "./helpers.ts";
+} from "../../src/index.ts";
+import { createTestClient, resetTestDatabase } from "../helpers.ts";
 
 const OWNER_EMAIL = "owner@example.invalid";
 const OWNER_PASSWORD = "Correct-Horse-Battery-Staple-1";
 const OWNER_DISPLAY_NAME = "Владелец Тест";
-const TEST_AUTH_SECRET = "test-auth-secret-0123456789-abcdefghijklmnopqrstuvwxyz";
 
 let client: DbClient;
 let ownerId: string;
@@ -121,6 +117,7 @@ describe("owner authentication (T-103) on real PostgreSQL 18", () => {
       expect(account.password_hash).not.toContain(OWNER_PASSWORD);
       expect(await verifyPassword(account.password_hash, OWNER_PASSWORD)).toBe(true);
       expect(await verifyPassword(account.password_hash, "Wrong-Password-12345")).toBe(false);
+      expect(await hasOwnerAccount(client)).toBe(true);
     });
 
     it("refuses to create a second owner and the CLI bootstrap is closed", async () => {
@@ -143,7 +140,7 @@ describe("owner authentication (T-103) on real PostgreSQL 18", () => {
 
       // CLI invocation against the same test DB must fail closed, print no
       // password and keep the accounts table at one row.
-      const coreDir = fileURLToPath(new URL("..", import.meta.url));
+      const coreDir = fileURLToPath(new URL("../..", import.meta.url));
       const tsxCli = join(coreDir, "node_modules", "tsx", "dist", "cli.mjs");
       const script = join(coreDir, "src", "scripts", "bootstrap-owner.ts");
       let cliOutput = "";
@@ -176,27 +173,6 @@ describe("owner authentication (T-103) on real PostgreSQL 18", () => {
         "select count(*)::int as count from accounts",
       );
       expect(after.rows[0]?.count).toBe(1);
-    });
-  });
-
-  describe("password hashing (Argon2id)", () => {
-    it("produces salted Argon2id hashes with the configured parameters", async () => {
-      const first = await hashPassword("same-password-value-123");
-      const second = await hashPassword("same-password-value-123");
-      expect(first).not.toBe(second);
-      expect(ARGON2_OPTIONS).toMatchObject({
-        memoryCost: 19456,
-        timeCost: 2,
-        parallelism: 1,
-        outputLen: 32,
-      });
-      for (const hash of [first, second]) {
-        expect(hash.startsWith("$argon2id$v=19$m=19456,t=2,p=1$")).toBe(true);
-      }
-      expect(await verifyPassword(first, "same-password-value-123")).toBe(true);
-      expect(await verifyPassword(second, "same-password-value-123")).toBe(true);
-      expect(await verifyPassword(first, "different-password-123")).toBe(false);
-      expect(await verifyPassword("not-a-valid-hash", "same-password-value-123")).toBe(false);
     });
   });
 
@@ -396,24 +372,47 @@ describe("owner authentication (T-103) on real PostgreSQL 18", () => {
       expect(await validateSession(client, null)).toBeNull();
       expect(await validateSession(client, "")).toBeNull();
     });
-  });
 
-  describe("CSRF tokens and auth secret", () => {
-    it("creates signed tokens, rejects tampering/expiry/wrong secret and requires a strong AUTH_SECRET", () => {
-      const now = new Date("2026-12-16T12:00:00Z");
-      const token = createCsrfToken(TEST_AUTH_SECRET, { now, ttlSeconds: 600 });
-      expect(token.split(".")).toHaveLength(3);
-      expect(verifyCsrfToken(TEST_AUTH_SECRET, token, now)).toBe(true);
-      expect(verifyCsrfToken(TEST_AUTH_SECRET, token, new Date(now.getTime() + 601_000))).toBe(false);
-      expect(verifyCsrfToken("another-secret-0123456789-abcdefghijklmnop", token, now)).toBe(false);
-      const [expires, nonce] = token.split(".");
-      expect(verifyCsrfToken(TEST_AUTH_SECRET, `${expires}.${nonce}.tampered`, now)).toBe(false);
-      expect(verifyCsrfToken(TEST_AUTH_SECRET, "", now)).toBe(false);
-      expect(verifyCsrfToken(TEST_AUTH_SECRET, "a.b", now)).toBe(false);
+    it("revokes sessions by id and reports whether a row was removed", async () => {
+      const created = await createSession(client, { accountId: ownerId });
+      expect(await validateSession(client, created.token)).not.toBeNull();
+      expect(await revokeSessionById(client, created.sessionId)).toBe(true);
+      expect(await revokeSessionById(client, created.sessionId)).toBe(false);
+      expect(await validateSession(client, created.token)).toBeNull();
 
-      expect(getAuthSecret({ AUTH_SECRET: TEST_AUTH_SECRET })).toBe(TEST_AUTH_SECRET);
-      expect(() => getAuthSecret({})).toThrow(/AUTH_SECRET/);
-      expect(() => getAuthSecret({ AUTH_SECRET: "too-short" })).toThrow(/AUTH_SECRET/);
+      const unknownId = "00000000-0000-4000-8000-000000000000";
+      expect(await revokeSessionById(client, unknownId)).toBe(false);
+    });
+
+    it("rejects login and invalidates sessions for a deactivated account", async () => {
+      await clearAttempts();
+      const created = await createSession(client, { accountId: ownerId });
+      const sessionsBefore = await countSessions();
+      const captured = captureConsole();
+      try {
+        await client.pool.query("update accounts set is_active = false where id = $1", [ownerId]);
+        expect(await validateSession(client, created.token)).toBeNull();
+
+        const result = await authenticateWithPassword(client, {
+          email: OWNER_EMAIL,
+          password: OWNER_PASSWORD,
+          ip: "203.0.113.35",
+        });
+        expect(result).toEqual({ status: "invalid_credentials" });
+        // A failed login for an inactive account must not create a new session.
+        expect(await countSessions()).toBe(sessionsBefore);
+      } finally {
+        await client.pool.query("update accounts set is_active = true where id = $1", [ownerId]);
+        captured.restore();
+      }
+
+      // The account is active again and can authenticate normally.
+      const recovered = await authenticateWithPassword(client, {
+        email: OWNER_EMAIL,
+        password: OWNER_PASSWORD,
+        ip: "203.0.113.35",
+      });
+      expect(recovered.status).toBe("ok");
     });
   });
 
@@ -461,7 +460,7 @@ describe("owner authentication (T-103) on real PostgreSQL 18", () => {
     it("creates the owner once, never logs the password, and refuses a second run", async () => {
       await resetTestDatabase(client);
       await applyMigrations(client);
-      const coreDir = fileURLToPath(new URL("..", import.meta.url));
+      const coreDir = fileURLToPath(new URL("../..", import.meta.url));
       const tsxCli = join(coreDir, "node_modules", "tsx", "dist", "cli.mjs");
       const script = join(coreDir, "src", "scripts", "bootstrap-owner.ts");
       const runCli = (email: string, password: string) => {

@@ -23,7 +23,10 @@
     "auth:bootstrap": "pnpm --filter @stalcraft/core bootstrap",
     "test:core": "pnpm --filter @stalcraft/core test",
     "test:web": "pnpm --filter @stalcraft/web test",
-    "test": "pnpm test:db && pnpm test:core && pnpm test:web"
+    "test:unit": "pnpm --filter @stalcraft/core test:unit && pnpm --filter @stalcraft/web test:unit",
+    "test:integration": "pnpm test:db && pnpm --filter @stalcraft/core test:integration && pnpm --filter @stalcraft/web test:integration",
+    "test:e2e": "pnpm --filter @stalcraft/web test:e2e",
+    "test": "pnpm test:unit && pnpm test:integration && pnpm test:e2e"
   },
   "devDependencies": {
     "typescript": "6.0.3"

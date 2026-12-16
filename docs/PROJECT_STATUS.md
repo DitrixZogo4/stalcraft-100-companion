@@ -1,9 +1,9 @@
 # PROJECT STATUS — STALCRAFT 100% COMPANION
 
-**Дата обновления:** 2026-12-16 (этап 1 — Docker Compose, T-106)
-**Текущий этап:** 1 — каркас проекта, приватный доступ и CI
-**Ветка:** `feat/step-1-docker-compose` (от `main` `d8afdf4b2dcb94a1d218557ad0c2c544c4b30872`) → PR [#7](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/7) в `main` (открыт, ожидает ревью ChatGPT; не смержен)
-**Статус архитектуры:** ✅ ревизия 4 утверждена владельцем; ADR-0014…ADR-0028 и ADR-0030…ADR-0033 — `accepted`; PR #1 объединён (`b31fd4c156`), PR #2 объединён (`afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`), PR #3 объединён (`2f0d9c5aa427c4834a75d703a377cfe2d923012d`), PR #4 объединён (`9a073b53f4aa9671b19452ca2f8d033eb865a9dc`), PR #5 объединён (`781a6d0f7e81f15d9578c38368efa53923dc3d6f`), PR #6 объединён (`d8afdf4b2dcb94a1d218557ad0c2c544c4b30872`). ADR-0034 остаётся `proposed` до отдельного решения владельца.
+**Дата обновления:** 2026-12-17 (этап 1 — тестовая инфраструктура, T-107)
+**Текущий этап:** 1 — каркас проекта, приватный доступ, CI и тесты
+**Ветка:** `feat/step-1-testing-infrastructure` (от `main` `63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2`) → PR в `main` (открыт, ожидает ревью ChatGPT; не смержен)
+**Статус архитектуры:** ✅ ревизия 4 утверждена владельцем; ADR-0014…ADR-0028 и ADR-0030…ADR-0033 — `accepted`; PR #1 объединён (`b31fd4c156`), PR #2 объединён (`afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`), PR #3 объединён (`2f0d9c5aa427c4834a75d703a377cfe2d923012d`), PR #4 объединён (`9a073b53f4aa9671b19452ca2f8d033eb865a9dc`), PR #5 объединён (`781a6d0f7e81f15d9578c38368efa53923dc3d6f`), PR #6 объединён (`d8afdf4b2dcb94a1d218557ad0c2c544c4b30872`), PR #7 объединён (`63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2`). ADR-0034 остаётся `proposed` до отдельного решения владельца.
 
 ## Сводка
 
@@ -12,18 +12,16 @@
 | Проектная документация | ✅ Готово (ревизия 4 утверждена) | README + 10 документов в `docs/`; этап 0 завершён; ADR-0034 предложен |
 | Архитектура | ✅ Утверждена (ревизия 4) | Модульный монолит Next.js 16 + PostgreSQL 18 + воркер на pg-boss |
 | Модель данных | ✅ Утверждена (ревизия 4) + дополнение T-103 | 60 таблиц: 59 из T-102 + операционная `auth_login_attempts` (ADR-0034) |
-| Система достоверности источников | ✅ Спроектирована и утверждена | Уровни S0–S4, статусы claim, seed `manual_owner_observation`; ограничения БД реализованы в T-102 |
-| План автообновления | ✅ Спроектирован и утверждён | Мониторинг → дифф → impact → ревью → новая версия гайда; `job_runs` (T-108/этап 7) |
-| План тестирования и бэкапов | ✅ Спроектированы и утверждены | Unit/contract/integration/data-quality/immutability/E2E/restore |
 | Каркас монорепозитория (T-101) | ✅ Готово (PR #2 объединён) | `apps/web`, `apps/worker`, `packages/*`, pnpm workspace + lockfile, строгий TS |
 | Совместимость тулинга (T-109) | ✅ Подтверждена фактически (PR #2 объединён) | Node 26.15.0, pnpm 12.29.0, Next.js 16.5.2, React 19.3.1, TypeScript 6.0.3 |
 | PostgreSQL 18 + Drizzle + схема БД (T-102) | ✅ Готово (PR #3 объединён) | 59 таблиц + 11 миграций, seed, интеграционные тесты БД; атомарность rollback исправлена |
 | Приватная аутентификация владельца (T-103) | ✅ Готово (PR #4 объединён) | Argon2id, серверные сессии, cookie, CSRF, rate limit в PostgreSQL, `/login`, `proxy.ts`, CLI bootstrap, миграция `0011` |
 | `/api/health`, базовый layout, заглушка (T-104) | ✅ Готово (PR #5 объединён) | Публичный `GET /api/health` (`checkDatabaseHealth()`), 200/503, `Cache-Control: no-store`, без утечек; layout; защищённая главная |
-| CI GitHub Actions (T-105) | ✅ Готово (PR #6 объединён) | `.github/workflows/ci.yml`: `typecheck-build`, `migrate-check` (PostgreSQL 18), `tests` (PostgreSQL 18, 57 db + 11 core + 18 web); lint — T-108, unit-only — T-107 |
-| Docker Compose (T-106) | 🟡 Выполнено, на ревью (PR #7) | `compose.yaml`: `migrate` (одноразовое применение миграций), `web`, `worker`, `postgres:18` (volume `postgres_data`), `minio` (volume `minio_data`, сборка из официального архива исходников); healthchecks PG/MinIO/web, `depends_on` (`web` ждёт `migrate: service_completed_successfully` и `postgres: service_healthy`); **все опубликованные порты привязаны к `127.0.0.1`**; worker keep-alive; `next.config.ts` → `output: "standalone"`; в CI: `docker compose config` + job `docker-smoke` (сборка/запуск стека, проверка `migrate`/таблицы `accounts`/числа миграций и идемпотентности, healthchecks, web `/api/health` и `/login`, worker startup, реальный S3 API MinIO и запись PostgreSQL с проверкой сохранности после рестарта); Docker-демон в локальном окружении отсутствует |
+| CI GitHub Actions (T-105) | ✅ Готово (PR #6 объединён) | `.github/workflows/ci.yml`; jobs обновлены в T-107 (`typecheck-build`, `unit`, `migrate-check`, `integration`, `e2e`, `docker-smoke`) |
+| Docker Compose (T-106) | ✅ Готово (PR #7 объединён) | `compose.yaml` (`migrate`, `web`, `worker`, `postgres:18`, `minio`), Dockerfile'ы, порты на `127.0.0.1`, MinIO из исходников; CI job `docker-smoke` успешно прошёл в GitHub Actions (run 49904310839, attempt 2) |
+| Тестовая инфраструктура (T-107) | 🟡 Выполнено, на ревью | Разделение `test:unit` (34, без БД) / `test:integration` (87, PostgreSQL 18) / `test:e2e` (Playwright 1.66.0, 6 тестов — 8 сценариев) / `test`; в CI jobs `unit`, `integration`, `e2e`; `test:db`/`test:core`/`test:web` сохранены |
 | Код игровых модулей | ⛔ Не начат | Только каркас и заглушки; игровых данных нет |
-| pg-boss, линтер | ⛔ Не начаты | Задачи T-107/T-108 — следующие в этапе 1 |
+| pg-boss, линтер | ⛔ Не начаты | Задача T-108 — следующая в этапе 1 |
 | GitHub-инфраструктура | ✅ Настроена | Официальный `github-official` MCP, Fine-grained PAT в Credential Manager |
 | Техническая защита `main` | ⚠️ Отсутствует | API: `protected: false`; действует организационный контроль (ADR-0029) |
 
@@ -38,89 +36,83 @@
 - **PR #3** (`feat/step-1-postgres-drizzle`, merge commit `2f0d9c5aa427c4834a75d703a377cfe2d923012d`) — T-102; атомарность rollback исправлена (`cc564d9`).
 - **PR #4** (`feat/step-1-owner-auth`, merge commit `9a073b53f4aa9671b19452ca2f8d033eb865a9dc`) — T-103; замечания ревью исправлены (`2faf8e8`).
 - **PR #5** (`feat/step-1-health-layout`, merge commit `781a6d0f7e81f15d9578c38368efa53923dc3d6f`) — T-104; таймаут health-check исправлен (`32a00be`).
-- **PR #6** (`feat/step-1-github-actions-ci`, merge commit `d8afdf4b2dcb94a1d218557ad0c2c544c4b30872`) — T-105: CI GitHub Actions (typecheck/build, migrate-check, тесты на PostgreSQL 18).
+- **PR #6** (`feat/step-1-github-actions-ci`, merge commit `d8afdf4b2dcb94a1d218557ad0c2c544c4b30872`) — T-105: CI GitHub Actions.
+- **PR #7** (`feat/step-1-docker-compose`, merge commit `63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2`) — T-106: Docker Compose (`migrate`, `web`, `worker`, `postgres:18`, `minio`), Dockerfile'ы, порты на `127.0.0.1`, MinIO из официального архива исходников, job `docker-smoke`. Итоговый прогон CI перед merge успешен (attempt 2 run 49904310839: все 4 jobs — success; `docker-smoke` подтвердил миграции 12/12, `/login` 200, worker startup, S3 и сохранность данных после рестарта).
 
-## Что сделано в T-106 (PR #7)
+## Что сделано в T-107 (ветка `feat/step-1-testing-infrastructure`)
 
-1. **`compose.yaml`** — локальный стек из четырёх сервисов (без Redis/RabbitMQ, без reverse proxy и production-инфраструктуры):
-   - **`postgres`**: `postgres:18`, постоянный volume `postgres_data:/var/lib/postgresql` (в образе 18 PGDATA=`/var/lib/postgresql/18/docker`, volume образа — `/var/lib/postgresql`), healthcheck `pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"`, порт `${POSTGRES_PORT:-5432}:5432`.
-   - **`minio`**: сборка `docker/minio/Dockerfile`, постоянный volume `minio_data:/data`, healthcheck `curl -fsS http://127.0.0.1:9000/minio/health/live`, порты `${MINIO_API_PORT:-9000}:9000` и `${MINIO_CONSOLE_PORT:-9001}:9001`; `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`.
-   - **`web`**: сборка `Dockerfile` (target `web`), `DATABASE_URL` с хостом **`postgres`** (имя сервиса, не localhost), `AUTH_SECRET`, порт `${WEB_PORT:-3000}:3000`, `depends_on: postgres: condition: service_healthy`, healthcheck через `GET /api/health`.
-   - **`migrate`**: одноразовый сервис (сборка `Dockerfile` target `migrate`), `DATABASE_URL` с хостом `postgres`, `restart: "no"`, `depends_on: postgres: condition: service_healthy`, выполняет `pnpm db:migrate` и завершается с кодом 0 при успехе; `web` зависит от него через `condition: service_completed_successfully` (миграции не выполняются внутри web и не запускаются параллельно).
-   - **`worker`**: сборка `Dockerfile` (target `worker`), `DATABASE_URL` (пока не используется скелетом; подготовлен для pg-boss в T-108), `depends_on: postgres: condition: service_healthy`; зависимость от `migrate` не добавлена, т.к. скелет worker пока не обращается к БД.
-   - Все параметры имеют локальные значения-заглушки; секретов в репозитории нет. Внутри сети сервисы обращаются друг к другу по именам сервисов (`postgres`, `minio`).
-2. **`Dockerfile`** (root, multi-stage): `base` (`node:26.15.0-bookworm-slim`, pnpm 12.29.0, `CI=true`, `NEXT_TELEMETRY_DISABLED=1`) → `deps` (копирование только манифестов workspace + `pnpm install --frozen-lockfile`) → `migrate` (`COPY . .`, `CMD ["pnpm", "db:migrate"]`) → `build-web` (`COPY . .`, `pnpm --filter @stalcraft/web build`) → runtime `web` (Next.js standalone: `.next/standalone` + `.next/static`, `USER node`, `CMD node apps/web/server.js`, порт 3000) и runtime `worker` (копия `apps/worker/package.json` и `src`, `USER node`, `CMD node apps/worker/src/index.ts`; Node 26 исполняет `.ts` нативно).
-3. **`apps/web/next.config.ts`**: добавлен `output: "standalone"` для минимального runtime-образа web; обычные `pnpm build`/`pnpm start`/тесты продолжают работать (проверено).
-4. **`docker/minio/Dockerfile`**: официальные образы/бинарники MinIO больше не распространяются (Docker Hub `minio/minio` → 404, quay.io недоступен, dl.min.io → 410 Gone). Поэтому MinIO собирается из официального архива исходников закреплённого релиза `RELEASE.2025-10-15T17-29-55Z` (commit `9e49d5e7a648f00e26f2246f4dc28e6b07f8c84a`) с проверкой SHA-256 (`45521908307306e925c98d629e1c17d78c8b72b6ee242b1bfb1409f7d8ee5841`): `golang:1.24.8-alpine` → `CGO_ENABLED=0 go build -tags kqueue -trimpath -ldflags "-s -w"` → `alpine:3.22` + `ca-certificates` + `curl`, `ENTRYPOINT ["minio"]`, `CMD ["server","/data","--console-address",":9001"]`.
-5. **`.dockerignore`**: исключены `.git`, `.github`, `.workbuddy-ai`, `node_modules`, `.next`, `.env`/`.env.*`, `coverage`, `dist`, `out`, `*.tsbuildinfo`, `next-env.d.ts` — в т.ч. `.env` не попадает в контекст сборки и standalone-образ.
-6. **`.env.example`**: добавлен раздел Docker Compose (`POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_PORT`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `MINIO_API_PORT`, `MINIO_CONSOLE_PORT`, `WEB_PORT`) с явной пометкой, что это локальные заглушки не для production; существующий `AUTH_SECRET` используется и Compose. `.env` остаётся в `.gitignore`.
-7. **`apps/worker/src/index.ts`**: минимальный keep-alive (`setInterval`) + graceful shutdown по SIGTERM/SIGINT, чтобы контейнер worker не завершался сразу после стартового лога (pg-boss и задания не добавлялись — это T-108).
-8. **CI**: в job `typecheck-build` добавлен шаг `docker compose config --quiet` (без сборки образов).
-9. **Документация:** `README.md` (раздел «Docker Compose»: запуск, остановка, логи, сброс volumes, порты, переменные, предупреждение о локальных учётных данных, MinIO, bootstrap владельца; обновлён раздел CI), `docs/TASKS.md` (T-105 → `done` с merge commit PR #6 `d8afdf4b…`, T-106 → `review`), `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md`.
+### 1. Разделение тестовых наборов
 
-### Исправления по ревью PR #7
+- **`pnpm test:unit`** — быстрые unit-тесты без PostgreSQL: `packages/core/tests/unit` (24 теста) и `apps/web/tests/unit` (10 тестов). Тесты не открывают соединений с БД; в CI job `unit` переменные `DATABASE_URL`/`TEST_DATABASE_URL` явно сбрасываются.
+- **`pnpm test:integration`** — реальная PostgreSQL 18: `test:db` (57) → `packages/core/tests/integration` (12) → `apps/web/tests/integration` (18 HTTP-тестов на production-сборке Next.js). Всего 87 тестов.
+- **`pnpm test:e2e`** — Playwright 1.66.0 + Chromium: `apps/web/e2e/auth.spec.ts` — 6 тестов, покрывающих 8 требуемых сценариев.
+- **`pnpm test`** — полный набор: `test:unit` → `test:integration` → `test:e2e`.
+- **Совместимость:** `pnpm test:db`, `pnpm test:core` (unit + integration `@stalcraft/core`), `pnpm test:web` (unit + integration `@stalcraft/web`) сохранены.
 
-1. **Публикация портов только на localhost (`compose.yaml`):** все четыре опубликованных порта привязаны к `127.0.0.1`: `127.0.0.1:${POSTGRES_PORT:-5432}:5432`, `127.0.0.1:${MINIO_API_PORT:-9000}:9000`, `127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001`, `127.0.0.1:${WEB_PORT:-3000}:3000`. Переменные портов и значения по умолчанию сохранены; внутренняя сеть Compose и взаимодействие сервисов (`postgres`, `minio`) не изменялись. Проверено `docker compose config` — у всех портов `host_ip: 127.0.0.1`.
-2. **Новый job `docker-smoke` в `.github/workflows/ci.yml`** (`ubuntu-latest`, `timeout-minutes: 30`, CI-only локальные env-значения без реальных секретов):
-   - `docker compose config --quiet`; `docker compose up --build -d`;
-   - ожидание `healthy` для `postgres`, `minio`, `web` (по `docker inspect`, дедлайн 180 с);
-   - `GET /api/health` → `200` и тело `{"status":"ok"}`; `GET /login` → `200`;
-   - worker: контейнер запущен (`State.Running=true`) и в логах есть `"service":"stalcraft-worker"` и `"event":"startup"`;
-   - PostgreSQL: создаётся таблица `ci_smoke_persistence` и запись `t106-smoke` = `postgres-persisted`, чтение проверяется до рестарта;
-   - MinIO: через реальный S3 API (`curl --aws-sigv4 "aws:amz:us-east-1:s3"`) создаётся bucket `stalcraft-smoke`, загружается объект `smoke/persist.txt` (`minio-smoke-persisted`) и читается обратно;
-   - `docker compose down` (без `-v`) → `docker compose up -d` → повторное ожидание `healthy` → проверка, что запись PostgreSQL и S3-объект сохранились, и `GET /api/health` снова `200`;
-   - при ошибке выводятся `docker compose ps -a` и `docker compose logs --no-color --tail=300`; всегда выполняется `docker compose down -v --remove-orphans` и удаление временных файлов.
-   - Существующие jobs (`typecheck-build`, `migrate-check`, `tests`) и проверки не изменялись/не ослаблялись.
+### 2. Unit-тесты (новые файлы)
 
-### Исправление падения `docker-smoke`: автоматические миграции через сервис `migrate`
+- `packages/core/tests/unit/password.test.ts` (4): Argon2id-хеши с солью и параметрами (19 456 КиБ, t=2, p=1, 32 байта), проверка верного/неверного пароля (включая unicode), fail-closed для повреждённых/неподдерживаемых хешей, dummy-проверка.
+- `packages/core/tests/unit/csrf.test.ts` (5): подпись/проверка HMAC-токена, граница срока действия, TTL по умолчанию, уникальные nonce, чужая подпись/подмена частей/истёкший токен, некорректные/пустые/слишком длинные токены, `getAuthSecret` (отсутствие, пробелы, 31/32 байта, многобайтовый UTF-8).
+- `packages/core/tests/unit/validation.test.ts` (9): `emailSchema` (trim/lowercase, невалидные адреса, нестроковые значения), `passwordSchema` (границы 12/1024), `bootstrapOwnerInputSchema` (нормализация, необязательный/пустой/длинный `displayName`), `loginInputSchema`.
+- `packages/core/tests/unit/logging.test.ts` (4): JSON-события, принудительное удаление запрещённых ключей (password/token/hash/secret/cookie/authorization), обрезка строк до 120 символов, отсутствие полей.
+- `packages/core/tests/unit/sessions.test.ts` (2): генерация 256-битных base64url-токенов (уникальность), детерминированный SHA-256-хеш без раскрытия токена.
+- `apps/web/tests/unit/auth-helpers.test.ts` (10): `sanitizeNextPath`, `isSameOrigin`, `getTrustedProxyIpHeader` (только `x-real-ip`/`cf-connecting-ip`, `x-forwarded-for` игнорируется), `getClientIp` (IPv4/IPv6, отклонение списков/портов/мусора, отсутствие доверенного заголовка), `getUserAgent`, cookie options.
 
-**Причина (подтверждена по GitHub Actions run 49890390154):** в `docker-smoke` контейнеры успешно собирались и запускались, PostgreSQL/MinIO/web становились healthy, `/api/health` возвращал 200, но `GET /login` возвращал 500, так как в свежей БД отсутствовала таблица `accounts` (`PostgreSQL error 42P01: relation "accounts" does not exist`) — миграции при первом запуске Compose не применялись.
+### 3. Integration-тесты (PostgreSQL 18)
 
-**Исправлено:**
-- в `Dockerfile` добавлен target **`migrate`** (`FROM deps AS migrate`, `COPY . .`, `CMD ["pnpm", "db:migrate"]`) — workspace-зависимости, исходники и миграции `packages/db/drizzle` присутствуют;
-- в `compose.yaml` добавлен одноразовый сервис **`migrate`**: `restart: "no"`, `DATABASE_URL` с hostname `postgres`, `depends_on: postgres: condition: service_healthy`, выполняет `pnpm db:migrate` и завершается с кодом 0 только при успехе;
-- **`web`** зависит от `migrate` через `condition: service_completed_successfully` (и от `postgres: service_healthy`); миграции не выполняются внутри web и не запускаются параллельно;
-- **`worker`** оставлен с зависимостью только от `postgres: service_healthy`: скелет worker пока не обращается к БД/миграциям (pg-boss — T-108), лишняя зависимость не добавлялась;
-- **`docker-smoke`** обновлён: после `docker compose up --build -d` ожидается успешное завершение `migrate` (exit 0), проверяются наличие таблицы `public.accounts` и равенство числа применённых миграций (`drizzle.__drizzle_migrations`) числу записей `_journal.json`; затем проверяются healthy PostgreSQL/MinIO/web, `/api/health` 200, `/login` 200, worker startup, PostgreSQL-запись и MinIO S3 PUT/GET; после `docker compose down` (без `-v`) и `docker compose up -d` снова ожидается успешный `migrate` и проверяется идемпотентность (число миграций не изменилось, `accounts` существует), затем сохранность записи PostgreSQL и S3-объекта; при ошибке выводятся логи, всегда выполняется `docker compose down -v --remove-orphans`;
-- **README** обновлён: `docker compose up --build` автоматически подготавливает чистую БД, ручной `pnpm db:migrate` для Compose не требуется; повторный запуск на сохранённых volumes безопасен (Drizzle не применяет миграции повторно); описаны `migrate`, зависимости `web`/`worker` и логи `migrate`.
+- Существующие 57 DB-тестов (`packages/db/tests`) сохранены без ослабления; перенесены только пути core/web тестов.
+- `packages/core/tests/integration/auth.test.ts` (11): прежние интеграционные проверки (bootstrap владельца и конкурентность, CLI bootstrap, вход/rate limit по email и IP, сессии, логирование без секретов) + новые полезные сценарии: `revokeSessionById`, деактивация аккаунта (сессия недействительна, вход отклоняется, новая сессия не создаётся), `hasOwnerAccount`.
+- `packages/core/tests/integration/test-database-guard.test.ts` (1): `TEST_DATABASE_URL` обязателен, БД с именем не на `_test` отклоняется (защита от очистки/миграций рабочей БД).
+- `apps/web/tests/integration/auth-http.test.ts` (18): прежние HTTP-проверки без изменений логики (защита маршрутов, `/login`, вход/выход, CSRF, rate limit, доверенный IP, health 200/503/таймаут, layout, логи без секретов).
+- Изоляция: каждый интеграционный набор в `beforeAll` пересоздаёт схему в `*_test`-БД; тесты очищают `auth_login_attempts`; `packages/core/tests/helpers.ts` получил опциональный параметр `env` для проверяемости guard'а.
 
-**Локальная проверка идемпотентности миграций (PostgreSQL 18.7):** на чистой БД `stalcraft_migrate_test` `pnpm db:migrate` выполнен дважды: оба раза `appliedMigrations: 12`; `drizzle.__drizzle_migrations` — 12 записей, 12 уникальных `created_at`, таблица `accounts` существует. `docker compose config` подтверждает сервис `migrate`, `depends_on: migrate: service_completed_successfully` у `web` и отсутствие лишней зависимости у `worker`.
+### 4. E2E Playwright
 
-## Фактически выполненные проверки T-106
+- Зависимость: `@playwright/test@1.66.0` (точно, в `apps/web/devDependencies`), другие зависимости не обновлялись; браузер Chromium (headless shell) устанавливается `playwright install chromium` (в CI — `--with-deps chromium`).
+- `apps/web/e2e/prepare-database.ts`: проверяет суффикс `_test`, очищает схему, применяет 12 миграций, сверяет число применённых миграций с журналом, создаёт одноразового тестового владельца (`e2e-owner@example.invalid`, пароль-заглушка только для тестов); печатает JSON без секретов.
+- `apps/web/playwright.config.ts`: `workers: 1`, `fullyParallel: false`, Chromium, production-сервер `next start` на `http://localhost:3107` (ожидание по `/api/health`), `DATABASE_URL` = тестовая БД, фиксированный тестовый `AUTH_SECRET`; `retries: 1` в CI; при падении сохраняются trace/screenshot, в CI загружается `playwright-report`.
+- `apps/web/e2e/auth.spec.ts` — 8 сценариев (6 тестов): (1) неавторизованный редирект с `/` на `/login`; (2) поля `/login` (email/password, submit, скрытый CSRF, нет регистрации); (3) неверные учётные данные → `/login?error=invalid`, alert, нет cookie сессии, `/api/auth/me` 401, `/` недоступна; (4–5) успешный вход → `/`, данные владельца, HttpOnly/SameSite=Lax cookie, `/api/auth/me` 200, перезагрузка сохраняет сессию, `/login` с сессией → `/`; (6–7) выход → `/login`, cookie удалена, `/api/auth/me` 401, `/` снова редиректит на `/login`; (8) публичный `/api/health` → 200 `{"status":"ok"}` с `Cache-Control: no-store`.
+- **Обнаруженное расхождение (зафиксировано, не «подгонялось»):** Next.js в route handler строит абсолютный редирект формы на `http://localhost:<port>`, даже если сервер слушает `127.0.0.1`. При открытии страницы по `127.0.0.1` host-only cookie теряется при переходе на `localhost` (в реальном браузере вход «зацикливался» бы на `/login`). E2E использует `http://localhost:3107` (как и обычный пользователь Docker Compose на `http://localhost:3000`), поэтому сценарий входа проходит корректно. Само поведение приложения в этой задаче не изменялось; при необходимости отдельного решения (относительные `Location` в редиректах или учёт заголовка `Host`) — отдельная задача.
 
-Окружение: Windows, Node.js **v26.15.0**, pnpm **12.29.0**, TypeScript **6.0.3**, Next.js **16.5.2**, PostgreSQL **18.7** (локальный кластер `127.0.0.1:55432`), Docker **отсутствует** (нет `docker` CLI, Docker Desktop и сервиса `com.docker.service`).
+### 5. CI GitHub Actions
 
-| Проверка | Команда / способ | Результат |
+`.github/workflows/ci.yml` (permissions `contents: read`, без секретов, прежние триггеры/concurrency):
+- `typecheck-build` — без изменений;
+- **`unit`** (новый, 10 мин) — `pnpm install --frozen-lockfile`, `unset DATABASE_URL TEST_DATABASE_URL`, `pnpm test:unit`;
+- `migrate-check` — без изменений;
+- **`integration`** (бывший `tests`, PostgreSQL 18, 30 мин) — `pnpm test:integration` (db + core integration + web HTTP);
+- **`e2e`** (новый, PostgreSQL 18 с БД `stalcraft_e2e_test`, 30 мин) — готовность и версия PG, `playwright install --with-deps chromium`, `pnpm build`, `pnpm test:e2e`, при падении — artifact `playwright-report`;
+- `docker-smoke` — без изменений.
+
+## Фактически выполненные проверки T-107
+
+Окружение: Windows, Node.js **v26.15.0**, pnpm **12.29.0**, TypeScript **6.0.3**, Next.js **16.5.2**, PostgreSQL **18.7** (локальный кластер `127.0.0.1:55432`), Playwright **1.66.0** + Chromium headless shell 160, Docker отсутствует.
+
+| Проверка | Команда | Результат |
 |---|---|---|
-| Валидация `compose.yaml` | standalone `docker compose v5.8.1` (`docker-compose.exe -f compose.yaml config --quiet` и полный `config`) | ✅ exit 0; 4 сервиса, volumes, healthchecks, `depends_on`, интерполяция переменных и хосты `postgres` корректны |
-| `compose config` с `.env.example` | `docker-compose.exe --env-file .env.example -f compose.yaml config --quiet` | ✅ exit 0 |
-| Привязка портов к localhost | `docker compose config` (проверка `host_ip`) | ✅ у всех 4 портов (`postgres` 5432, `minio` 9000/9001, `web` 3000) `host_ip: 127.0.0.1`; переменные портов и defaults сохранены |
-| YAML-валидация | `npx --yes yaml-lint compose.yaml .github/workflows/ci.yml` | ✅ «YAML Lint successful» |
-| Линт workflow | `actionlint 1.7.12` по `.github/workflows/ci.yml` | ✅ exit 0, замечаний нет |
-| Образы base (Docker Hub API) | `node:26.15.0-bookworm-slim`, `golang:1.24.8-alpine`, `alpine:3.22`, `postgres:18` | ✅ теги существуют; у `postgres:18` проверены `PGDATA=/var/lib/postgresql/18/docker` и `VOLUME /var/lib/postgresql` |
-| Архив MinIO | `github.com/minio/minio/archive/9e49d5e7…tar.gz` | ✅ доступен (24 МБ), SHA-256 совпадает с закреплённым в Dockerfile |
-| Typecheck | `pnpm typecheck` | ✅ exit 0, все пакеты |
-| Production-сборка | `pnpm build` | ✅ «Compiled successfully»; маршруты `/`, `/login`, `/api/auth/{login,logout,me}`, `/api/health`; `Proxy`; создаётся `.next/standalone` |
-| Standalone-сервер web (локально, без Docker) | `node apps/web/.next/standalone/apps/web/server.js` с env `PORT=3106`, `DATABASE_URL` на тестовую PostgreSQL 18.7, `AUTH_SECRET` | ✅ `GET /api/health` → `200`, `Cache-Control: no-store`, `{"status":"ok"}`; `GET /login` → `200` |
-| Worker | `node apps/worker/src/index.ts` (spawn, ожидание 1.5 с) | ✅ процесс остаётся запущенным, печатает startup JSON |
-| MinIO из исходников + S3 API (локально, без Docker) | Go 1.24.8, архив `9e49d5e7…`, `CGO_ENABLED=0 go build -tags kqueue -trimpath -ldflags "-s -w"`; запуск MinIO и `curl --aws-sigv4 "aws:amz:us-east-1:s3"` | ✅ сборка успешна; `/minio/health/live` OK; PUT bucket → 200; PUT object → 200; GET object → `minio-smoke-persisted` |
-| Идемпотентность миграций (локально, PostgreSQL 18.7) | чистая БД `stalcraft_migrate_test`: `pnpm db:migrate` дважды; проверка `drizzle.__drizzle_migrations` и `public.accounts` | ✅ оба запуска `appliedMigrations: 12`; 12 записей / 12 уникальных `created_at`; `accounts` существует |
-| Тесты web | `pnpm test:web` | ✅ **18/18** (production `next build` + `next start`) |
-| Все тесты | `pnpm test` | ✅ **86/86** (57 db + 11 core + 18 web) на PostgreSQL 18.7 |
-| `main` не изменялся напрямую | GitHub API `commits/main` | ✅ head `d8afdf4b2dcb94a1d218557ad0c2c544c4b30872` (merge PR #6) |
-| Новый job `docker-smoke` | `.github/workflows/ci.yml` + локальная проверка YAML/actionlint | ✅ job добавлен (yaml-lint, actionlint 1.7.12 — без замечаний); реальный запуск на GitHub Actions — после push ветки (см. примечание ниже) |
+| Установка зависимостей | `pnpm install --frozen-lockfile` | ✅ lockfile актуален (добавлен только `@playwright/test@1.66.0`) |
+| Typecheck | `pnpm typecheck` | ✅ все пакеты, включая `e2e/` и `playwright.config.ts` |
+| Unit без БД | `env -u DATABASE_URL -u TEST_DATABASE_URL pnpm test:unit` | ✅ **34/34** (24 core + 10 web) |
+| Integration | `pnpm test:integration` | ✅ **87/87** (57 db + 12 core + 18 web) на PostgreSQL 18.7 |
+| E2E | `pnpm test:e2e` | ✅ **6/6** тестов (8 сценариев), Chromium |
+| Полный набор | `pnpm test` | ✅ **34 unit + 87 integration + 6 E2E** |
+| Повторный запуск | повторные прогоны E2E и integration на той же БД | ✅ подготовка БД каждый раз пересоздаёт схему; результаты не зависят от остатков |
+| `db:check` / drift | `pnpm db:check`, `pnpm --filter @stalcraft/db generate` | ✅ миграции не менялись, дрейфа нет |
+| YAML / workflow | `npx yaml-lint`, `actionlint 1.7.12` | ✅ без замечаний |
+| `main` не изменялся | GitHub API | ✅ head `main` = `63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2` (merge PR #7) |
 
-### Что не удалось выполнить в текущем окружении (честно)
+### Ограничения и что не проверено локально
 
-- **Docker-демон отсутствует**, поэтому локально не выполнялись: `docker compose up --build`, реальная сборка образов `web`/`worker`/`minio`, проверка healthcheck PostgreSQL и MinIO в контейнерах, HTTP-запрос к web из контейнера, сохранение данных в volumes после `docker compose down`/повторного `up`. Для этого добавлен job `docker-smoke` в GitHub Actions (на `ubuntu-latest` с Docker), который выполняет эти проверки в CI. Локально проверены `docker compose config` (включая `host_ip: 127.0.0.1`), YAML/actionlint, теги образов, SHA-256 архива MinIO, standalone web, worker, typecheck/build/тесты. Вместо этого проверены: `docker compose config` (standalone Compose v5.8.1), существование тегов базовых образов, SHA-256 архива MinIO, локальный запуск standalone-сервера Next.js и worker, а также полный набор тестов/typecheck/build.
-- Сборка MinIO из исходников проверена локально: Go 1.24.8 + закреплённый архив `9e49d5e7…` → `CGO_ENABLED=0 go build -tags kqueue -trimpath -ldflags "-s -w"` успешно собрал MinIO (~4 мин 47 с на Windows); на реальном MinIO проверены healthcheck `/minio/health/live` и S3-команды из CI (`curl --aws-sigv4 "aws:amz:us-east-1:s3"`: PUT bucket → 200, PUT object → 200, GET object → `minio-smoke-persisted`). Первая сборка образа MinIO в Docker ожидаемо занимает несколько минут (загрузка Go-модулей и компиляция).
+- **Playwright устанавливался локально только Chromium (Windows).** Установка системных зависимостей (`--with-deps`) и запуск Chromium в Linux-окружении GitHub Actions проверяются только в CI.
+- **Нет Docker-демона** — `docker-smoke` в этой задаче не менялся; его успешность подтверждена ранее в GitHub Actions (run 49904310839, attempt 2).
+- **E2E покрывает только существующий функционал** (вход/выход/защита маршрутов/health); игровых модулей, карты, гайдов, заданий, диалогов, чек-листов и наград ещё нет — E2E-сценарии для них появятся вместе с реализацией.
+- **Поведение редиректов Next.js на `localhost`** зафиксировано выше; E2E использует `localhost`, как и реальный пользователь.
 
 ## Запланированные (ещё не выполненные) задачи
 
-- Этап 1: T-107 (базовые unit/integration/smoke E2E тесты; после него — unit-job в CI), T-108 (ESLint/Prettier + конвенции коммитов; lint-job в CI; pg-boss и `job_runs`, после чего worker начнёт использовать PostgreSQL и Dockerfile worker потребует установки зависимостей).
+- Этап 1: **T-108** — ESLint/Prettier + конвенции коммитов (lint-job в CI), pg-boss и `job_runs` (после чего worker начнёт использовать PostgreSQL и Dockerfile worker потребует установки зависимостей).
 - Таблицы, отложенные до соответствующих этапов: `media_assets`, `marker_media`, `monitor_jobs`, `job_runs`, `review_items`, `audit_log`, `backup_runs`, `export_jobs`.
 - Будущие проверки БД T-307/T-608; бэкапы/restore (T-802).
-- Отдельное решение владельца по ADR-0034 (статус `proposed`).
 
 ## Открытые вопросы (требуют решения владельца)
 
@@ -132,7 +124,7 @@
 6. Подтвердить выбор PostgreSQL 18 против PostgreSQL 19.
 7. Решить вопрос технической защиты `main` (ADR-0029, T-904).
 8. Отдельным решением утвердить или отклонить оставшиеся `proposed` ADR: ADR-0003, ADR-0006, ADR-0007, ADR-0008, ADR-0011, ADR-0012.
-9. Утвердить подход к MinIO: сборка из официального архива исходников закреплённого релиза (официальные образы/бинарники MinIO удалены).
+9. Утвердить подход к MinIO (сборка из официального архива исходников закреплённого релиза).
 
 ## Риски
 
@@ -148,14 +140,12 @@
 | Кража сессии/CSRF | Среднее | Токен только в HttpOnly/Secure/SameSite=Lax cookie, в БД только SHA-256, срок 7 суток, отзыв при logout; CSRF HMAC + Origin/Host; `AUTH_SECRET` fail closed |
 | Утечка внутренних данных через health-check | Низкое | Публичный `GET /api/health` возвращает только `{status:"ok"|"error"}` и `Cache-Control: no-store`, без деталей; в логах нейтральное событие |
 | Зависшие запросы/соединения при health-check | Низкое | Выделенный `pg.Client` с pg-native таймаутами и принудительным `end()` по дедлайну; общий пул не затрагивается |
-| Утечка секретов через CI/Docker | Низкое | В репозитории нет секретов; в Compose — локальные заглушки; `.env` в `.gitignore` и `.dockerignore`; `permissions: contents: read` |
+| Утечка секретов через CI/Docker/тесты | Низкое | В репозитории нет секретов; в тестах и Compose — только заглушки; `.env` в `.gitignore`/`.dockerignore`; `permissions: contents: read` |
+| Нестабильность E2E в CI | Среднее | `workers: 1`, последовательные тесты, `retries: 1`, ожидание готовности по `/api/health`, подготовка чистой БД перед каждым запуском, artifact с отчётом при падении |
 | Локальные учётные данные Compose | Низкое | В README/`.env.example` явно указано, что значения — только для локальной разработки и не для production |
 | MinIO: официальные образы/бинарники удалены | Среднее | Сборка из официального архива исходников с закреплением commit и SHA-256; при необходимости замены — отдельное решение/ADR |
-| Docker-проверки не выполнены локально | Среднее | В окружении разработчика нет Docker; проверены compose config (standalone Compose), теги образов, SHA-256, standalone web и worker, тесты/typecheck/build; финальная проверка `docker compose up --build` — на машине с Docker/в ревью |
 | Отсутствие технической защиты `main` | Среднее | Организационный контроль; владелец может включить rulesets на платном плане |
-| Совместимость TS 6.0.3 / Node 26 / Next 16.5 | ✅ Снят | Проверено фактически в T-109: `next dev`, `next build`, `typecheck` успешны; TS 7 не требуется |
-| Расползание объёма (12 крупных модулей) | Среднее | Этапность, MVP одного владельца, критерии выхода, `FEATURE_MATRIX.md` |
 
 ## Следующий шаг
 
-ChatGPT проверяет PR #7 (T-106: `compose.yaml` с портами на `127.0.0.1`, `Dockerfile`, `docker/minio/Dockerfile`, `.dockerignore`, `.env.example`, worker keep-alive, `output: "standalone"`, проверка compose config и job `docker-smoke` в CI, документация). После ревью и merge PR #7 — следующая задача этапа 1: T-107 (базовые unit/integration/smoke E2E тесты), затем T-108 (ESLint/Prettier + pg-boss и `job_runs`).
+ChatGPT проверяет PR T-107 (`feat/step-1-testing-infrastructure` → `main`): разделение unit/integration/E2E, новые unit- и integration-тесты, Playwright E2E, jobs `unit`/`integration`/`e2e` в CI, документация. После ревью и merge — **T-108**: ESLint/Prettier + конвенции коммитов, pg-boss и `job_runs`.
