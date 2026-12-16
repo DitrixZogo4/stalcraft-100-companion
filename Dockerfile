@@ -24,6 +24,13 @@ COPY packages/map/package.json packages/map/package.json
 COPY packages/ui/package.json packages/ui/package.json
 RUN pnpm install --frozen-lockfile
 
+# One-shot migration runner for Docker Compose (`migrate` service):
+# workspace dependencies + project sources + packages/db/drizzle migrations.
+# Runs `pnpm db:migrate` and exits with code 0 on success.
+FROM deps AS migrate
+COPY . .
+CMD ["pnpm", "db:migrate"]
+
 # Build the Next.js web application (output: "standalone" in next.config.ts).
 FROM deps AS build-web
 COPY . .

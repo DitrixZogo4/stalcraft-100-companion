@@ -189,6 +189,39 @@ jobs:
         run: docker compose config --quiet
       - name: Build and start the stack
         run: docker compose up --build -d
+      - name: Wait for migrate service and verify schema
+        run: |
+          set -euo pipefail
+          migrate_id="$(docker compose ps -a -q migrate)"
+          test -n "$migrate_id"
+          deadline=$((SECONDS + 120))
+          while true; do
+            status="$(docker inspect --format '{{.State.Status}}' "$migrate_id")"
+            exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$migrate_id")"
+            if [ "$status" = "exited" ] && [ "$exit_code" = "0" ]; then
+              echo "migrate service completed successfully"
+              break
+            fi
+            if [ "$status" = "exited" ] && [ "$exit_code" != "0" ]; then
+              echo "migrate service failed with exit code $exit_code" >&2
+              docker compose logs --no-color migrate >&2 || true
+              exit 1
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "Timed out waiting for migrate service (status: $status, exit: $exit_code)" >&2
+              docker compose logs --no-color migrate >&2 || true
+              exit 1
+            fi
+            sleep 2
+          done
+          docker compose logs --no-color migrate
+          expected="$(grep -c '"tag":' packages/db/drizzle/meta/_journal.json)"
+          applied="$(docker compose exec -T postgres psql -tAc "SELECT count(*) FROM drizzle.__drizzle_migrations" -U "$POSTGRES_USER" -d "$POSTGRES_DB")"
+          echo "applied migrations: $applied / expected: $expected"
+          test "$applied" = "$expected"
+          accounts_exists="$(docker compose exec -T postgres psql -tAc "SELECT to_regclass('public.accounts') IS NOT NULL" -U "$POSTGRES_USER" -d "$POSTGRES_DB")"
+          echo "accounts table exists: $accounts_exists"
+          test "$accounts_exists" = "t"
       - name: Wait for PostgreSQL, MinIO and web to become healthy
         run: |
           set -euo pipefail
@@ -275,6 +308,39 @@ jobs:
           set -euo pipefail
           docker compose down
           docker compose up -d
+      - name: Verify migrate is idempotent after restart
+        run: |
+          set -euo pipefail
+          migrate_id="$(docker compose ps -a -q migrate)"
+          test -n "$migrate_id"
+          deadline=$((SECONDS + 120))
+          while true; do
+            status="$(docker inspect --format '{{.State.Status}}' "$migrate_id")"
+            exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$migrate_id")"
+            if [ "$status" = "exited" ] && [ "$exit_code" = "0" ]; then
+              echo "migrate service completed successfully on restart"
+              break
+            fi
+            if [ "$status" = "exited" ] && [ "$exit_code" != "0" ]; then
+              echo "migrate service failed on restart with exit code $exit_code" >&2
+              docker compose logs --no-color migrate >&2 || true
+              exit 1
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "Timed out waiting for migrate service on restart (status: $status, exit: $exit_code)" >&2
+              docker compose logs --no-color migrate >&2 || true
+              exit 1
+            fi
+            sleep 2
+          done
+          docker compose logs --no-color migrate
+          expected="$(grep -c '"tag":' packages/db/drizzle/meta/_journal.json)"
+          applied="$(docker compose exec -T postgres psql -tAc "SELECT count(*) FROM drizzle.__drizzle_migrations" -U "$POSTGRES_USER" -d "$POSTGRES_DB")"
+          echo "applied migrations after restart: $applied / expected: $expected"
+          test "$applied" = "$expected"
+          accounts_exists="$(docker compose exec -T postgres psql -tAc "SELECT to_regclass('public.accounts') IS NOT NULL" -U "$POSTGRES_USER" -d "$POSTGRES_DB")"
+          echo "accounts table exists after restart: $accounts_exists"
+          test "$accounts_exists" = "t"
       - name: Wait for PostgreSQL, MinIO and web to become healthy after restart
         run: |
           set -euo pipefail

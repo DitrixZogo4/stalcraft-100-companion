@@ -13,8 +13,9 @@
 
 - **`postgres`**: `image: postgres:18`; `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` из env с локальными заглушками; порт `127.0.0.1:${POSTGRES_PORT:-5432}:5432` (только localhost); постоянный volume `postgres_data:/var/lib/postgresql` (в официальном образе `postgres:18` проверено: `PGDATA=/var/lib/postgresql/18/docker`, `VOLUME /var/lib/postgresql`); healthcheck `pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"` (`CMD-SHELL`, interval 5s, timeout 5s, retries 12, start_period 5s).
 - **`minio`**: сборка `docker/minio/Dockerfile`; `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD`; порты `127.0.0.1:${MINIO_API_PORT:-9000}:9000` и `127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001` (только localhost); volume `minio_data:/data`; healthcheck `["CMD","curl","-fsS","http://127.0.0.1:9000/minio/health/live"]` (interval 5s, timeout 5s, retries 12, start_period 10s).
-- **`web`**: сборка `Dockerfile` target `web`; `DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}` (хост — имя сервиса `postgres`), `AUTH_SECRET`; порт `127.0.0.1:${WEB_PORT:-3000}:3000` (только localhost); `depends_on: postgres: condition: service_healthy`; healthcheck `node -e "fetch('http://127.0.0.1:3000/api/health')..."`; `init: true`.
-- **`worker`**: сборка `Dockerfile` target `worker`; `DATABASE_URL` (пока не используется скелетом; подготовлен для pg-boss в T-108); `depends_on: postgres: condition: service_healthy`; `init: true`.
+- **`migrate`**: одноразовый сервис, сборка `Dockerfile` target `migrate`; `DATABASE_URL` с хостом `postgres`; `restart: "no"`; `depends_on: postgres: condition: service_healthy`; выполняет `pnpm db:migrate` и завершается с кодом 0 только при успехе.
+- **`web`**: сборка `Dockerfile` target `web`; `DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}` (хост — имя сервиса `postgres`), `AUTH_SECRET`; порт `127.0.0.1:${WEB_PORT:-3000}:3000` (только localhost); `depends_on: postgres: condition: service_healthy` и `migrate: condition: service_completed_successfully`; healthcheck `node -e "fetch('http://127.0.0.1:3000/api/health')..."`; `init: true`.
+- **`worker`**: сборка `Dockerfile` target `worker`; `DATABASE_URL` (пока не используется скелетом; подготовлен для pg-boss в T-108); `depends_on: postgres: condition: service_healthy` (зависимость от `migrate` не добавлялась — скелет worker пока не обращается к БД); `init: true`.
 - **Volumes:** `postgres_data`, `minio_data`. **Сеть:** default Compose network; сервисы обращаются друг к другу по именам `postgres`/`minio`, не через localhost. Внешних брокеров (Redis/RabbitMQ), reverse proxy и production-инфраструктуры нет. Секретов/реальных паролей в репозитории нет — только локальные заглушки (`change-me-local-*`), явно помеченные как не для production.
 
 ### 1.2. Dockerfile'ы и конфигурация сборки
@@ -22,6 +23,7 @@
 - **`Dockerfile`** (root, multi-stage, `# syntax=docker/dockerfile:1.7`):
   - `base`: `node:26.15.0-bookworm-slim`, `npm install --global pnpm@12.29.0`, `PNPM_HOME`, `CI=true`, `NEXT_TELEMETRY_DISABLED=1`;
   - `deps`: копирование `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` и `package.json` всех workspace-пакетов (`apps/web`, `apps/worker`, `packages/{shared,core,db,sources,map,ui}`), затем `pnpm install --frozen-lockfile`;
+  - `migrate`: `COPY . .`, `CMD ["pnpm", "db:migrate"]` — одноразовый раннер миграций для Compose-сервиса `migrate` (workspace-зависимости из `deps` + исходники + `packages/db/drizzle`);
   - `build-web`: `COPY . .` (с учётом `.dockerignore`), `pnpm --filter @stalcraft/web build`;
   - `web`: `node:26.15.0-bookworm-slim`, `NODE_ENV=production`, `PORT=3000`, `HOSTNAME=0.0.0.0`, копирование `.next/standalone` в `/app` и `.next/static` в `/app/apps/web/.next/static`, `USER node`, `CMD ["node","apps/web/server.js"]`;
   - `worker`: `node:26.15.0-bookworm-slim`, копирование `apps/worker/package.json` и `apps/worker/src`, `USER node`, `CMD ["node","apps/worker/src/index.ts"]` (Node 26 исполняет `.ts` нативно; у worker сейчас нет runtime-зависимостей — при добавлении pg-boss в T-108 stage нужно расширить).
@@ -42,8 +44,8 @@
 
 | Файл | Действие | Назначение |
 |---|---|---|
-| `compose.yaml` | создан | Стек `postgres`, `minio`, `web`, `worker`; healthchecks, `depends_on`, volumes, порты (все на `127.0.0.1`), локальные env-заглушки |
-| `Dockerfile` | создан | Multi-stage образы `web` (Next.js standalone) и `worker` (Node.js 26) |
+| `compose.yaml` | создан | Стек `migrate`, `postgres`, `minio`, `web`, `worker`; healthchecks, `depends_on` (`web` ждёт `migrate: service_completed_successfully`), volumes, порты (все на `127.0.0.1`), локальные env-заглушки |
+| `Dockerfile` | создан | Multi-stage образы `migrate` (одноразовый `pnpm db:migrate`), `web` (Next.js standalone) и `worker` (Node.js 26) |
 | `docker/minio/Dockerfile` | создан | Сборка MinIO из официального архива исходников (pinned commit + SHA-256) |
 | `.dockerignore` | создан | Исключение `.env`, `.git`, `node_modules`, `.next` и т. п. из контекста сборки |
 | `.env.example` | изменён | Переменные Docker Compose (локальные заглушки) + пометка «не для production» |
@@ -61,6 +63,13 @@
 
 - **Порты только на localhost:** в `compose.yaml` все опубликованные порты привязаны к `127.0.0.1` (`postgres` 5432, `minio` 9000/9001, `web` 3000); переменные портов и defaults сохранены; внутренняя сеть и адресация сервисов не менялись. Проверено `docker compose config` — `host_ip: 127.0.0.1` у всех четырёх портов.
 - **Docker Compose smoke job в CI:** добавлен job `docker-smoke` (см. §1.2/§1.3); существующие jobs и проверки не менялись/не ослаблялись. Локально проверены `yaml-lint` и `actionlint 1.7.12` (без замечаний), `docker compose config --quiet`.
+
+### 1.5. Исправление падения `docker-smoke` (автоматические миграции)
+
+- **Причина:** в свежей БД не было таблицы `accounts` — `GET /login` возвращал 500 (`PostgreSQL error 42P01`), т.к. миграции при первом запуске Compose не применялись (run 49890390154).
+- **Решение:** добавлен одноразовый сервис `migrate` (Dockerfile target `migrate`, `CMD ["pnpm","db:migrate"]`, `DATABASE_URL` с хостом `postgres`, `depends_on: postgres: service_healthy`, `restart: "no"`), а `web` зависит от `migrate: condition: service_completed_successfully` (плюс `postgres: service_healthy`). Миграции не запускаются внутри `web` и не выполняются параллельно. `worker` зависимость от `migrate` не добавлена: скелет worker пока не использует БД/миграции (T-108).
+- **Smoke test:** добавлены ожидание завершения `migrate` (exit 0), проверка `public.accounts` и `appliedMigrations == числу записей _journal.json`; после `down` без `-v` + `up -d` снова проверяются успешный `migrate` и идемпотентность (число миграций не изменилось, `accounts` существует), затем persistence PostgreSQL/MinIO; существующие проверки worker, S3 PUT/GET, `/api/health`, `/login` сохранены.
+- **Локальная проверка:** на чистой PostgreSQL 18.7 `pnpm db:migrate` дважды → `appliedMigrations: 12` оба раза, 12 записей / 12 уникальных `created_at`, `accounts` существует; `docker compose config` подтверждает `migrate` и `depends_on: migrate: service_completed_successfully` у `web`.
 
 ## 3. Какие решения приняты
 
@@ -81,12 +90,14 @@
 | `docker-compose.exe -f compose.yaml config --quiet` (standalone Docker Compose v5.8.1) | ✅ exit 0 |
 | `docker-compose.exe -f compose.yaml config` (полный рендер) | ✅ 4 сервиса, volumes, healthchecks, `depends_on`, `DATABASE_URL` с хостом `postgres`, порты и env-подстановки корректны |
 | `docker-compose.exe --env-file .env.example -f compose.yaml config --quiet` | ✅ exit 0 |
+| `docker compose config` — сервис `migrate` и зависимости | ✅ `migrate` с `DATABASE_URL` host `postgres`, `depends_on: postgres: service_healthy`; `web` зависит от `migrate: service_completed_successfully` и `postgres: service_healthy`; `worker` — только `postgres: service_healthy` |
 | `docker compose config` — проверка `host_ip` портов | ✅ все 4 порта (`postgres` 5432, `minio` 9000/9001, `web` 3000) имеют `host_ip: 127.0.0.1`; переменные и defaults сохранены |
 | `npx --yes yaml-lint compose.yaml .github/workflows/ci.yml` | ✅ «YAML Lint successful» |
 | `actionlint 1.7.12` по `.github/workflows/ci.yml` | ✅ exit 0, замечаний нет |
 | Docker Hub API: `node:26.15.0-bookworm-slim`, `golang:1.24.8-alpine`, `alpine:3.22`, `postgres:18` | ✅ теги существуют; у `postgres:18` проверены `PGDATA=/var/lib/postgresql/18/docker`, `VOLUME /var/lib/postgresql` |
 | Архив MinIO `github.com/minio/minio/archive/9e49d5e7….tar.gz` | ✅ доступен (24 МБ), SHA-256 `45521908307306e925c98d629e1c17d78c8b72b6ee242b1bfb1409f7d8ee5841` |
 | Сборка MinIO из исходников + S3 smoke (локально) | ✅ Go 1.24.8 + архив `9e49d5e7…` + `CGO_ENABLED=0 go build -tags kqueue -trimpath -ldflags "-s -w"` (≈4 мин 47 с на Windows); MinIO запущен, `/minio/health/live` OK, `curl --aws-sigv4 "aws:amz:us-east-1:s3"`: PUT bucket → 200, PUT object → 200, GET object → `minio-smoke-persisted` |
+| Идемпотентность миграций (локально) | чистая БД `stalcraft_migrate_test` (PostgreSQL 18.7): `pnpm db:migrate` дважды + проверка `drizzle.__drizzle_migrations` и `public.accounts` | ✅ оба запуска `appliedMigrations: 12`; 12 записей / 12 уникальных `created_at`; `accounts` существует |
 | `pnpm typecheck` | ✅ exit 0, все пакеты |
 | `pnpm build` | ✅ «Compiled successfully»; маршруты `/`, `/login`, `/api/auth/{login,logout,me}`, `/api/health`; `Proxy`; создаётся `.next/standalone` |
 | Локальный standalone web: `node apps/web/.next/standalone/apps/web/server.js` (env `PORT=3106`, `DATABASE_URL` на PostgreSQL 18.7, `AUTH_SECRET`) | ✅ `GET /api/health` → `200`, `Cache-Control: no-store`, `{"status":"ok"}`; `GET /login` → `200` |
