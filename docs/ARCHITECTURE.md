@@ -60,7 +60,7 @@
 | Аутентификация | **Email + пароль** (Argon2id), серверные сессии; доступ приватный | — | MVP: один владелец; **Passkey в v1 не поддерживается** (перенесён в будущий этап, ADR-0027) |
 | Поиск | PostgreSQL FTS (русский) | — | Достаточно для объёма; pgvector — опционально позже |
 | Тесты | Vitest 5.1.x, Playwright 1.66.x | — | Unit/contract/integration/data-quality/immutability/E2E |
-| CI/CD | GitHub Actions: lint → typecheck → test → build → migrate-check | — | Проверки до ревью PR |
+| CI/CD | GitHub Actions: `.github/workflows/ci.yml` (typecheck + build, migrate-check на PostgreSQL 18, тесты на PostgreSQL 18); lint подключается после настройки ESLint/Prettier в T-108 | — | Проверки до ревью PR |
 
 **Политика версий:** точные версии фиксируются в `pnpm-lock.yaml`; обновления — через Renovate/Dependabot и PR с зелёным CI; ежеквартальный пересмотр версий и официальных сроков поддержки. **Совместимость связки Node.js 26.15.0 / Next.js 16.5.2 / React 19.3.1 / TypeScript 6.0.3 подтверждена на этапе 1 (T-109):** `next dev` (HTTP 200), `next build` и `typecheck` завершились успешно.
 
