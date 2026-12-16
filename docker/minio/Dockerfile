@@ -21,7 +21,7 @@ RUN curl -fsSL "https://github.com/minio/minio/archive/${MINIO_COMMIT}.tar.gz" -
     && rm /tmp/minio.tar.gz
 
 ENV CGO_ENABLED=0
-RUN go build -tags kqueue -trimpath -ldflags "-s -w" -o /out/minio .
+RUN mkdir -p /out && go build -tags kqueue -trimpath -ldflags "-s -w" -o /out/minio .
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates curl
