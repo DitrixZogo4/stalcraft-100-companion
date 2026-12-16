@@ -5,7 +5,7 @@
 **Дата:** 2026-12-17 (этап 1 — тестовая инфраструктура, T-107)
 **Этап:** 1 — каркас проекта, приватный доступ, CI и тесты (T-101, T-109, T-102, T-103, T-104, T-105, T-106 объединены в `main`; T-107 — на ревью; T-108 впереди)
 **Ветка:** `feat/step-1-testing-infrastructure` (от `main` `63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2`)
-**Pull Request:** PR T-107 → `main` (открыт, ожидает ревью ChatGPT; не смержен)
+**Pull Request:** [#8](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/8) — `feat/step-1-testing-infrastructure` → `main` (открыт, ожидает ревью ChatGPT; не смержен)
 
 ## 1. Состояние `main`
 
@@ -106,16 +106,16 @@
 | Unit без БД | `env -u DATABASE_URL -u TEST_DATABASE_URL pnpm test:unit` | ✅ **34/34** (24 core + 10 web) |
 | Integration | `pnpm test:integration` | ✅ **87/87** (57 db + 12 core + 18 web) на PostgreSQL 18.7 |
 | E2E | `pnpm test:e2e` | ✅ **6/6** тестов (8 сценариев), Chromium |
-| Полный набор | `pnpm test` | ✅ **34 unit + 87 integration + 6 E2E** |
+| Полный набор | `pnpm test` | ⚠️ unit **34/34**, integration **87/87**; E2E в объединённом локальном прогоне упёрся в sandbox-хук удаления trace-файлов (не ошибка тестов). Отдельные `pnpm test:e2e` и `playwright test --trace off` — **6/6**; в CI все jobs успешны |
 | Повторный запуск | повторные прогоны E2E/integration | ✅ подготовка БД пересоздаёт схему; результаты не зависят от остатков |
 | `db:check` / drift | `pnpm db:check`, `pnpm --filter @stalcraft/db generate` | ✅ без изменений миграций |
 | YAML / workflow | `npx yaml-lint .github/workflows/ci.yml compose.yaml`, `actionlint 1.7.12` | ✅ без замечаний |
 | `main` | GitHub API | ✅ `63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2` (merge PR #7) |
-| GitHub Actions по ветке T-107 | — | ⏳ запускается после push; результаты фиксируются в PR |
+| GitHub Actions (PR #8) | run [49917346522](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/49917346522) | ✅ все 6 jobs успешны с первого запуска: `typecheck-build`, `unit` (24 + 10), `integration` (57 + 12 + 18), `e2e` (6 passed; Chromium установлен с `--with-deps`, БД `stalcraft_e2e_test`, 12 миграций), `migrate-check`, `docker-smoke` |
 
 ### Не проверено локально / ограничения
 
-- Установка системных зависимостей Playwright (`--with-deps`) и запуск Chromium в Linux (ubuntu-latest) — только в CI job `e2e`.
+- Установка Playwright с `--with-deps` и запуск Chromium в Linux подтверждены в CI job `e2e` (run 49917346522, 6 passed).
 - Docker-демона локально нет; job `docker-smoke` не менялся и ранее подтверждён в GitHub Actions.
 - Игровых модулей ещё нет — E2E покрывает только существующий функционал (вход/выход/защита маршрутов/health).
 

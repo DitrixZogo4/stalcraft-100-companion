@@ -2,7 +2,7 @@
 
 **Дата обновления:** 2026-12-17 (этап 1 — тестовая инфраструктура, T-107)
 **Текущий этап:** 1 — каркас проекта, приватный доступ, CI и тесты
-**Ветка:** `feat/step-1-testing-infrastructure` (от `main` `63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2`) → PR в `main` (открыт, ожидает ревью ChatGPT; не смержен)
+**Ветка:** `feat/step-1-testing-infrastructure` (от `main` `63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2`) → PR [#8](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/8) в `main` (открыт, ожидает ревью ChatGPT; не смержен)
 **Статус архитектуры:** ✅ ревизия 4 утверждена владельцем; ADR-0014…ADR-0028 и ADR-0030…ADR-0033 — `accepted`; PR #1 объединён (`b31fd4c156`), PR #2 объединён (`afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`), PR #3 объединён (`2f0d9c5aa427c4834a75d703a377cfe2d923012d`), PR #4 объединён (`9a073b53f4aa9671b19452ca2f8d033eb865a9dc`), PR #5 объединён (`781a6d0f7e81f15d9578c38368efa53923dc3d6f`), PR #6 объединён (`d8afdf4b2dcb94a1d218557ad0c2c544c4b30872`), PR #7 объединён (`63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2`). ADR-0034 остаётся `proposed` до отдельного решения владельца.
 
 ## Сводка
@@ -95,15 +95,16 @@
 | Unit без БД | `env -u DATABASE_URL -u TEST_DATABASE_URL pnpm test:unit` | ✅ **34/34** (24 core + 10 web) |
 | Integration | `pnpm test:integration` | ✅ **87/87** (57 db + 12 core + 18 web) на PostgreSQL 18.7 |
 | E2E | `pnpm test:e2e` | ✅ **6/6** тестов (8 сценариев), Chromium |
-| Полный набор | `pnpm test` | ✅ **34 unit + 87 integration + 6 E2E** |
+| Полный набор | `pnpm test` | ⚠️ unit **34/34** и integration **87/87** прошли; E2E в объединённом локальном прогоне упёрся в sandbox-хук удаления временных trace-файлов (не ошибка тестов). Отдельные `pnpm test:e2e` и `playwright test --trace off` — **6/6**; в CI все jobs, включая `e2e`, успешны |
 | Повторный запуск | повторные прогоны E2E и integration на той же БД | ✅ подготовка БД каждый раз пересоздаёт схему; результаты не зависят от остатков |
 | `db:check` / drift | `pnpm db:check`, `pnpm --filter @stalcraft/db generate` | ✅ миграции не менялись, дрейфа нет |
 | YAML / workflow | `npx yaml-lint`, `actionlint 1.7.12` | ✅ без замечаний |
 | `main` не изменялся | GitHub API | ✅ head `main` = `63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2` (merge PR #7) |
+| GitHub Actions (PR #8) | run [49917346522](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/49917346522) | ✅ все 6 jobs успешны с первого запуска: `Typecheck and build`, `Unit tests (no database)` (24 + 10), `Integration tests (PostgreSQL 18)` (57 + 12 + 18), `E2E tests (Playwright + PostgreSQL 18)` (6 passed; Chromium с `--with-deps`, БД `stalcraft_e2e_test`, 12 миграций), `Migrations check (PostgreSQL 18)`, `Docker Compose smoke test` |
 
 ### Ограничения и что не проверено локально
 
-- **Playwright устанавливался локально только Chromium (Windows).** Установка системных зависимостей (`--with-deps`) и запуск Chromium в Linux-окружении GitHub Actions проверяются только в CI.
+- **Playwright локально ставился только Chromium под Windows;** установка с `--with-deps` и запуск Chromium в Linux подтверждены в CI job `e2e` (run 49917346522, 6 passed).
 - **Нет Docker-демона** — `docker-smoke` в этой задаче не менялся; его успешность подтверждена ранее в GitHub Actions (run 49904310839, attempt 2).
 - **E2E покрывает только существующий функционал** (вход/выход/защита маршрутов/health); игровых модулей, карты, гайдов, заданий, диалогов, чек-листов и наград ещё нет — E2E-сценарии для них появятся вместе с реализацией.
 - **Поведение редиректов Next.js на `localhost`** зафиксировано выше; E2E использует `localhost`, как и реальный пользователь.
