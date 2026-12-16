@@ -50,7 +50,7 @@ pnpm typecheck          # tsc --noEmit во всех пакетах (pnpm -r --i
 
 ## Стек (проверено 2026-12-16)
 
-- **Runtime:** Node.js 26 LTS (запасной совместимый вариант — Node.js 24 LTS)
+- **Runtime:** Node.js 26.15.x LTS — текущая поддерживаемая линия проекта (`engines.node >= 26.15.0 <27`, зафиксировано в `.nvmrc`/`.node-version`; Node.js 24 текущей конфигурацией не поддерживается)
 - **Приложение:** Next.js 16 Active LTS (16.5.x), React 19, TypeScript 6.0.3 (совместимость с Next.js 16.5.2 подтверждена проверками T-109: `next dev`, `next build`, `typecheck`; переход на TS 7 — только отдельным решением после проверки), Tailwind CSS 4
 - **Данные:** PostgreSQL 18, Drizzle ORM, pg-boss (единственная очередь — на PostgreSQL), S3-совместимое хранилище
 - **Карта:** MapLibre GL JS (движок), источник карты — отдельная сущность с лицензией и атрибуцией
