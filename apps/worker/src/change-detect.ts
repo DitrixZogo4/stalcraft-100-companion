@@ -101,11 +101,20 @@ export interface ChangeDetectStats {
  *   proves text changed; game impact is not guessed), plus one `review_items`
  *   row per claim linked to the source via `claim_sources`.
  *
- * A transaction-scoped advisory lock keyed by source serializes concurrent
- * detection for the same source; the unique indexes on `change_events`
- * (snapshot_id) and on `review_items` (entity, change_event_id) keep
- * redelivery and concurrency idempotent. `detected_at` is the snapshot's
- * `fetched_at`, so out-of-order processing still yields chronological events.
+ * Ordering under parallel polling: `source_monitor` holds a shared PostgreSQL
+ * advisory lock on `(hashtext('stalcraft.source_order'), hashtext(sourceId))`
+ * from before the HTTP fetch until after its snapshot transaction commits.
+ * This transaction takes the matching exclusive advisory lock before selecting
+ * the previous snapshot, so it waits until every in-flight poll of the same
+ * source has committed or failed. By then every snapshot with an earlier
+ * `fetched_at` is already stored, and the previous-snapshot query
+ * `(fetched_at, id)` always finds the true predecessor regardless of the
+ * completion order of parallel HTTP/S3 operations and pg-boss delivery. The
+ * exclusive lock also serializes concurrent detection for the same source; the
+ * unique indexes on `change_events` (snapshot_id) and on `review_items`
+ * (entity, change_event_id) keep redelivery and concurrency idempotent.
+ * `detected_at` remains the snapshot's `fetched_at`, so out-of-order detection
+ * delivery still yields chronological events.
  */
 export function createChangeDetectDefinition(
   deps: ChangeDetectDeps,
@@ -120,9 +129,13 @@ export function createChangeDetectDefinition(
     shouldRetry: shouldRetryChangeDetectError,
     async execute(data, context) {
       return client.db.transaction(async (tx) => {
-        // Serialize change detection per source for the duration of the transaction.
+        // Serialize change detection per source for the duration of the
+        // transaction AND wait for all in-flight source_monitor polls of this
+        // source (shared holders of the same key) to finish, so every snapshot
+        // with an earlier fetched_at is committed before choosing the previous
+        // snapshot.
         await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtext('stalcraft.change_detect'), hashtext(${data.sourceId}::text))`,
+          sql`select pg_advisory_xact_lock(hashtext('stalcraft.source_order'), hashtext(${data.sourceId}::text))`,
         );
 
         const [snapshot] = await tx

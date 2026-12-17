@@ -37,6 +37,37 @@ const BASE_TIME = new Date("2026-12-17T10:00:00.000Z");
 const at = (minutes: number): Date => new Date(BASE_TIME.getTime() + minutes * 60_000);
 const SENSITIVE_MARKER = "T702_SENSITIVE_RAW_BODY_MARKER";
 
+interface Deferred {
+  readonly promise: Promise<void>;
+  readonly resolve: () => void;
+}
+
+function deferred(): Deferred {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function withTimeout(promise: Promise<void>, ms: number, label: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out after ${ms} ms waiting for ${label}`));
+    }, ms);
+    promise.then(
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
 interface EventRow extends Record<string, unknown> {
   id: string;
   source_id: string;
@@ -1172,6 +1203,474 @@ describe("T-702 change detection and review items on PostgreSQL 18", () => {
         [repeatSnapshotId],
       );
       expect(repeatJob).toMatchObject({ name: "change_detect", state: "created" });
+    } finally {
+      await boss.stop({ graceful: true, timeout: 5000, close: true }).catch(() => {});
+      if (fixture) {
+        await fixture.close();
+        fixture = null;
+      }
+      await dropPgBossSchema(client).catch(() => {});
+    }
+  });
+
+  it("orders change_events by fetched_at across parallel polls with delayed S3 uploads", async () => {
+    const config = createWorkerConfig();
+    const boss = createPgBoss(config);
+    await boss.start();
+    await boss.createQueue(SOURCE_MONITOR_QUEUE, SOURCE_MONITOR_QUEUE_OPTIONS);
+    await boss.createQueue(CHANGE_DETECT_QUEUE, CHANGE_DETECT_QUEUE_OPTIONS);
+
+    const clientA = await createTestClient();
+    const clientB = await createTestClient();
+    const { logger, logs } = createCapturingLogger();
+    const storageObjects = new Map<string, Buffer>();
+    let putHook: ((body: Buffer) => Promise<void>) | null = null;
+    const storage: SnapshotStorage = {
+      async putObject(key, body) {
+        if (putHook) {
+          await putHook(body);
+        }
+        storageObjects.set(key, body);
+      },
+      async getObject(key) {
+        const value = storageObjects.get(key);
+        if (!value) {
+          throw new Error(`missing test object ${key}`);
+        }
+        return value;
+      },
+    };
+    let currentNow = at(0);
+    const runtime = createAdapterRuntime({
+      http: { allowPrivateNetwork: true, rateLimitPerMinute: 600 },
+      now: () => currentNow,
+    });
+    const pendingBodies: string[] = [];
+    fixture = await startFixtureServer((_request, response) => {
+      const body = pendingBodies.shift();
+      if (body === undefined) {
+        response.writeHead(500, { "content-type": "text/plain" });
+        response.end("no fixture body");
+        return;
+      }
+      response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      response.end(body);
+    });
+    const registry = createSourceAdapterRegistry();
+    const releases: Deferred[] = [];
+
+    async function expectBlocked(promise: Promise<void>, label: string): Promise<void> {
+      const outcome = await Promise.race([
+        promise.then(() => "settled" as const),
+        new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 250)),
+      ]);
+      expect(outcome, `${label} must stay blocked until the source order lock is released`).toBe(
+        "pending",
+      );
+    }
+
+    async function runScenario(input: {
+      readonly label: string;
+      readonly earlierBody: string;
+      readonly laterBody: string;
+      readonly earlierJobId: string;
+      readonly laterJobId: string;
+      /** true: earlier snapshot commits first (later PUT delayed); false: later commits first (earlier PUT delayed). */
+      readonly earlierCommitsFirst: boolean;
+    }): Promise<void> {
+      const source = await insertTestSource(client, {
+        code: `t702_order_${input.label}`,
+        url: `${fixture!.url}/order/${input.label}`,
+        scheduleCron: "*/5 * * * *",
+      });
+      const claimId = await createClaim();
+      await linkClaimToSource(claimId, source.sourceId, null);
+      pendingBodies.push(input.earlierBody, input.laterBody);
+      const earlierRaw = Buffer.from(input.earlierBody, "utf8");
+      const laterRaw = Buffer.from(input.laterBody, "utf8");
+
+      const earlierReachedPut = deferred();
+      const laterReachedPut = deferred();
+      const releaseEarlier = deferred();
+      const releaseLater = deferred();
+      releases.push(releaseEarlier, releaseLater);
+      putHook = async (body) => {
+        if (body.equals(earlierRaw)) {
+          earlierReachedPut.resolve();
+          await releaseEarlier.promise;
+          return;
+        }
+        if (body.equals(laterRaw)) {
+          laterReachedPut.resolve();
+          if (input.earlierCommitsFirst) {
+            await releaseLater.promise;
+          }
+        }
+      };
+
+      const definitionA = createSourceMonitorDefinition({
+        client: clientA,
+        storage,
+        boss,
+        logger,
+        runtime,
+        registry,
+      });
+      const definitionB = createSourceMonitorDefinition({
+        client: clientB,
+        storage,
+        boss,
+        logger,
+        runtime,
+        registry,
+      });
+      const detectDefinitionA = createChangeDetectDefinition({ client: clientA, logger });
+      const detectDefinitionB = createChangeDetectDefinition({ client: clientB, logger });
+      const data = { monitorJobId: source.monitorJobId, sourceId: source.sourceId };
+
+      currentNow = at(0);
+      const earlierPoll = processTrackedJob(clientA, logger, definitionA, {
+        id: input.earlierJobId,
+        data,
+        retryCount: 0,
+      });
+      void earlierPoll.catch(() => {});
+      await withTimeout(earlierReachedPut.promise, 10_000, `${input.label}: earlier S3 PUT`);
+
+      currentNow = at(10);
+      const laterPoll = processTrackedJob(clientB, logger, definitionB, {
+        id: input.laterJobId,
+        data,
+        retryCount: 0,
+      });
+      void laterPoll.catch(() => {});
+      await withTimeout(laterReachedPut.promise, 10_000, `${input.label}: later S3 PUT`);
+
+      // Both polls are in flight (earlier fetched_at = at(0), later = at(10)),
+      // each holding the shared per-source ordering lock on its own DB session.
+      let firstDetect: Promise<void>;
+      if (input.earlierCommitsFirst) {
+        releaseEarlier.resolve();
+        await earlierPoll;
+        const snapshots = await q<{ id: string; fetched_at: Date }>(
+          "select id, fetched_at from source_snapshots where source_id = $1 order by fetched_at asc",
+          [source.sourceId],
+        );
+        expect(snapshots).toHaveLength(1);
+        expect(snapshots[0]!.fetched_at.toISOString()).toBe(at(0).toISOString());
+        // Detection for the earlier snapshot must wait for the later in-flight
+        // poll (which still holds the shared lock) before choosing its predecessor.
+        firstDetect = processTrackedJob(clientA, logger, detectDefinitionA, {
+          id: snapshots[0]!.id,
+          data: { snapshotId: snapshots[0]!.id, sourceId: source.sourceId },
+          retryCount: 0,
+        });
+        void firstDetect.catch(() => {});
+        await waitFor(async () => {
+          const runs = await listJobRuns(client, snapshots[0]!.id);
+          return runs.some((run) => run.status === "running") ? runs : null;
+        });
+        await expectBlocked(firstDetect, `${input.label}: earlier change_detect`);
+        expect(await listEvents(source.sourceId)).toHaveLength(0);
+        releaseLater.resolve();
+        await laterPoll;
+      } else {
+        await laterPoll;
+        const snapshots = await q<{ id: string; fetched_at: Date }>(
+          "select id, fetched_at from source_snapshots where source_id = $1 order by fetched_at asc",
+          [source.sourceId],
+        );
+        expect(snapshots).toHaveLength(1);
+        expect(snapshots[0]!.fetched_at.toISOString()).toBe(at(10).toISOString());
+        firstDetect = processTrackedJob(clientB, logger, detectDefinitionB, {
+          id: snapshots[0]!.id,
+          data: { snapshotId: snapshots[0]!.id, sourceId: source.sourceId },
+          retryCount: 0,
+        });
+        void firstDetect.catch(() => {});
+        await waitFor(async () => {
+          const runs = await listJobRuns(client, snapshots[0]!.id);
+          return runs.some((run) => run.status === "running") ? runs : null;
+        });
+        await expectBlocked(firstDetect, `${input.label}: later change_detect`);
+        expect(await listEvents(source.sourceId)).toHaveLength(0);
+        releaseEarlier.resolve();
+        await earlierPoll;
+      }
+      await firstDetect;
+
+      const finalSnapshots = await q<{ id: string; fetched_at: Date }>(
+        "select id, fetched_at from source_snapshots where source_id = $1 order by fetched_at asc",
+        [source.sourceId],
+      );
+      expect(finalSnapshots).toHaveLength(2);
+      const [earlierSnapshot, laterSnapshot] = finalSnapshots;
+      expect(earlierSnapshot!.fetched_at.toISOString()).toBe(at(0).toISOString());
+      expect(laterSnapshot!.fetched_at.toISOString()).toBe(at(10).toISOString());
+
+      // Deliver the remaining detection job after both snapshots are committed.
+      if (input.earlierCommitsFirst) {
+        await runDetect({
+          id: laterSnapshot!.id,
+          snapshotId: laterSnapshot!.id,
+          sourceId: source.sourceId,
+        });
+      } else {
+        await runDetect({
+          id: earlierSnapshot!.id,
+          snapshotId: earlierSnapshot!.id,
+          sourceId: source.sourceId,
+        });
+      }
+
+      const events = await listEvents(source.sourceId);
+      expect(events).toHaveLength(1);
+      const [event] = events;
+      expect(event!.snapshot_id).toBe(laterSnapshot!.id);
+      expect(event!.previous_snapshot_id).toBe(earlierSnapshot!.id);
+      expect(event!.detected_at.toISOString()).toBe(at(10).toISOString());
+      expect(event!.diff).toMatchObject({
+        changeType: "modified",
+        summary: { addedLines: 1, removedLines: 1 },
+      });
+      const reviewItems = await listReviewItems(event!.id);
+      expect(reviewItems).toHaveLength(1);
+      expect(reviewItems[0]!.claim_id).toBe(claimId);
+
+      const earlierRuns = await listJobRuns(client, earlierSnapshot!.id);
+      expect(earlierRuns.some((run) => run.stats.baseline === true)).toBe(true);
+      const laterRuns = await listJobRuns(client, laterSnapshot!.id);
+      expect(laterRuns.every((run) => run.status === "ok")).toBe(true);
+      expect(
+        laterRuns.some(
+          (run) =>
+            run.stats.previousSnapshotId === earlierSnapshot!.id && run.stats.changed === true,
+        ),
+      ).toBe(true);
+      putHook = null;
+    }
+
+    try {
+      await runScenario({
+        label: "later_first",
+        earlierBody: "order fixture v1\r\n",
+        laterBody: "order fixture v2\r\n",
+        earlierJobId: "0a0a0a0a-0000-7000-8000-000000000001",
+        laterJobId: "0a0a0a0a-0000-7000-8000-000000000002",
+        earlierCommitsFirst: false,
+      });
+      await runScenario({
+        label: "earlier_first",
+        earlierBody: "order fixture second case v1\r\n",
+        laterBody: "order fixture second case v2\r\n",
+        earlierJobId: "0a0a0a0a-0000-7000-8000-000000000003",
+        laterJobId: "0a0a0a0a-0000-7000-8000-000000000004",
+        earlierCommitsFirst: true,
+      });
+      expect(logs.some((entry) => entry.record.event === "change_detected")).toBe(true);
+    } finally {
+      putHook = null;
+      for (const release of releases) {
+        release.resolve();
+      }
+      await boss.stop({ graceful: true, timeout: 5000, close: true }).catch(() => {});
+      if (fixture) {
+        await fixture.close();
+        fixture = null;
+      }
+      await closeDbClient(clientA).catch(() => {});
+      await closeDbClient(clientB).catch(() => {});
+      await dropPgBossSchema(client).catch(() => {});
+    }
+  });
+
+  it("recovers a terminally failed change_detect job on a repeated source_monitor poll", async () => {
+    const config = createWorkerConfig();
+    const boss = createPgBoss(config);
+    await boss.start();
+    await boss.createQueue(SOURCE_MONITOR_QUEUE, SOURCE_MONITOR_QUEUE_OPTIONS);
+    await boss.createQueue(CHANGE_DETECT_QUEUE, CHANGE_DETECT_QUEUE_OPTIONS);
+
+    const storageObjects = new Map<string, Buffer>();
+    const storage: SnapshotStorage = {
+      async putObject(key, body) {
+        storageObjects.set(key, body);
+      },
+      async getObject(key) {
+        const value = storageObjects.get(key);
+        if (!value) {
+          throw new Error(`missing test object ${key}`);
+        }
+        return value;
+      },
+    };
+    let requestCount = 0;
+    fixture = await startFixtureServer((_request, response) => {
+      requestCount += 1;
+      response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+      response.end(
+        requestCount === 1
+          ? "T702 failed job base line\r\n"
+          : `T702 failed job ${SENSITIVE_MARKER} changed line\r\n`,
+      );
+    });
+    const { logger, logs } = createCapturingLogger();
+    const runtime = createLoopbackRuntime();
+    const registry = createSourceAdapterRegistry();
+    const definition = createSourceMonitorDefinition({
+      client,
+      storage,
+      boss,
+      logger,
+      runtime,
+      registry,
+    });
+    const source = await insertTestSource(client, {
+      code: "t702_sm_failed_job",
+      url: `${fixture.url}/failed-job`,
+      scheduleCron: "*/5 * * * *",
+    });
+    const claimId = await createClaim();
+    const data = { monitorJobId: source.monitorJobId, sourceId: source.sourceId };
+    const pollJobId = "0b0b0b0b-0000-7000-8000-000000000001";
+    const poll2JobId = "0b0b0b0b-0000-7000-8000-000000000002";
+
+    try {
+      // Poll 1: baseline snapshot S0 with its change_detect job.
+      await processTrackedJob(client, logger, definition, { id: pollJobId, data, retryCount: 0 });
+      const [s0] = await q<{ id: string }>(
+        "select id from source_snapshots where source_id = $1 order by fetched_at asc",
+        [source.sourceId],
+      );
+      expect(s0).toBeDefined();
+      await linkClaimToSource(claimId, source.sourceId, s0!.id);
+      await runDetect({ id: s0!.id, snapshotId: s0!.id, sourceId: source.sourceId });
+
+      // Poll 2 (new logical poll) creates snapshot S1 and its deterministic job.
+      await processTrackedJob(client, logger, definition, { id: poll2JobId, data, retryCount: 0 });
+      const snapshots = await q<{ id: string }>(
+        "select id from source_snapshots where source_id = $1 order by fetched_at asc",
+        [source.sourceId],
+      );
+      expect(snapshots).toHaveLength(2);
+      const s1Id = snapshots[1]!.id;
+      const jobState = async () =>
+        q1<{ state: string; retry_limit: number; retry_count: number }>(
+          "select state, retry_limit, retry_count from pgboss.job where name = $1 and id::text = $2",
+          [CHANGE_DETECT_QUEUE, s1Id],
+        );
+      expect(await jobState()).toMatchObject({
+        state: "created",
+        retry_limit: CHANGE_DETECT_QUEUE_OPTIONS.retryLimit,
+      });
+
+      // Repeated source_monitor while the job is queued: existing job is sufficient.
+      await processTrackedJob(client, logger, definition, { id: poll2JobId, data, retryCount: 1 });
+      let poll2Runs = await listJobRuns(client, poll2JobId);
+      expect(poll2Runs).toHaveLength(2);
+      expect(poll2Runs[1]!.stats).toMatchObject({
+        duplicate: true,
+        snapshotId: s1Id,
+        changeDetectQueueJobId: s1Id,
+        changeDetectJobState: "created",
+      });
+      expect(poll2Runs[1]!.stats.changeDetectJobRequeued).toBeUndefined();
+      expect((await jobState()).state).toBe("created");
+
+      // Repeated source_monitor while the job is active: still sufficient, no requeue.
+      await q(
+        "update pgboss.job set state = 'active', started_on = now() where name = $1 and id::text = $2",
+        [CHANGE_DETECT_QUEUE, s1Id],
+      );
+      await processTrackedJob(client, logger, definition, { id: poll2JobId, data, retryCount: 2 });
+      poll2Runs = await listJobRuns(client, poll2JobId);
+      expect(poll2Runs).toHaveLength(3);
+      expect(poll2Runs[2]!.stats).toMatchObject({
+        duplicate: true,
+        snapshotId: s1Id,
+        changeDetectQueueJobId: s1Id,
+        changeDetectJobState: "active",
+      });
+      expect(poll2Runs[2]!.stats.changeDetectJobRequeued).toBeUndefined();
+
+      // Simulate a terminally failed detection job (retries exhausted in pg-boss).
+      await q(
+        "update pgboss.job set state = 'failed', completed_on = now() where name = $1 and id::text = $2",
+        [CHANGE_DETECT_QUEUE, s1Id],
+      );
+      expect((await jobState()).state).toBe("failed");
+
+      // Repeated source_monitor detects the failed job and re-queues it via boss.retry().
+      await processTrackedJob(client, logger, definition, { id: poll2JobId, data, retryCount: 3 });
+      poll2Runs = await listJobRuns(client, poll2JobId);
+      expect(poll2Runs).toHaveLength(4);
+      expect(poll2Runs[3]!.stats).toMatchObject({
+        duplicate: true,
+        snapshotId: s1Id,
+        changeDetectQueueJobId: s1Id,
+        changeDetectJobState: "failed",
+        changeDetectJobRequeued: true,
+      });
+      const retried = await jobState();
+      expect(retried.state).toBe("retry");
+      expect(retried.retry_limit).toBe(CHANGE_DETECT_QUEUE_OPTIONS.retryLimit + 1);
+      const retriedLog = logs.find((entry) => entry.record.event === "change_detect_job_retried");
+      expect(retriedLog?.record).toMatchObject({
+        sourceId: source.sourceId,
+        snapshotId: s1Id,
+        queueJobId: s1Id,
+        previousState: "failed",
+      });
+
+      // Repeated poll while the job is pending retry: sufficient, no extra retry.
+      await processTrackedJob(client, logger, definition, { id: poll2JobId, data, retryCount: 4 });
+      poll2Runs = await listJobRuns(client, poll2JobId);
+      expect(poll2Runs[4]!.stats).toMatchObject({
+        duplicate: true,
+        snapshotId: s1Id,
+        changeDetectQueueJobId: s1Id,
+        changeDetectJobState: "retry",
+      });
+      expect(poll2Runs[4]!.stats.changeDetectJobRequeued).toBeUndefined();
+
+      // Process the retried detection job; redelivery must not duplicate events or review items.
+      await runDetect({ id: s1Id, snapshotId: s1Id, sourceId: source.sourceId, retryCount: 0 });
+      await runDetect({ id: s1Id, snapshotId: s1Id, sourceId: source.sourceId, retryCount: 1 });
+      const events = await listEvents(source.sourceId);
+      expect(events).toHaveLength(1);
+      expect(events[0]!.snapshot_id).toBe(s1Id);
+      expect(events[0]!.previous_snapshot_id).toBe(s0!.id);
+      expect(await listReviewItems(events[0]!.id)).toHaveLength(1);
+      const detectRuns = await listJobRuns(client, s1Id);
+      expect(detectRuns).toHaveLength(2);
+      expect(detectRuns.map((run) => run.status)).toEqual(["ok", "ok"]);
+      expect(detectRuns.filter((run) => run.stats.duplicate === true)).toHaveLength(1);
+
+      // Simulate pg-boss completion; repeated poll sees a completed job (no requeue).
+      await q(
+        "update pgboss.job set state = 'completed', completed_on = now() where name = $1 and id::text = $2",
+        [CHANGE_DETECT_QUEUE, s1Id],
+      );
+      await processTrackedJob(client, logger, definition, { id: poll2JobId, data, retryCount: 5 });
+      poll2Runs = await listJobRuns(client, poll2JobId);
+      expect(poll2Runs).toHaveLength(6);
+      expect(poll2Runs[5]!.stats).toMatchObject({
+        duplicate: true,
+        snapshotId: s1Id,
+        changeDetectQueueJobId: s1Id,
+        changeDetectJobState: "completed",
+      });
+      expect(poll2Runs[5]!.stats.changeDetectJobRequeued).toBeUndefined();
+      expect((await jobState()).state).toBe("completed");
+      expect(await listEvents(source.sourceId)).toHaveLength(1);
+      expect(await listReviewItems(events[0]!.id)).toHaveLength(1);
+
+      // Safe logs and job_runs: no raw body / sensitive marker.
+      const serializedRuns = JSON.stringify([...poll2Runs, ...detectRuns]);
+      expect(serializedRuns).not.toContain(SENSITIVE_MARKER);
+      const serializedLogs = logs.map((entry) => entry.line).join("\n");
+      expect(serializedLogs).not.toContain(SENSITIVE_MARKER);
+      expect(serializedLogs).not.toContain("T702 failed job");
     } finally {
       await boss.stop({ graceful: true, timeout: 5000, close: true }).catch(() => {});
       if (fixture) {

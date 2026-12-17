@@ -5,6 +5,7 @@ import {
   MAX_DIFF_FRAGMENT_CHARS,
   MAX_DIFF_FRAGMENTS,
   MAX_DIFF_LCS_CELLS,
+  MAX_DIFF_LCS_LINES,
   SNAPSHOT_DIFF_ALGORITHM,
   SNAPSHOT_DIFF_VERSION,
   type SnapshotDiff,
@@ -248,5 +249,129 @@ describe("computeSnapshotDiff — large inputs and limits", () => {
     expect(diff.added).toEqual([{ line: 1501, text: "fixture changed line" }]);
     expect(diff.removed).toEqual([{ line: 1501, text: "fixture line 1501" }]);
     expect(diff.truncated.reasons).toEqual([]);
+  });
+
+  it("handles empty content becoming a large many-line document with bounded output", () => {
+    const total = 50_000;
+    const lines = Array.from({ length: total }, (_, index) => `fixture ${index + 1}`);
+    const current = lines.join("\n");
+    const diff = changedDiff("", current);
+    expect(diff.changeType).toBe("added");
+    expect(diff.summary.previousLines).toBe(0);
+    expect(diff.summary.currentLines).toBe(total);
+    expect(diff.summary.addedLines).toBe(total);
+    expect(diff.summary.removedLines).toBe(0);
+    expect(diff.summary.addedChars).toBe(countCodePoints(current) - (total - 1));
+    expect(diff.added).toHaveLength(MAX_DIFF_FRAGMENTS);
+    expect(diff.removed).toEqual([]);
+    expect(diff.added[0]).toEqual({ line: 1, text: "fixture 1" });
+    expect(diff.added.at(-1)).toEqual({
+      line: MAX_DIFF_FRAGMENTS,
+      text: `fixture ${MAX_DIFF_FRAGMENTS}`,
+    });
+    expect(diff.truncated).toEqual({
+      added: true,
+      removed: false,
+      reasons: ["max_fragments"],
+    });
+    // The stored diff stays bounded regardless of the input size.
+    expect(JSON.stringify(diff).length).toBeLessThan(100_000);
+    expect(JSON.stringify(diff)).not.toContain("fixture 50000");
+    expect(changedDiff("", current)).toEqual(diff);
+  });
+
+  it("handles a large many-line document becoming empty with bounded output", () => {
+    const total = 50_000;
+    const previous = Array.from({ length: total }, (_, index) => `fixture ${index + 1}`).join("\n");
+    const diff = changedDiff(previous, "");
+    expect(diff.changeType).toBe("removed");
+    expect(diff.summary.previousLines).toBe(total);
+    expect(diff.summary.currentLines).toBe(0);
+    expect(diff.summary.addedLines).toBe(0);
+    expect(diff.summary.removedLines).toBe(total);
+    expect(diff.summary.removedChars).toBe(countCodePoints(previous) - (total - 1));
+    expect(diff.added).toEqual([]);
+    expect(diff.removed).toHaveLength(MAX_DIFF_FRAGMENTS);
+    expect(diff.removed[0]).toEqual({ line: 1, text: "fixture 1" });
+    expect(diff.truncated).toEqual({
+      added: false,
+      removed: true,
+      reasons: ["max_fragments"],
+    });
+    expect(JSON.stringify(diff).length).toBeLessThan(100_000);
+    expect(changedDiff(previous, "")).toEqual(diff);
+  });
+
+  it("falls back deterministically for millions of short lines without keeping per-line output", () => {
+    const total = 1_000_000;
+    const previous = "x\n".repeat(total);
+    const current = "y\n".repeat(total);
+    const diff = changedDiff(previous, current);
+    expect(diff.changeType).toBe("modified");
+    expect(diff.summary.previousLines).toBe(total + 1);
+    expect(diff.summary.currentLines).toBe(total + 1);
+    expect(diff.summary.addedLines).toBe(total);
+    expect(diff.summary.removedLines).toBe(total);
+    expect(diff.summary.addedChars).toBe(total);
+    expect(diff.summary.removedChars).toBe(total);
+    expect(diff.added).toHaveLength(MAX_DIFF_FRAGMENTS);
+    expect(diff.removed).toHaveLength(MAX_DIFF_FRAGMENTS);
+    expect(diff.added[0]).toEqual({ line: 1, text: "y" });
+    expect(diff.removed[0]).toEqual({ line: 1, text: "x" });
+    expect(diff.truncated).toEqual({
+      added: true,
+      removed: true,
+      reasons: ["max_fragments", "max_lcs_cells"],
+    });
+    expect(JSON.stringify(diff).length).toBeLessThan(100_000);
+    expect(changedDiff(previous, current)).toEqual(diff);
+  });
+
+  it("falls back when the middle part has too many lines for the exact LCS bound", () => {
+    const total = MAX_DIFF_LCS_LINES + 500;
+    const previous = Array.from({ length: total }, () => "a").join("\n");
+    const current = "b";
+    const diff = changedDiff(previous, current);
+    expect(diff.changeType).toBe("modified");
+    expect(diff.summary.removedLines).toBe(total);
+    expect(diff.summary.addedLines).toBe(1);
+    expect(diff.removed).toHaveLength(MAX_DIFF_FRAGMENTS);
+    expect(diff.added).toEqual([{ line: 1, text: "b" }]);
+    expect(diff.truncated.added).toBe(false);
+    expect(diff.truncated.removed).toBe(true);
+    expect(diff.truncated.reasons).toEqual(["max_fragments", "max_lcs_lines"]);
+    expect(changedDiff(previous, current)).toEqual(diff);
+  });
+
+  it("diffs one changed line inside a realistic large document without fallback", () => {
+    const total = 200_000;
+    const lines = Array.from({ length: total }, (_, index) => `fixture line ${index + 1}`);
+    const previous = `${lines.join("\n")}\n`;
+    lines[123_456] = "fixture changed line";
+    const current = `${lines.join("\n")}\n`;
+    const diff = changedDiff(previous, current);
+    expect(diff.changeType).toBe("modified");
+    expect(diff.summary.addedLines).toBe(1);
+    expect(diff.summary.removedLines).toBe(1);
+    expect(diff.added).toEqual([{ line: 123_457, text: "fixture changed line" }]);
+    expect(diff.removed).toEqual([{ line: 123_457, text: "fixture line 123457" }]);
+    expect(diff.truncated).toEqual({ added: false, removed: false, reasons: [] });
+    expect(JSON.stringify(diff).length).toBeLessThan(1_000);
+  });
+
+  it("truncates a very large changed line without copying the full text into the diff", () => {
+    const longLine = "z".repeat(1_000_000);
+    const diff = changedDiff("fixture old", longLine);
+    expect(diff.summary.addedLines).toBe(1);
+    expect(diff.summary.removedLines).toBe(1);
+    expect(diff.summary.addedChars).toBe(1_000_000);
+    expect(diff.added).toEqual([{ line: 1, text: "z".repeat(MAX_DIFF_FRAGMENT_CHARS) }]);
+    expect(diff.removed).toEqual([{ line: 1, text: "fixture old" }]);
+    expect(diff.truncated).toEqual({
+      added: true,
+      removed: false,
+      reasons: ["max_fragment_chars"],
+    });
+    expect(JSON.stringify(diff).length).toBeLessThan(5_000);
   });
 });

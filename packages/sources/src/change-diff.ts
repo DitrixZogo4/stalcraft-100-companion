@@ -7,19 +7,22 @@
  * process state or time.
  *
  * Algorithm (`line-diff-v1`):
- * 1. Both texts are split into lines by `\n` (no other normalization is
+ * 1. Both texts are treated as lines split by `\n` (no other normalization is
  *    applied — the texts are already normalized by `normalizeResponseText`).
  * 2. Identical texts return `unchanged`.
- * 3. Common prefix and suffix lines are trimmed.
+ * 3. Common prefix and suffix lines are trimmed by streaming over the input
+ *    strings without materializing full line arrays.
  * 4. The remaining middle part is compared with an exact LCS dynamic
- *    programming table when it is small enough (`MAX_DIFF_LCS_CELLS`); on ties
- *    removals are emitted before additions, which makes the output fully
- *    deterministic. For very large middle parts the comparison degrades to a
- *    coarse block replacement of the middle part (still deterministic and
- *    bounded in memory/time).
- * 5. Only bounded fragments are stored: at most `MAX_DIFF_FRAGMENTS` entries
+ *    programming table only when it is small enough (`MAX_DIFF_LCS_CELLS`
+ *    cells and `MAX_DIFF_LCS_LINES` lines per side); on ties removals are
+ *    emitted before additions, which makes the output fully deterministic.
+ *    For larger inputs the comparison degrades to a deterministic coarse block
+ *    replacement of the middle part (still bounded in memory/time).
+ * 5. Counters are always computed over the whole middle part while streaming;
+ *    only bounded fragments are stored: at most `MAX_DIFF_FRAGMENTS` entries
  *    per side, each text truncated to `MAX_DIFF_FRAGMENT_CHARS` code points.
- *    Full raw source bodies are never embedded in the diff.
+ *    Full raw source bodies are never embedded in the diff and no operation
+ *    arrays proportional to the total number of lines are created.
  */
 export const SNAPSHOT_DIFF_VERSION = 1;
 export const SNAPSHOT_DIFF_ALGORITHM = "line-diff-v1";
@@ -30,8 +33,11 @@ export const MAX_DIFF_FRAGMENTS = 200;
 export const MAX_DIFF_FRAGMENT_CHARS = 500;
 /** Above this many LCS cells (prevMiddle * curMiddle) the exact LCS is skipped. */
 export const MAX_DIFF_LCS_CELLS = 1_000_000;
+/** Above this many middle lines on either side the exact LCS is skipped. */
+export const MAX_DIFF_LCS_LINES = 20_000;
 
-export type DiffTruncationReason = "max_fragments" | "max_fragment_chars" | "max_lcs_cells";
+export type DiffTruncationReason =
+  "max_fragments" | "max_fragment_chars" | "max_lcs_cells" | "max_lcs_lines";
 
 export interface DiffFragment {
   /** 1-based line number in the document the fragment belongs to. */
@@ -91,16 +97,32 @@ export function countCodePoints(text: string): number {
   return count;
 }
 
-function truncateCodePoints(text: string, maxChars: number): { text: string; truncated: boolean } {
-  if (text.length <= maxChars) {
-    // UTF-16 length is an upper bound for code point count: no truncation needed.
-    return { text, truncated: false };
-  }
+function countCodePointsInRange(text: string, start: number, end: number): number {
   let count = 0;
-  let index = 0;
-  while (index < text.length && count < maxChars) {
+  for (let index = start; index < end; index += 1) {
     const code = text.charCodeAt(index);
-    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < end) {
+      const next = text.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        index += 1;
+      }
+    }
+    count += 1;
+  }
+  return count;
+}
+
+function sliceCodePointsInRange(
+  text: string,
+  start: number,
+  end: number,
+  maxChars: number,
+): { text: string; truncated: boolean } {
+  let count = 0;
+  let index = start;
+  while (index < end && count < maxChars) {
+    const code = text.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < end) {
       const next = text.charCodeAt(index + 1);
       if (next >= 0xdc00 && next <= 0xdfff) {
         index += 1;
@@ -109,70 +131,299 @@ function truncateCodePoints(text: string, maxChars: number): { text: string; tru
     index += 1;
     count += 1;
   }
-  return { text: text.slice(0, index), truncated: index < text.length };
+  return { text: text.slice(start, index), truncated: index < end };
 }
 
-function splitLines(text: string): string[] {
-  return text.length === 0 ? [] : text.split("\n");
+function countLines(text: string): number {
+  if (text.length === 0) {
+    return 0;
+  }
+  let lines = 1;
+  let index = text.indexOf("\n");
+  while (index !== -1) {
+    lines += 1;
+    index = text.indexOf("\n", index + 1);
+  }
+  return lines;
 }
 
-interface LineOp {
-  readonly op: "add" | "remove";
-  /** 1-based line number in the document the line belongs to. */
-  readonly line: number;
-  readonly text: string;
+interface ForwardLineCursor {
+  line: number;
+  start: number;
+  end: number;
+  done: boolean;
+  advance(): boolean;
+}
+
+/** Streaming forward line cursor over `text.split("\n")` without building the array. */
+function createForwardLineCursor(text: string): ForwardLineCursor {
+  let position = 0;
+  let hasNext = text.length > 0;
+  const cursor: ForwardLineCursor = {
+    line: 0,
+    start: 0,
+    end: 0,
+    done: text.length === 0,
+    advance() {
+      if (!hasNext) {
+        cursor.done = true;
+        return false;
+      }
+      const newline = text.indexOf("\n", position);
+      cursor.start = position;
+      if (newline === -1) {
+        cursor.end = text.length;
+        hasNext = false;
+      } else {
+        cursor.end = newline;
+        position = newline + 1;
+      }
+      cursor.line += 1;
+      cursor.done = false;
+      return true;
+    },
+  };
+  return cursor;
+}
+
+interface BackwardLineCursor {
+  start: number;
+  end: number;
+  done: boolean;
+  advance(): boolean;
+}
+
+/** Streaming backward line cursor over `text.split("\n")` without building the array. */
+function createBackwardLineCursor(text: string): BackwardLineCursor {
+  let end = text.length;
+  let hasNext = text.length > 0;
+  const cursor: BackwardLineCursor = {
+    start: 0,
+    end: 0,
+    done: text.length === 0,
+    advance() {
+      if (!hasNext) {
+        cursor.done = true;
+        return false;
+      }
+      const newline = text.lastIndexOf("\n", end - 1);
+      cursor.start = newline + 1;
+      cursor.end = end;
+      if (newline === -1) {
+        hasNext = false;
+      } else {
+        end = newline;
+      }
+      cursor.done = false;
+      return true;
+    },
+  };
+  return cursor;
+}
+
+function rangesEqual(
+  left: string,
+  leftStart: number,
+  leftEnd: number,
+  right: string,
+  rightStart: number,
+  rightEnd: number,
+): boolean {
+  const length = leftEnd - leftStart;
+  if (length !== rightEnd - rightStart) {
+    return false;
+  }
+  for (let offset = 0; offset < length; offset += 1) {
+    if (left.charCodeAt(leftStart + offset) !== right.charCodeAt(rightStart + offset)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+interface SideAccumulator {
+  lines: number;
+  chars: number;
+  fragments: DiffFragment[];
+  truncated: boolean;
+}
+
+function createSideAccumulator(): SideAccumulator {
+  return { lines: 0, chars: 0, fragments: [], truncated: false };
+}
+
+function recordRangeFragment(
+  accumulator: SideAccumulator,
+  line: number,
+  text: string,
+  start: number,
+  end: number,
+  reasons: Set<DiffTruncationReason>,
+): void {
+  accumulator.lines += 1;
+  accumulator.chars += countCodePointsInRange(text, start, end);
+  if (accumulator.fragments.length >= MAX_DIFF_FRAGMENTS) {
+    accumulator.truncated = true;
+    reasons.add("max_fragments");
+    return;
+  }
+  const truncated = sliceCodePointsInRange(text, start, end, MAX_DIFF_FRAGMENT_CHARS);
+  if (truncated.truncated) {
+    accumulator.truncated = true;
+    reasons.add("max_fragment_chars");
+  }
+  accumulator.fragments.push({ line, text: truncated.text });
+}
+
+/** Streams `lineCount` middle lines starting after `prefix` skipped lines. */
+function streamMiddleLines(
+  text: string,
+  prefix: number,
+  lineCount: number,
+  onLine: (line: number, start: number, end: number) => void,
+): void {
+  if (lineCount === 0) {
+    return;
+  }
+  const cursor = createForwardLineCursor(text);
+  for (let skipped = 0; skipped < prefix; skipped += 1) {
+    if (!cursor.advance()) {
+      throw new Error("change-diff line stream ended before the middle part.");
+    }
+  }
+  for (let index = 0; index < lineCount; index += 1) {
+    if (!cursor.advance()) {
+      throw new Error("change-diff line stream ended unexpectedly.");
+    }
+    onLine(prefix + index + 1, cursor.start, cursor.end);
+  }
+}
+
+interface LineSpans {
+  readonly starts: Int32Array;
+  readonly ends: Int32Array;
+}
+
+function materializeLineSpans(text: string, prefix: number, lineCount: number): LineSpans {
+  const starts = new Int32Array(lineCount);
+  const ends = new Int32Array(lineCount);
+  streamMiddleLines(text, prefix, lineCount, (line, start, end) => {
+    const index = line - prefix - 1;
+    starts[index] = start;
+    ends[index] = end;
+  });
+  return { starts, ends };
+}
+
+function recordAllMiddleLines(
+  text: string,
+  prefix: number,
+  lineCount: number,
+  accumulator: SideAccumulator,
+  reasons: Set<DiffTruncationReason>,
+): void {
+  streamMiddleLines(text, prefix, lineCount, (line, start, end) => {
+    recordRangeFragment(accumulator, line, text, start, end, reasons);
+  });
 }
 
 /**
- * Exact LCS diff of two line arrays. Deterministic tie-breaking: when both
- * skipping a previous line and taking a current line keep the LCS length,
- * the removal is emitted first.
+ * Exact LCS over line spans. Deterministic tie-breaking: when both skipping a
+ * previous line and taking a current line keep the LCS length, the removal is
+ * emitted first. Counters and bounded fragments are recorded during the
+ * backtracking pass, so no full operation array is materialized.
  */
-function computeLcsOps(previous: readonly string[], current: readonly string[]): LineOp[] {
-  const rows = previous.length;
-  const columns = current.length;
+function recordExactLcs(
+  previousText: string,
+  previousSpans: LineSpans,
+  currentText: string,
+  currentSpans: LineSpans,
+  prefix: number,
+  added: SideAccumulator,
+  removed: SideAccumulator,
+  reasons: Set<DiffTruncationReason>,
+): void {
+  const rows = previousSpans.starts.length;
+  const columns = currentSpans.starts.length;
   const width = columns + 1;
   const table = new Int32Array((rows + 1) * width);
   for (let i = rows - 1; i >= 0; i -= 1) {
     for (let j = columns - 1; j >= 0; j -= 1) {
-      if (previous[i] === current[j]) {
+      if (
+        rangesEqual(
+          previousText,
+          previousSpans.starts[i]!,
+          previousSpans.ends[i]!,
+          currentText,
+          currentSpans.starts[j]!,
+          currentSpans.ends[j]!,
+        )
+      ) {
         table[i * width + j] = table[(i + 1) * width + (j + 1)]! + 1;
       } else {
         const skipPrevious = table[(i + 1) * width + j]!;
-        const takeCurrent = table[i * width + (j + 1)]!;
+        const takeCurrent = table[i * width + j + 1]!;
         table[i * width + j] = skipPrevious >= takeCurrent ? skipPrevious : takeCurrent;
       }
     }
   }
 
-  const ops: LineOp[] = [];
+  const recordRemoved = (index: number): void => {
+    recordRangeFragment(
+      removed,
+      prefix + index + 1,
+      previousText,
+      previousSpans.starts[index]!,
+      previousSpans.ends[index]!,
+      reasons,
+    );
+  };
+  const recordAdded = (index: number): void => {
+    recordRangeFragment(
+      added,
+      prefix + index + 1,
+      currentText,
+      currentSpans.starts[index]!,
+      currentSpans.ends[index]!,
+      reasons,
+    );
+  };
+
   let i = 0;
   let j = 0;
   while (i < rows && j < columns) {
-    if (previous[i] === current[j]) {
+    if (
+      rangesEqual(
+        previousText,
+        previousSpans.starts[i]!,
+        previousSpans.ends[i]!,
+        currentText,
+        currentSpans.starts[j]!,
+        currentSpans.ends[j]!,
+      )
+    ) {
       i += 1;
       j += 1;
       continue;
     }
     const skipPrevious = table[(i + 1) * width + j]!;
-    const takeCurrent = table[i * width + (j + 1)]!;
+    const takeCurrent = table[i * width + j + 1]!;
     if (skipPrevious >= takeCurrent) {
-      ops.push({ op: "remove", line: i + 1, text: previous[i]! });
+      recordRemoved(i);
       i += 1;
     } else {
-      ops.push({ op: "add", line: j + 1, text: current[j]! });
+      recordAdded(j);
       j += 1;
     }
   }
   while (i < rows) {
-    ops.push({ op: "remove", line: i + 1, text: previous[i]! });
+    recordRemoved(i);
     i += 1;
   }
   while (j < columns) {
-    ops.push({ op: "add", line: j + 1, text: current[j]! });
+    recordAdded(j);
     j += 1;
   }
-  return ops;
 }
 
 /**
@@ -204,111 +455,105 @@ export function computeSnapshotDiff(
     return { status: "unchanged", reason: "identical_text" };
   }
 
-  const previousLines = splitLines(previousNormalizedText);
-  const currentLines = splitLines(currentNormalizedText);
+  const previousChars = countCodePoints(previousNormalizedText);
+  const currentChars = countCodePoints(currentNormalizedText);
+  const previousLines = countLines(previousNormalizedText);
+  const currentLines = countLines(currentNormalizedText);
 
   let prefix = 0;
-  while (
-    prefix < previousLines.length &&
-    prefix < currentLines.length &&
-    previousLines[prefix] === currentLines[prefix]
-  ) {
-    prefix += 1;
-  }
-  let suffix = 0;
-  while (
-    suffix < previousLines.length - prefix &&
-    suffix < currentLines.length - prefix &&
-    previousLines[previousLines.length - 1 - suffix] ===
-      currentLines[currentLines.length - 1 - suffix]
-  ) {
-    suffix += 1;
+  {
+    const previousCursor = createForwardLineCursor(previousNormalizedText);
+    const currentCursor = createForwardLineCursor(currentNormalizedText);
+    while (prefix < previousLines && prefix < currentLines) {
+      if (!previousCursor.advance() || !currentCursor.advance()) {
+        break;
+      }
+      if (
+        !rangesEqual(
+          previousNormalizedText,
+          previousCursor.start,
+          previousCursor.end,
+          currentNormalizedText,
+          currentCursor.start,
+          currentCursor.end,
+        )
+      ) {
+        break;
+      }
+      prefix += 1;
+    }
   }
 
-  const previousMiddle = previousLines.slice(prefix, previousLines.length - suffix);
-  const currentMiddle = currentLines.slice(prefix, currentLines.length - suffix);
+  let suffix = 0;
+  {
+    const previousCursor = createBackwardLineCursor(previousNormalizedText);
+    const currentCursor = createBackwardLineCursor(currentNormalizedText);
+    while (suffix < previousLines - prefix && suffix < currentLines - prefix) {
+      if (!previousCursor.advance() || !currentCursor.advance()) {
+        break;
+      }
+      if (
+        !rangesEqual(
+          previousNormalizedText,
+          previousCursor.start,
+          previousCursor.end,
+          currentNormalizedText,
+          currentCursor.start,
+          currentCursor.end,
+        )
+      ) {
+        break;
+      }
+      suffix += 1;
+    }
+  }
+
+  const previousMiddleLines = previousLines - prefix - suffix;
+  const currentMiddleLines = currentLines - prefix - suffix;
 
   const reasons = new Set<DiffTruncationReason>();
-  let addedOps: LineOp[] = [];
-  let removedOps: LineOp[] = [];
+  const added = createSideAccumulator();
+  const removed = createSideAccumulator();
 
-  if (previousMiddle.length === 0) {
-    addedOps = currentMiddle.map((text, index) => ({
-      op: "add" as const,
-      line: prefix + index + 1,
-      text,
-    }));
-  } else if (currentMiddle.length === 0) {
-    removedOps = previousMiddle.map((text, index) => ({
-      op: "remove" as const,
-      line: prefix + index + 1,
-      text,
-    }));
-  } else if (previousMiddle.length * currentMiddle.length <= MAX_DIFF_LCS_CELLS) {
-    for (const operation of computeLcsOps(previousMiddle, currentMiddle)) {
-      if (operation.op === "add") {
-        addedOps.push({ ...operation, line: prefix + operation.line });
-      } else {
-        removedOps.push({ ...operation, line: prefix + operation.line });
-      }
-    }
+  if (previousMiddleLines === 0) {
+    recordAllMiddleLines(currentNormalizedText, prefix, currentMiddleLines, added, reasons);
+  } else if (currentMiddleLines === 0) {
+    recordAllMiddleLines(previousNormalizedText, prefix, previousMiddleLines, removed, reasons);
   } else {
-    reasons.add("max_lcs_cells");
-    removedOps = previousMiddle.map((text, index) => ({
-      op: "remove" as const,
-      line: prefix + index + 1,
-      text,
-    }));
-    addedOps = currentMiddle.map((text, index) => ({
-      op: "add" as const,
-      line: prefix + index + 1,
-      text,
-    }));
-  }
-
-  const addedLines = addedOps.length;
-  const removedLines = removedOps.length;
-  let addedChars = 0;
-  for (const operation of addedOps) {
-    addedChars += countCodePoints(operation.text);
-  }
-  let removedChars = 0;
-  for (const operation of removedOps) {
-    removedChars += countCodePoints(operation.text);
-  }
-
-  let addedTruncated = false;
-  let removedTruncated = false;
-  if (addedOps.length > MAX_DIFF_FRAGMENTS) {
-    addedOps = addedOps.slice(0, MAX_DIFF_FRAGMENTS);
-    addedTruncated = true;
-    reasons.add("max_fragments");
-  }
-  if (removedOps.length > MAX_DIFF_FRAGMENTS) {
-    removedOps = removedOps.slice(0, MAX_DIFF_FRAGMENTS);
-    removedTruncated = true;
-    reasons.add("max_fragments");
-  }
-
-  const added: DiffFragment[] = addedOps.map((operation) => {
-    const truncated = truncateCodePoints(operation.text, MAX_DIFF_FRAGMENT_CHARS);
-    if (truncated.truncated) {
-      addedTruncated = true;
-      reasons.add("max_fragment_chars");
+    const cells = previousMiddleLines * currentMiddleLines;
+    if (cells > MAX_DIFF_LCS_CELLS) {
+      reasons.add("max_lcs_cells");
+      recordAllMiddleLines(previousNormalizedText, prefix, previousMiddleLines, removed, reasons);
+      recordAllMiddleLines(currentNormalizedText, prefix, currentMiddleLines, added, reasons);
+    } else if (
+      previousMiddleLines > MAX_DIFF_LCS_LINES ||
+      currentMiddleLines > MAX_DIFF_LCS_LINES
+    ) {
+      reasons.add("max_lcs_lines");
+      recordAllMiddleLines(previousNormalizedText, prefix, previousMiddleLines, removed, reasons);
+      recordAllMiddleLines(currentNormalizedText, prefix, currentMiddleLines, added, reasons);
+    } else {
+      const previousSpans = materializeLineSpans(
+        previousNormalizedText,
+        prefix,
+        previousMiddleLines,
+      );
+      const currentSpans = materializeLineSpans(currentNormalizedText, prefix, currentMiddleLines);
+      recordExactLcs(
+        previousNormalizedText,
+        previousSpans,
+        currentNormalizedText,
+        currentSpans,
+        prefix,
+        added,
+        removed,
+        reasons,
+      );
     }
-    return { line: operation.line, text: truncated.text };
-  });
-  const removed: DiffFragment[] = removedOps.map((operation) => {
-    const truncated = truncateCodePoints(operation.text, MAX_DIFF_FRAGMENT_CHARS);
-    if (truncated.truncated) {
-      removedTruncated = true;
-      reasons.add("max_fragment_chars");
-    }
-    return { line: operation.line, text: truncated.text };
-  });
+  }
 
   const changeType: SnapshotDiff["changeType"] =
-    removedLines === 0 ? "added" : addedLines === 0 ? "removed" : "modified";
+    removed.lines === 0 ? "added" : added.lines === 0 ? "removed" : "modified";
 
   return {
     status: "changed",
@@ -317,20 +562,20 @@ export function computeSnapshotDiff(
       algorithm: SNAPSHOT_DIFF_ALGORITHM,
       changeType,
       summary: {
-        previousChars: countCodePoints(previousNormalizedText),
-        currentChars: countCodePoints(currentNormalizedText),
-        previousLines: previousLines.length,
-        currentLines: currentLines.length,
-        addedLines,
-        removedLines,
-        addedChars,
-        removedChars,
+        previousChars,
+        currentChars,
+        previousLines,
+        currentLines,
+        addedLines: added.lines,
+        removedLines: removed.lines,
+        addedChars: added.chars,
+        removedChars: removed.chars,
       },
-      added,
-      removed,
+      added: added.fragments,
+      removed: removed.fragments,
       truncated: {
-        added: addedTruncated,
-        removed: removedTruncated,
+        added: added.truncated,
+        removed: removed.truncated,
         reasons: [...reasons].sort(),
       },
     },
