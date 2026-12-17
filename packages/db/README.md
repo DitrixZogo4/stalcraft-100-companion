@@ -11,11 +11,11 @@
 
 ## Экспорты
 
-| Путь | Назначение |
-|---|---|
-| `@stalcraft/db` | реэкспорт клиента и схемы |
+| Путь                   | Назначение                                                                                                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@stalcraft/db`        | реэкспорт клиента и схемы                                                                                                                                           |
 | `@stalcraft/db/client` | `createDbClient`, `checkConnection`, `checkDatabaseHealth` (+ `HEALTH_CHECK_TIMEOUT_MS`), `assertPostgres18`, `redactDatabaseUrl`, `loadLocalEnv`, `getDatabaseUrl` |
-| `@stalcraft/db/schema` | все таблицы и ENUM-типы Drizzle |
+| `@stalcraft/db/schema` | все таблицы и ENUM-типы Drizzle                                                                                                                                     |
 
 ## Окружение
 
@@ -28,14 +28,14 @@
 
 ## Команды (из корня репозитория)
 
-| Команда | Что делает |
-|---|---|
-| `pnpm db:verify` | проверка подключения к PostgreSQL 18 и вывод безопасной сводки (без секретов) |
-| `pnpm db:generate` | `drizzle-kit generate` — новая миграция по изменению схемы (`packages/db/src/schema`) |
-| `pnpm db:check` | `drizzle-kit check` — проверка консистентности миграций/снимка |
-| `pnpm db:migrate` | применяет неприменённые миграции из `drizzle/` (транзакционно, через `drizzle-orm/node-postgres/migrator`) |
-| `pnpm db:rollback` | откатывает применённые миграции (по умолчанию все; `-- --steps N` — последние N) |
-| `pnpm test:db` | интеграционные тесты на реальном PostgreSQL 18 (`TEST_DATABASE_URL`) |
+| Команда            | Что делает                                                                                                 |
+| ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `pnpm db:verify`   | проверка подключения к PostgreSQL 18 и вывод безопасной сводки (без секретов)                              |
+| `pnpm db:generate` | `drizzle-kit generate` — новая миграция по изменению схемы (`packages/db/src/schema`)                      |
+| `pnpm db:check`    | `drizzle-kit check` — проверка консистентности миграций/снимка                                             |
+| `pnpm db:migrate`  | применяет неприменённые миграции из `drizzle/` (транзакционно, через `drizzle-orm/node-postgres/migrator`) |
+| `pnpm db:rollback` | откатывает применённые миграции (по умолчанию все; `-- --steps N` — последние N)                           |
+| `pnpm test:db`     | интеграционные тесты на реальном PostgreSQL 18 (`TEST_DATABASE_URL`)                                       |
 
 Те же команды доступны внутри пакета: `pnpm --filter @stalcraft/db <verify|generate|check|migrate|rollback|test|typecheck>`.
 
@@ -43,24 +43,25 @@
 
 Каталог `packages/db/drizzle/`:
 
-| Миграция | Содержимое |
-|---|---|
-| `0000_extensions_and_enums` | расширение `citext`, 27 ENUM-типов |
-| `0001_core_base` | `accounts`, `sessions`, `app_settings`, `sources`, `source_snapshots`, `game_versions`, `change_events` |
-| `0002_content_entities` | фракции, предметы, задания, шаги, связи, условия, награды шагов, диалоговые узлы/варианты, последствия выбора и их ревизии (20 таблиц) |
-| `0003_map_collectibles` | `map_sources`, `map_layers`, `map_markers`, `collectibles`, `collectible_revisions`, `map_marker_revisions` |
-| `0004_reward_campaigns` | кампании наград, их ревизии/отзывы, `promo_codes`, `reward_items`, `reward_rules`, `reward_region_rules`, `account_reward_claims` |
-| `0005_guides` | `guides`, `guide_versions`, `guide_version_items` |
-| `0006_characters_progress` | `characters`, `character_factions`, `playthroughs`, прогресс заданий/шагов, `character_choices`, маркеры/коллекции, `checklists`, `checklist_items` |
-| `0007_character_rewards` | `character_event_participations`, `character_reward_claims` |
-| `0008_claims_evidence` | `claims` (12 типизированных FK на ревизии + `CHECK num_nonnulls(...) = 1`), `claim_sources` (составной FK `(snapshot_id, source_id)`), `claim_history` |
-| `0009_integrity_checks_triggers` | CHECK-ограничения (включая строгие `guide_version_items` и `checklist_items`), триггеры неизменяемости ревизий/гайдов/дочерних таблиц кампаний, append-only, защита seed-источника, статусная машина получений наград, отложенная проверка доказательности `claims` |
-| `0010_seed_manual_owner_observation` | обязательный seed-источник `manual_owner_observation` (значения строго по `DATA_MODEL.md` §4); других игровых записей нет |
-| `0011_auth_rate_limits` | операционная таблица `auth_login_attempts` для rate limit входа (T-103, ADR-0034; не игровые данные) |
+| Миграция                             | Содержимое                                                                                                                                                                                                                                                             |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0000_extensions_and_enums`          | расширение `citext`, 27 ENUM-типов                                                                                                                                                                                                                                     |
+| `0001_core_base`                     | `accounts`, `sessions`, `app_settings`, `sources`, `source_snapshots`, `game_versions`, `change_events`                                                                                                                                                                |
+| `0002_content_entities`              | фракции, предметы, задания, шаги, связи, условия, награды шагов, диалоговые узлы/варианты, последствия выбора и их ревизии (20 таблиц)                                                                                                                                 |
+| `0003_map_collectibles`              | `map_sources`, `map_layers`, `map_markers`, `collectibles`, `collectible_revisions`, `map_marker_revisions`                                                                                                                                                            |
+| `0004_reward_campaigns`              | кампании наград, их ревизии/отзывы, `promo_codes`, `reward_items`, `reward_rules`, `reward_region_rules`, `account_reward_claims`                                                                                                                                      |
+| `0005_guides`                        | `guides`, `guide_versions`, `guide_version_items`                                                                                                                                                                                                                      |
+| `0006_characters_progress`           | `characters`, `character_factions`, `playthroughs`, прогресс заданий/шагов, `character_choices`, маркеры/коллекции, `checklists`, `checklist_items`                                                                                                                    |
+| `0007_character_rewards`             | `character_event_participations`, `character_reward_claims`                                                                                                                                                                                                            |
+| `0008_claims_evidence`               | `claims` (12 типизированных FK на ревизии + `CHECK num_nonnulls(...) = 1`), `claim_sources` (составной FK `(snapshot_id, source_id)`), `claim_history`                                                                                                                 |
+| `0009_integrity_checks_triggers`     | CHECK-ограничения (включая строгие `guide_version_items` и `checklist_items`), триггеры неизменяемости ревизий/гайдов/дочерних таблиц кампаний, append-only, защита seed-источника, статусная машина получений наград, отложенная проверка доказательности `claims`    |
+| `0010_seed_manual_owner_observation` | обязательный seed-источник `manual_owner_observation` (значения строго по `DATA_MODEL.md` §4); других игровых записей нет                                                                                                                                              |
+| `0011_auth_rate_limits`              | операционная таблица `auth_login_attempts` для rate limit входа (T-103, ADR-0034; не игровые данные)                                                                                                                                                                   |
+| `0012_job_runs_monitor_jobs`         | журнал запусков фоновых задач `job_runs` и минимальная конфигурация мониторинга `monitor_jobs` (T-108); ENUM `job_type`, `job_run_status`, индексы `(job_type, started_at DESC)`, `(monitor_job_id, started_at DESC)`, `(status)`, `UNIQUE (source_id, schedule_cron)` |
 
-Всего создаётся **60 таблиц**; у каждой `id uuid PRIMARY KEY DEFAULT uuidv7()`, составных первичных ключей нет. Все 13 таблиц ревизий имеют `source_id uuid NOT NULL REFERENCES sources(id) ON DELETE RESTRICT`.
+Всего создаётся **62 таблицы**; у каждой `id uuid PRIMARY KEY DEFAULT uuidv7()`, составных первичных ключей нет. Все 13 таблиц ревизий имеют `source_id uuid NOT NULL REFERENCES sources(id) ON DELETE RESTRICT`.
 
-Таблицы из `DATA_MODEL.md`, намеренно **не созданные** в T-102 (вне объёма задачи): `media_assets`, `marker_media` (этап карты), `monitor_jobs`, `job_runs` (T-108/этап 7), `review_items` (этап 7), `audit_log`, `backup_runs`, `export_jobs` (этап 8).
+Таблицы из `DATA_MODEL.md`, намеренно **не созданные** (вне объёма T-102 и T-108): `media_assets`, `marker_media` (этап карты), `review_items` (этап 7), `audit_log`, `backup_runs`, `export_jobs` (этап 8). Таблицы `job_runs` и `monitor_jobs` добавлены миграцией `0012_job_runs_monitor_jobs` (T-108); служебные таблицы pg-boss создаются самим pg-boss в отдельной схеме `pgboss` и в прикладную схему не входят.
 
 ## Откат миграций (rollback)
 
@@ -79,7 +80,7 @@ Drizzle Kit **не является системой автоматическо�
 
 **Защита от разрушительного отката:** `assertRollbackAllowed()` разрешает откат только для БД, имя которой заканчивается на `_test`. Для любой другой БД требуется явное `ALLOW_DB_ROLLBACK=confirm` (осознанный ручной откат). Никогда не запускайте откат на рабочей/пользовательской БД без резервной копии.
 
-Проверено интеграционными тестами: частичный откат (`--steps 2`) + повторное применение; полный откат (все 12 миграций, в `public` не остаётся таблиц/ENUM, расширение удалено) + повторное применение; повторный `migrate` идемпотентен.
+Проверено интеграционными тестами: частичный откат (`--steps 2`) + повторное применение; полный откат (все 13 миграций, в `public` не остаётся таблиц/ENUM, расширение удалено) + повторное применение; повторный `migrate` идемпотентен.
 
 Отдельно проверены атомарность и работа с соединениями при откате:
 
@@ -96,7 +97,7 @@ Drizzle Kit **не является системой автоматическо�
 Покрытие:
 
 - применение миграций на чистой БД, идемпотентность повторного запуска, откат и повторное применение;
-- 60 таблиц, у каждой одиночный `uuid` PK `id`; 27 ENUM-типов;
+- 62 таблицы, у каждой одиночный `uuid` PK `id`; 29 ENUM-типов;
 - `source_id NOT NULL` и `ON DELETE RESTRICT` у всех 13 таблиц ревизий;
 - seed `manual_owner_observation` (все поля) и отсутствие других данных;
 - CHECK `guide_version_items`: положительные P1–P7 и отрицательные N1–N13;
@@ -107,4 +108,5 @@ Drizzle Kit **не является системой автоматическо�
 - исторические ссылки `step_reward_revisions.item_revision_id`, `choice_consequence_revisions.target_*_revision_id`, `reward_items.item_revision_id`;
 - неизменяемость ревизий (включая `source_id`), запрет удаления ревизий, допустимость переключения только `is_current`;
 - `claims`: ровно одна привязка, запрет `confidence <> 'unconfirmed'` без доказательств, запрет `verified_*` при подтверждении только `manual_owner_observation`;
-- статусная машина `claimed`/`used`/`missed`/`skipped`, защита seed-источника, неизменяемость опубликованных версий гайдов и дочерних таблиц кампаний.
+- статусная машина `claimed`/`used`/`missed`/`skipped`, защита seed-источника, неизменяемость опубликованных версий гайдов и дочерних таблиц кампаний;
+- `job_runs` и `monitor_jobs` (T-108): значения по умолчанию и ENUM (`job_type`, `job_run_status`), `UNIQUE (source_id, schedule_cron)`, каскадное удаление `monitor_jobs` при удалении источника, обнуление `monitor_jobs.last_run_id` и `job_runs.monitor_job_id` через `ON DELETE SET NULL`, индексы (включая `DESC`).

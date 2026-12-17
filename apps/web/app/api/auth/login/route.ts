@@ -1,6 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ZodError } from "zod";
-import { CSRF_FIELD_NAME, CSRF_HEADER_NAME, LOGIN_PATH, SESSION_COOKIE_NAME } from "@stalcraft/shared";
+import {
+  CSRF_FIELD_NAME,
+  CSRF_HEADER_NAME,
+  LOGIN_PATH,
+  SESSION_COOKIE_NAME,
+} from "@stalcraft/shared";
 import { authenticateWithPassword } from "@stalcraft/core";
 import {
   getClientIp,
@@ -34,7 +39,8 @@ async function parseLoginBody(request: NextRequest): Promise<ParsedLoginBody | n
       return null;
     }
     const record = body as Record<string, unknown>;
-    const token = typeof record[CSRF_FIELD_NAME] === "string" ? record[CSRF_FIELD_NAME] : headerToken;
+    const token =
+      typeof record[CSRF_FIELD_NAME] === "string" ? record[CSRF_FIELD_NAME] : headerToken;
     return {
       email: typeof record.email === "string" ? record.email : "",
       password: typeof record.password === "string" ? record.password : "",

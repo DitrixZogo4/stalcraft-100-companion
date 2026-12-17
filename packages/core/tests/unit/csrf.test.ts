@@ -60,9 +60,9 @@ describe("CSRF tokens (unit)", () => {
     expect(verifyCsrfToken(TEST_AUTH_SECRET, undefined, NOW)).toBe(false);
     expect(verifyCsrfToken(TEST_AUTH_SECRET, "a.b", NOW)).toBe(false);
     expect(verifyCsrfToken(TEST_AUTH_SECRET, "a.b.c.d", NOW)).toBe(false);
-    expect(verifyCsrfToken(TEST_AUTH_SECRET, "notanumber.abcdefghijklmnopqrstuv.signature", NOW)).toBe(
-      false,
-    );
+    expect(
+      verifyCsrfToken(TEST_AUTH_SECRET, "notanumber.abcdefghijklmnopqrstuv.signature", NOW),
+    ).toBe(false);
     expect(verifyCsrfToken(TEST_AUTH_SECRET, "1.2.3", NOW)).toBe(false);
     expect(
       verifyCsrfToken(TEST_AUTH_SECRET, `${Math.floor(NOW.getTime() / 1000) + 600}.short.sig`, NOW),

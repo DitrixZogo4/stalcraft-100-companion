@@ -13,17 +13,9 @@ import {
   loadLocalEnv,
   redactDatabaseUrl,
 } from "@stalcraft/db/client";
-import {
-  applyMigrations,
-  countAppliedMigrations,
-  readJournal,
-} from "@stalcraft/db/migrations";
+import { applyMigrations, countAppliedMigrations, readJournal } from "@stalcraft/db/migrations";
 import { bootstrapOwner, hasOwnerAccount } from "@stalcraft/core";
-import {
-  E2E_OWNER_DISPLAY_NAME,
-  E2E_OWNER_EMAIL,
-  E2E_OWNER_PASSWORD,
-} from "./constants.ts";
+import { E2E_OWNER_DISPLAY_NAME, E2E_OWNER_EMAIL, E2E_OWNER_PASSWORD } from "./constants.ts";
 
 function getE2eDatabaseUrl(): string {
   loadLocalEnv();

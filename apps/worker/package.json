@@ -6,9 +6,19 @@
   "scripts": {
     "dev": "node --watch src/index.ts",
     "start": "node src/index.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration"
+  },
+  "dependencies": {
+    "@stalcraft/db": "workspace:*",
+    "@stalcraft/shared": "workspace:*",
+    "drizzle-orm": "0.45.4",
+    "pg-boss": "12.42.2"
   },
   "devDependencies": {
-    "@types/node": "26.6.12"
+    "@types/node": "26.6.12",
+    "vitest": "5.1.2"
   }
 }

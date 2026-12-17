@@ -14,11 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import {
-  sourceTypeEnum,
-  changeEventSeverityEnum,
-  changeEventStatusEnum,
-} from "./enums.ts";
+import { sourceTypeEnum, changeEventSeverityEnum, changeEventStatusEnum } from "./enums.ts";
 
 export const citext = customType<{ data: string }>({
   dataType() {
@@ -26,7 +22,10 @@ export const citext = customType<{ data: string }>({
   },
 });
 
-const id = () => uuid("id").primaryKey().default(sql`uuidv7()`);
+const id = () =>
+  uuid("id")
+    .primaryKey()
+    .default(sql`uuidv7()`);
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull();
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).notNull();
 
@@ -55,7 +54,10 @@ export const sessions = pgTable(
     userAgent: text("user_agent"),
     createdAt: createdAt(),
   },
-  (t) => [index("sessions_account_id_idx").on(t.accountId), index("sessions_expires_at_idx").on(t.expiresAt)],
+  (t) => [
+    index("sessions_account_id_idx").on(t.accountId),
+    index("sessions_expires_at_idx").on(t.expiresAt),
+  ],
 );
 
 export const appSettings = pgTable("app_settings", {
@@ -115,7 +117,11 @@ export const gameVersions = pgTable(
     isCurrent: boolean("is_current").notNull().default(false),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("game_versions_current_uq").on(t.isCurrent).where(sql`${t.isCurrent} = true`)],
+  (t) => [
+    uniqueIndex("game_versions_current_uq")
+      .on(t.isCurrent)
+      .where(sql`${t.isCurrent} = true`),
+  ],
 );
 
 export const changeEvents = pgTable(

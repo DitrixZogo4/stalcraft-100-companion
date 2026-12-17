@@ -1,14 +1,16 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { CSRF_FIELD_NAME, CSRF_HEADER_NAME, LOGIN_PATH, SESSION_COOKIE_NAME } from "@stalcraft/shared";
-import { logAuthEvent, revokeSessionByToken } from "@stalcraft/core";
 import {
-  clearSessionCookieOptions,
-  getDb,
-  isCsrfTokenValid,
-  isSameOrigin,
-} from "@/lib/auth";
+  CSRF_FIELD_NAME,
+  CSRF_HEADER_NAME,
+  LOGIN_PATH,
+  SESSION_COOKIE_NAME,
+} from "@stalcraft/shared";
+import { logAuthEvent, revokeSessionByToken } from "@stalcraft/core";
+import { clearSessionCookieOptions, getDb, isCsrfTokenValid, isSameOrigin } from "@/lib/auth";
 
-async function parseLogoutBody(request: NextRequest): Promise<{ csrfToken: string | null; isJson: boolean } | null> {
+async function parseLogoutBody(
+  request: NextRequest,
+): Promise<{ csrfToken: string | null; isJson: boolean } | null> {
   const contentType = request.headers.get("content-type") ?? "";
   const headerToken = request.headers.get(CSRF_HEADER_NAME);
   if (contentType.includes("application/json")) {
@@ -22,7 +24,8 @@ async function parseLogoutBody(request: NextRequest): Promise<{ csrfToken: strin
       return null;
     }
     const record = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-    const token = typeof record[CSRF_FIELD_NAME] === "string" ? record[CSRF_FIELD_NAME] : headerToken;
+    const token =
+      typeof record[CSRF_FIELD_NAME] === "string" ? record[CSRF_FIELD_NAME] : headerToken;
     return { csrfToken: token ?? null, isJson: true };
   }
   if (!contentType.includes("form")) {

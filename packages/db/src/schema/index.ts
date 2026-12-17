@@ -8,3 +8,4 @@ export * from "./characters.ts";
 export * from "./reward_claims.ts";
 export * from "./claims.ts";
 export * from "./auth.ts";
+export * from "./jobs.ts";

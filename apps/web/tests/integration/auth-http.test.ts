@@ -221,7 +221,10 @@ async function startStalledPostgresServer(): Promise<StalledPostgresServer> {
   };
 }
 
-async function waitForSocketsClosed(server: StalledPostgresServer, timeoutMs = 2_000): Promise<void> {
+async function waitForSocketsClosed(
+  server: StalledPostgresServer,
+  timeoutMs = 2_000,
+): Promise<void> {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     if (server.getOpenSockets() === 0) {
@@ -289,7 +292,12 @@ async function postForm(path: string, fields: Record<string, string>): Promise<R
 }
 
 async function loginJson(
-  overrides: { email?: string; password?: string; csrfToken?: string | null; headers?: Record<string, string> } = {},
+  overrides: {
+    email?: string;
+    password?: string;
+    csrfToken?: string | null;
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<Response> {
   const csrfToken = overrides.csrfToken === undefined ? await getCsrfToken() : overrides.csrfToken;
   const body: Record<string, string> = {
@@ -393,7 +401,10 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
     await clearAttempts();
     const response = await loginJson();
     expect(response.status).toBe(200);
-    const body = (await response.json()) as { ok: boolean; account: { email: string; displayName: string } };
+    const body = (await response.json()) as {
+      ok: boolean;
+      account: { email: string; displayName: string };
+    };
     expect(body.ok).toBe(true);
     expect(body.account.email).toBe(OWNER_EMAIL);
     expect(body.account.displayName).toBe(OWNER_DISPLAY_NAME);
@@ -537,7 +548,9 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
     issuedTokens.push(newToken);
     const oldTokenCheck = await fetch(`${baseUrl}/api/auth/me`, { headers: cookieHeader(token) });
     expect(oldTokenCheck.status).toBe(401);
-    const newTokenCheck = await fetch(`${baseUrl}/api/auth/me`, { headers: cookieHeader(newToken) });
+    const newTokenCheck = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: cookieHeader(newToken),
+    });
     expect(newTokenCheck.status).toBe(200);
   });
 

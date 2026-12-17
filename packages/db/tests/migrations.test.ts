@@ -77,11 +77,13 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tables).toContain("guide_version_items");
     expect(tables).toContain("checklist_items");
     expect(tables).toContain("character_reward_claims");
+    expect(tables).toContain("job_runs");
+    expect(tables).toContain("monitor_jobs");
 
     const enumCount = await client.pool.query<{ count: string }>(
       "select count(*)::text as count from pg_type t join pg_namespace n on n.oid = t.typnamespace where n.nspname = 'public' and t.typtype = 'e'",
     );
-    expect(Number(enumCount.rows[0]?.count)).toBe(27);
+    expect(Number(enumCount.rows[0]?.count)).toBe(29);
   });
 
   it("creates every table with a single-column uuid primary key `id`", async () => {
@@ -190,32 +192,35 @@ describe("migrations against real PostgreSQL 18", () => {
 
   it("rolls back the last two migrations and re-applies them", async () => {
     const partial = await rollbackMigrations(client, { steps: 2 });
-    expect(partial.rolledBack).toEqual([
-      "0011_auth_rate_limits",
-      "0010_seed_manual_owner_observation",
-    ]);
+    expect(partial.rolledBack).toEqual(["0012_job_runs_monitor_jobs", "0011_auth_rate_limits"]);
     expect(partial.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 2);
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 2);
-    expect(await countRows(client, "sources")).toBe(0);
-    // 0009 (triggers) is still applied; only 0011 and 0010 were rolled back.
+    expect(await countRows(client, "sources")).toBe(1);
+    // 0009 (triggers) and 0010 (seed row) are still applied; only 0012 and 0011 were rolled back.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
-    // 0011 dropped auth_login_attempts; 0010 removed the seed row (tables stay).
+    // 0012 dropped job_runs and monitor_jobs; 0011 dropped auth_login_attempts.
     const tablesAfterPartial = await getPublicTableNames(client);
-    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 1);
+    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 3);
     expect(tablesAfterPartial).not.toContain("auth_login_attempts");
+    expect(tablesAfterPartial).not.toContain("job_runs");
+    expect(tablesAfterPartial).not.toContain("monitor_jobs");
 
     await applyMigrations(client);
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
     expect(await countRows(client, "sources")).toBe(1);
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
-    expect(await getPublicTableNames(client)).toContain("auth_login_attempts");
+    const tablesReapplied = await getPublicTableNames(client);
+    expect(tablesReapplied).toContain("auth_login_attempts");
+    expect(tablesReapplied).toContain("job_runs");
+    expect(tablesReapplied).toContain("monitor_jobs");
   });
 
   it("fully rolls back all migrations, removes all objects, and re-applies cleanly", async () => {
     const full = await rollbackMigrations(client);
     expect(full.rolledBack).toHaveLength(EXPECTED_MIGRATION_COUNT);
-    expect(full.rolledBack[0]).toBe("0011_auth_rate_limits");
-    expect(full.rolledBack[1]).toBe("0010_seed_manual_owner_observation");
+    expect(full.rolledBack[0]).toBe("0012_job_runs_monitor_jobs");
+    expect(full.rolledBack[1]).toBe("0011_auth_rate_limits");
+    expect(full.rolledBack[2]).toBe("0010_seed_manual_owner_observation");
     expect(full.rolledBack.at(-1)).toBe("0000_extensions_and_enums");
     expect(full.remainingApplied).toBe(0);
     expect(await countAppliedMigrations(client)).toBe(0);
@@ -242,7 +247,7 @@ describe("migrations against real PostgreSQL 18", () => {
       const tempFolder = createTempMigrationsFolder();
       try {
         await client.pool.query("create table public._rollback_probe (pid int not null)");
-        const downPath = join(tempFolder, "down", "0011_auth_rate_limits.down.sql");
+        const downPath = join(tempFolder, "down", "0012_job_runs_monitor_jobs.down.sql");
         writeFileSync(
           downPath,
           readFileSync(downPath, "utf8") +
@@ -291,11 +296,14 @@ describe("migrations against real PostgreSQL 18", () => {
         });
 
         expect(hookPid).toBeGreaterThan(0);
-        expect(result.rolledBack).toEqual(["0011_auth_rate_limits"]);
+        expect(result.rolledBack).toEqual(["0012_job_runs_monitor_jobs"]);
         expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
 
         // After COMMIT both the objects and the journal row are gone.
-        expect(await getPublicTableNames(client)).not.toContain("auth_login_attempts");
+        const tablesAfterSingleRollback = await getPublicTableNames(client);
+        expect(tablesAfterSingleRollback).not.toContain("job_runs");
+        expect(tablesAfterSingleRollback).not.toContain("monitor_jobs");
+        expect(tablesAfterSingleRollback).toContain("auth_login_attempts");
         expect(await countRows(client, "sources")).toBe(1);
         expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 1);
         const probeAfter = await client.pool.query<{ pid: number }>(
@@ -312,7 +320,10 @@ describe("migrations against real PostgreSQL 18", () => {
         await client.pool.query("drop table public._rollback_probe");
         await applyMigrations(client);
         expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
-        expect(await getPublicTableNames(client)).toContain("auth_login_attempts");
+        const tablesAfterReapply = await getPublicTableNames(client);
+        expect(tablesAfterReapply).toContain("job_runs");
+        expect(tablesAfterReapply).toContain("monitor_jobs");
+        expect(tablesAfterReapply).toContain("auth_login_attempts");
         expect(await countRows(client, "sources")).toBe(1);
       } finally {
         rmSync(tempFolder, { recursive: true, force: true });
@@ -322,7 +333,7 @@ describe("migrations against real PostgreSQL 18", () => {
     it("rolls back DDL, DML and journal changes when the down SQL fails", async () => {
       const tempFolder = createTempMigrationsFolder();
       try {
-        const downPath = join(tempFolder, "down", "0011_auth_rate_limits.down.sql");
+        const downPath = join(tempFolder, "down", "0012_job_runs_monitor_jobs.down.sql");
         writeFileSync(
           downPath,
           [
@@ -366,7 +377,7 @@ describe("migrations against real PostgreSQL 18", () => {
     it("rolls back down SQL and the journal deletion together when an error occurs after DELETE", async () => {
       const tempFolder = createTempMigrationsFolder();
       try {
-        const downPath = join(tempFolder, "down", "0011_auth_rate_limits.down.sql");
+        const downPath = join(tempFolder, "down", "0012_job_runs_monitor_jobs.down.sql");
         writeFileSync(
           downPath,
           [
@@ -409,7 +420,7 @@ describe("migrations against real PostgreSQL 18", () => {
       const tempFolder = createTempMigrationsFolder();
       const singlePool = new pg.Pool({ connectionString: getTestDatabaseUrl(), max: 1 });
       try {
-        const downPath = join(tempFolder, "down", "0011_auth_rate_limits.down.sql");
+        const downPath = join(tempFolder, "down", "0012_job_runs_monitor_jobs.down.sql");
         writeFileSync(
           downPath,
           `DO $$ BEGIN RAISE EXCEPTION 'forced single-connection failure'; END $$;\n`,

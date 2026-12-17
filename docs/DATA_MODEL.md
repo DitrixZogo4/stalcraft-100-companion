@@ -7,6 +7,8 @@
 > **Конвенция ссылок:** полиморфные ссылки без FK запрещены. Используются типизированные nullable FK-колонки + строгие `CHECK`-ограничения, гарантирующие соответствие типа ссылки типу сущности (см. §6, §9, §12).
 >
 > **Дополнение T-103 (ADR-0034):** добавлена операционная таблица `auth_login_attempts` (rate limit входа, §2); игровая модель и остальные таблицы не изменялись.
+>
+> **Дополнение T-108:** таблицы `monitor_jobs` и `job_runs` (§10) реализованы миграцией `0012_job_runs_monitor_jobs` (ENUM `job_type`, `job_run_status`, индексы, down-SQL). Служебные таблицы pg-boss создаются самим pg-boss в отдельной схеме `pgboss` и в прикладную схему Drizzle не входят.
 
 ## 1. Принципы моделирования
 
@@ -19,38 +21,43 @@
 ## 2. Аккаунт и доступ (MVP: один владелец, email + пароль)
 
 ### `accounts`
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| email | citext UNIQUE NOT NULL | |
-| password_hash | text NOT NULL | Argon2id; **Passkey в v1 не поддерживается** (см. ADR-0027) |
-| display_name | text NOT NULL | |
-| region_code | text NULL CHECK (region_code IS NULL OR region_code ~ '^[A-Z]{2}$') | ISO 3166-1 alpha-2; для региональных ограничений наград |
-| is_active | boolean NOT NULL DEFAULT true | |
-| last_login_at | timestamptz NULL | |
-| created_at / updated_at | timestamptz NOT NULL | |
+
+| Поле                    | Тип                                                                 | Примечание                                                  |
+| ----------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------- |
+| id                      | uuid PK                                                             |                                                             |
+| email                   | citext UNIQUE NOT NULL                                              |                                                             |
+| password_hash           | text NOT NULL                                                       | Argon2id; **Passkey в v1 не поддерживается** (см. ADR-0027) |
+| display_name            | text NOT NULL                                                       |                                                             |
+| region_code             | text NULL CHECK (region_code IS NULL OR region_code ~ '^[A-Z]{2}$') | ISO 3166-1 alpha-2; для региональных ограничений наград     |
+| is_active               | boolean NOT NULL DEFAULT true                                       |                                                             |
+| last_login_at           | timestamptz NULL                                                    |                                                             |
+| created_at / updated_at | timestamptz NOT NULL                                                |                                                             |
 
 > Ролей и публичных флагов в v1 нет (один владелец, приватный доступ). Гостевой просмотр и Passkey — будущие ADR.
 
 ### `sessions`
+
 `id uuid PK`, `account_id uuid FK → accounts ON DELETE CASCADE NOT NULL`, `token_hash text UNIQUE NOT NULL`, `expires_at timestamptz NOT NULL`, `ip text NULL`, `user_agent text NULL`, `created_at timestamptz NOT NULL`. Индексы `(account_id)`, `(expires_at)`.
 
 ### `app_settings`
+
 `id uuid PK`, `key text UNIQUE NOT NULL`, `value jsonb NOT NULL`, `updated_at timestamptz NOT NULL`. Пример будущего флага: `public_readonly_enabled` (по умолчанию `false`).
 
 ### `auth_login_attempts` (rate limit входа; добавлено в T-103, ADR-0034)
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| email | citext NOT NULL | нормализованный email из неудачной попытки входа |
-| ip | text NULL | IP клиента (если известен) |
-| attempted_at | timestamptz NOT NULL DEFAULT now() | время неудачной попытки |
+
+| Поле         | Тип                                | Примечание                                       |
+| ------------ | ---------------------------------- | ------------------------------------------------ |
+| id           | uuid PK                            |                                                  |
+| email        | citext NOT NULL                    | нормализованный email из неудачной попытки входа |
+| ip           | text NULL                          | IP клиента (если известен)                       |
+| attempted_at | timestamptz NOT NULL DEFAULT now() | время неудачной попытки                          |
 
 Индексы: `(email, attempted_at DESC)`, `(ip, attempted_at DESC)`. Назначение — защита от перебора паролей (скользящее окно 15 минут: не более 5 неудач на email и 20 на IP; при превышении — `429` + `Retry-After`). Не игровые данные; успешный вход очищает неудачные попытки для email; записи старше 24 часов удаляются лениво. Миграция `0011_auth_rate_limits`.
 
 ## 3. Персонажи и фракционные ветки
 
 ### `factions` / `faction_revisions`
+
 `factions` (идентичность): `id uuid PK`, `code text UNIQUE NOT NULL` (`zarya`, `rubezh`, `zavet`, `mercenaries` — коды фиксируются после утверждения), `sort_order int NOT NULL DEFAULT 0`, `created_at timestamptz NOT NULL`, `updated_at timestamptz NOT NULL`, `archived_at timestamptz NULL`.
 
 `faction_revisions` (шаблон ревизий, §5.0): `name text NOT NULL`, `side enum('stalker','bandit','neutral') NULL` (**принадлежность к стороне требует проверки по источникам**), `description text NULL`.
@@ -58,74 +65,79 @@
 > Подтверждение названия, стороны и прочих характеристик фракции выполняется через `claims` с привязкой `faction_revision_id` (см. §4). Состав «4 ветки: Заря, Рубеж, Завет, Наёмники» взят из брифа владельца; привязка к сторонам не утверждается как игровой факт.
 
 ### `characters`
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| account_id | uuid FK → accounts ON DELETE CASCADE NOT NULL | |
-| name | text NOT NULL | имя персонажа |
-| side | enum(`stalker`,`bandit`) NOT NULL | сторона |
-| notes | text NULL | |
-| is_archived | boolean NOT NULL DEFAULT false | мягкое удаление |
-| created_at / updated_at | timestamptz NOT NULL | |
+
+| Поле                    | Тип                                           | Примечание      |
+| ----------------------- | --------------------------------------------- | --------------- |
+| id                      | uuid PK                                       |                 |
+| account_id              | uuid FK → accounts ON DELETE CASCADE NOT NULL |                 |
+| name                    | text NOT NULL                                 | имя персонажа   |
+| side                    | enum(`stalker`,`bandit`) NOT NULL             | сторона         |
+| notes                   | text NULL                                     |                 |
+| is_archived             | boolean NOT NULL DEFAULT false                | мягкое удаление |
+| created_at / updated_at | timestamptz NOT NULL                          |                 |
 
 Индексы: `(account_id, is_archived)`. `faction_id` в `characters` отсутствует — истина о текущей фракции только в `character_factions`.
 
 ### `character_factions` (история выбора/смены ветки)
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| character_id | uuid FK → characters ON DELETE CASCADE NOT NULL | |
-| faction_id | uuid FK → factions ON DELETE RESTRICT NOT NULL | ссылка на стабильную идентичность фракции |
-| selected_at | timestamptz NOT NULL | |
-| locked_at | timestamptz NULL | когда выбор зафиксирован |
-| is_current | boolean NOT NULL DEFAULT true | |
-| note | text NULL | |
+
+| Поле         | Тип                                             | Примечание                                |
+| ------------ | ----------------------------------------------- | ----------------------------------------- |
+| id           | uuid PK                                         |                                           |
+| character_id | uuid FK → characters ON DELETE CASCADE NOT NULL |                                           |
+| faction_id   | uuid FK → factions ON DELETE RESTRICT NOT NULL  | ссылка на стабильную идентичность фракции |
+| selected_at  | timestamptz NOT NULL                            |                                           |
+| locked_at    | timestamptz NULL                                | когда выбор зафиксирован                  |
+| is_current   | boolean NOT NULL DEFAULT true                   |                                           |
+| note         | text NULL                                       |                                           |
 
 Ограничения: `UNIQUE (character_id, faction_id, selected_at)`; частичный уникальный индекс `UNIQUE (character_id) WHERE is_current = true`; индекс `(faction_id)`.
 
 ### `playthroughs` (прохождение персонажа — контекст выборов)
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| character_id | uuid FK → characters ON DELETE CASCADE NOT NULL | |
+
+| Поле             | Тип                                              | Примечание                       |
+| ---------------- | ------------------------------------------------ | -------------------------------- |
+| id               | uuid PK                                          |                                  |
+| character_id     | uuid FK → characters ON DELETE CASCADE NOT NULL  |                                  |
 | guide_version_id | uuid FK → guide_versions ON DELETE SET NULL NULL | по какому гайду идёт прохождение |
-| title | text NOT NULL | |
-| started_at | timestamptz NOT NULL | |
-| finished_at | timestamptz NULL | |
-| is_active | boolean NOT NULL DEFAULT true | |
+| title            | text NOT NULL                                    |                                  |
+| started_at       | timestamptz NOT NULL                             |                                  |
+| finished_at      | timestamptz NULL                                 |                                  |
+| is_active        | boolean NOT NULL DEFAULT true                    |                                  |
 
 Ограничения: `UNIQUE (id, character_id)`; частичный уникальный индекс `UNIQUE (character_id) WHERE is_active = true`; индекс `(character_id)`.
 
 ## 4. Источники, доказательства и достоверность
 
 ### `sources`
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| code | text UNIQUE NOT NULL | напр. `official-news` |
-| title | text NOT NULL | |
-| url | text NOT NULL | основной URL |
-| source_type | enum(`official_site`,`official_news`,`official_social`,`patch_notes`,`wiki`,`community_guide`,`video`,`owner_observation`,`other`) NOT NULL | `owner_observation` — для ручных наблюдений владельца (seed-источник `manual_owner_observation`) | |
-| tier | smallint NOT NULL CHECK (tier BETWEEN 0 AND 4) | см. ARCHITECTURE §5 |
-| license_note | text NULL | условия использования/цитирования |
-| fetch_config | jsonb NOT NULL DEFAULT '{}' | селекторы, частота, заголовки, лимиты |
-| is_active | boolean NOT NULL DEFAULT true | |
-| last_checked_at / last_success_at | timestamptz NULL | |
-| created_at / updated_at | timestamptz NOT NULL | |
+
+| Поле                              | Тип                                                                                                                                         | Примечание                                                                                       |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| id                                | uuid PK                                                                                                                                     |                                                                                                  |
+| code                              | text UNIQUE NOT NULL                                                                                                                        | напр. `official-news`                                                                            |
+| title                             | text NOT NULL                                                                                                                               |                                                                                                  |
+| url                               | text NOT NULL                                                                                                                               | основной URL                                                                                     |
+| source_type                       | enum(`official_site`,`official_news`,`official_social`,`patch_notes`,`wiki`,`community_guide`,`video`,`owner_observation`,`other`) NOT NULL | `owner_observation` — для ручных наблюдений владельца (seed-источник `manual_owner_observation`) |     |
+| tier                              | smallint NOT NULL CHECK (tier BETWEEN 0 AND 4)                                                                                              | см. ARCHITECTURE §5                                                                              |
+| license_note                      | text NULL                                                                                                                                   | условия использования/цитирования                                                                |
+| fetch_config                      | jsonb NOT NULL DEFAULT '{}'                                                                                                                 | селекторы, частота, заголовки, лимиты                                                            |
+| is_active                         | boolean NOT NULL DEFAULT true                                                                                                               |                                                                                                  |
+| last_checked_at / last_success_at | timestamptz NULL                                                                                                                            |                                                                                                  |
+| created_at / updated_at           | timestamptz NOT NULL                                                                                                                        |                                                                                                  |
 
 ### `source_snapshots` (append-only)
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| source_id | uuid FK → sources ON DELETE RESTRICT NOT NULL | |
-| fetched_at | timestamptz NOT NULL | |
-| url | text NOT NULL | фактический URL запроса |
-| http_status | int NOT NULL | |
-| content_hash | text NOT NULL | SHA-256 нормализованного содержимого |
-| raw_object_key | text NOT NULL | ключ в S3 (сырой ответ) |
-| normalized_text | text NULL | извлечённый текст для диффа |
-| diff_from_previous | jsonb NULL | сводка отличий |
-| created_at | timestamptz NOT NULL | |
+
+| Поле               | Тип                                           | Примечание                           |
+| ------------------ | --------------------------------------------- | ------------------------------------ |
+| id                 | uuid PK                                       |                                      |
+| source_id          | uuid FK → sources ON DELETE RESTRICT NOT NULL |                                      |
+| fetched_at         | timestamptz NOT NULL                          |                                      |
+| url                | text NOT NULL                                 | фактический URL запроса              |
+| http_status        | int NOT NULL                                  |                                      |
+| content_hash       | text NOT NULL                                 | SHA-256 нормализованного содержимого |
+| raw_object_key     | text NOT NULL                                 | ключ в S3 (сырой ответ)              |
+| normalized_text    | text NULL                                     | извлечённый текст для диффа          |
+| diff_from_previous | jsonb NULL                                    | сводка отличий                       |
+| created_at         | timestamptz NOT NULL                          |                                      |
 
 Индексы: `(source_id, fetched_at DESC)`, `(content_hash)`. Ограничение: `UNIQUE (id, source_id)` — для составного FK из `claim_sources` (см. ниже). Триггер: только INSERT.
 
@@ -133,49 +145,52 @@
 
 Для ручных наблюдений владельца (когда игровой факт внесён вручную без внешнего URL) миграция этапа 1 создаёт запись `sources`:
 
-| Поле | Значение |
-|---|---|
-| code | `manual_owner_observation` |
-| title | «Ручное наблюдение владельца» |
-| url | `manual://owner-observation` |
-| source_type | `owner_observation` |
-| tier | `3` (личное наблюдение, не официальный источник) |
+| Поле         | Значение                                                                  |
+| ------------ | ------------------------------------------------------------------------- |
+| code         | `manual_owner_observation`                                                |
+| title        | «Ручное наблюдение владельца»                                             |
+| url          | `manual://owner-observation`                                              |
+| source_type  | `owner_observation`                                                       |
+| tier         | `3` (личное наблюдение, не официальный источник)                          |
 | license_note | «Внутреннее наблюдение владельца; не является официальным подтверждением» |
-| fetch_config | `{"manual": true}` |
-| is_active | `true` |
+| fetch_config | `{"manual": true}`                                                        |
+| is_active    | `true`                                                                    |
 
 Правила:
+
 - Каждая ревизия обязана иметь `source_id NOT NULL` (см. §5.0); для ручного ввода используется `manual_owner_observation`.
 - Доказательства (`claim_sources`) обязательны и для ручных наблюдений: `source_id = manual_owner_observation.id`, `url = 'manual://owner-observation'`, `locator`/`quote` описывают, что и когда наблюдал владелец.
 - Утверждение, подтверждённое только `manual_owner_observation`, не может получить статус выше `community` (не `verified_official`/`verified_multi`).
 - Seed-источник не удаляется и не деактивируется (защищено триггером/проверкой сервиса).
 
 ### `claims` (утверждения с типизированной привязкой к ревизиям)
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| claim_key | text NOT NULL | ключ факта, напр. `reward.items`, `faction.side`, `item.name` |
-| value | jsonb NOT NULL | значение факта |
-| confidence | enum(`verified_official`,`verified_multi`,`community`,`unconfirmed`,`disputed`,`outdated`) NOT NULL DEFAULT 'unconfirmed' | |
-| verified_at | timestamptz NULL | |
-| verified_by | uuid FK → accounts ON DELETE SET NULL NULL | |
-| game_version_id | uuid FK → game_versions ON DELETE RESTRICT NULL | |
-| notes | text NULL | |
-| quest_revision_id | uuid FK → quest_revisions ON DELETE RESTRICT NULL | ровно одна типизированная привязка (см. CHECK) |
-| quest_step_revision_id | uuid FK → quest_step_revisions ON DELETE RESTRICT NULL | |
-| dialogue_option_revision_id | uuid FK → dialogue_option_revisions ON DELETE RESTRICT NULL | |
-| choice_consequence_revision_id | uuid FK → choice_consequence_revisions ON DELETE RESTRICT NULL | |
-| step_reward_revision_id | uuid FK → step_reward_revisions ON DELETE RESTRICT NULL | |
-| quest_edge_revision_id | uuid FK → quest_edge_revisions ON DELETE RESTRICT NULL | |
-| step_condition_revision_id | uuid FK → step_condition_revisions ON DELETE RESTRICT NULL | |
-| map_marker_revision_id | uuid FK → map_marker_revisions ON DELETE RESTRICT NULL | |
-| collectible_revision_id | uuid FK → collectible_revisions ON DELETE RESTRICT NULL | |
-| item_revision_id | uuid FK → item_revisions ON DELETE RESTRICT NULL | **добавлено:** подтверждение предметов |
-| faction_revision_id | uuid FK → faction_revisions ON DELETE RESTRICT NULL | **добавлено:** подтверждение фракций (название, сторона и др.) |
-| reward_campaign_revision_id | uuid FK → reward_campaign_revisions ON DELETE RESTRICT NULL | |
-| created_at / updated_at | timestamptz NOT NULL | |
+
+| Поле                           | Тип                                                                                                                       | Примечание                                                     |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| id                             | uuid PK                                                                                                                   |                                                                |
+| claim_key                      | text NOT NULL                                                                                                             | ключ факта, напр. `reward.items`, `faction.side`, `item.name`  |
+| value                          | jsonb NOT NULL                                                                                                            | значение факта                                                 |
+| confidence                     | enum(`verified_official`,`verified_multi`,`community`,`unconfirmed`,`disputed`,`outdated`) NOT NULL DEFAULT 'unconfirmed' |                                                                |
+| verified_at                    | timestamptz NULL                                                                                                          |                                                                |
+| verified_by                    | uuid FK → accounts ON DELETE SET NULL NULL                                                                                |                                                                |
+| game_version_id                | uuid FK → game_versions ON DELETE RESTRICT NULL                                                                           |                                                                |
+| notes                          | text NULL                                                                                                                 |                                                                |
+| quest_revision_id              | uuid FK → quest_revisions ON DELETE RESTRICT NULL                                                                         | ровно одна типизированная привязка (см. CHECK)                 |
+| quest_step_revision_id         | uuid FK → quest_step_revisions ON DELETE RESTRICT NULL                                                                    |                                                                |
+| dialogue_option_revision_id    | uuid FK → dialogue_option_revisions ON DELETE RESTRICT NULL                                                               |                                                                |
+| choice_consequence_revision_id | uuid FK → choice_consequence_revisions ON DELETE RESTRICT NULL                                                            |                                                                |
+| step_reward_revision_id        | uuid FK → step_reward_revisions ON DELETE RESTRICT NULL                                                                   |                                                                |
+| quest_edge_revision_id         | uuid FK → quest_edge_revisions ON DELETE RESTRICT NULL                                                                    |                                                                |
+| step_condition_revision_id     | uuid FK → step_condition_revisions ON DELETE RESTRICT NULL                                                                |                                                                |
+| map_marker_revision_id         | uuid FK → map_marker_revisions ON DELETE RESTRICT NULL                                                                    |                                                                |
+| collectible_revision_id        | uuid FK → collectible_revisions ON DELETE RESTRICT NULL                                                                   |                                                                |
+| item_revision_id               | uuid FK → item_revisions ON DELETE RESTRICT NULL                                                                          | **добавлено:** подтверждение предметов                         |
+| faction_revision_id            | uuid FK → faction_revisions ON DELETE RESTRICT NULL                                                                       | **добавлено:** подтверждение фракций (название, сторона и др.) |
+| reward_campaign_revision_id    | uuid FK → reward_campaign_revisions ON DELETE RESTRICT NULL                                                               |                                                                |
+| created_at / updated_at        | timestamptz NOT NULL                                                                                                      |                                                                |
 
 Ограничение:
+
 ```sql
 ALTER TABLE claims ADD CONSTRAINT claims_exactly_one_subject_chk CHECK (
   num_nonnulls(
@@ -186,34 +201,41 @@ ALTER TABLE claims ADD CONSTRAINT claims_exactly_one_subject_chk CHECK (
   ) = 1
 );
 ```
+
 Индексы по каждой FK-колонке; индекс `(confidence)`.
 **Правило доказательности (сервис + data-quality тест + триггер):** запись `claims` со статусом `confidence <> 'unconfirmed'` невозможна без хотя бы одной записи `claim_sources` для этого claim (проверяется в транзакции с блокировкой; попытка зафиксировать статус выше `unconfirmed` без доказательства отклоняется).
 
 ### `claim_sources` (доказательства; несколько на один источник допускаются)
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| claim_id | uuid FK → claims ON DELETE CASCADE NOT NULL | |
-| source_id | uuid FK → sources ON DELETE RESTRICT NOT NULL | |
-| snapshot_id | uuid FK NULL | снимок того же источника (составной FK) |
-| url | text NOT NULL | конкретная ссылка на фрагмент |
-| quote | text NULL | цитата/фрагмент |
-| locator | text NULL | якорь/таймкод/селектор |
-| seen_at | timestamptz NOT NULL | |
+
+| Поле        | Тип                                           | Примечание                              |
+| ----------- | --------------------------------------------- | --------------------------------------- |
+| id          | uuid PK                                       |                                         |
+| claim_id    | uuid FK → claims ON DELETE CASCADE NOT NULL   |                                         |
+| source_id   | uuid FK → sources ON DELETE RESTRICT NOT NULL |                                         |
+| snapshot_id | uuid FK NULL                                  | снимок того же источника (составной FK) |
+| url         | text NOT NULL                                 | конкретная ссылка на фрагмент           |
+| quote       | text NULL                                     | цитата/фрагмент                         |
+| locator     | text NULL                                     | якорь/таймкод/селектор                  |
+| seen_at     | timestamptz NOT NULL                          |                                         |
 
 Ограничения:
+
 - **Несколько доказательств одного источника:** уникальности `(claim_id, source_id)` нет; индекс `(claim_id, source_id)`.
 - **Снимок обязан принадлежать тому же источнику:**
+
 ```sql
 ALTER TABLE source_snapshots ADD CONSTRAINT source_snapshots_id_source_key UNIQUE (id, source_id);
 ALTER TABLE claim_sources ADD CONSTRAINT claim_sources_snapshot_same_source_fk
   FOREIGN KEY (snapshot_id, source_id) REFERENCES source_snapshots (id, source_id)
   ON DELETE RESTRICT;
 ```
+
 MATCH SIMPLE (по умолчанию): при `snapshot_id IS NULL` условие не проверяется, при непустом `snapshot_id` требуется существование пары `(snapshot_id, source_id)` — то есть снимок другого источника вставить нельзя. Тест: `claim_sources` с `snapshot_id` от чужого `source_id` → ошибка FK.
+
 - Триггер: только INSERT (исправления — новой строкой).
 
 ### `claim_history` (append-only)
+
 `id uuid PK`, `claim_id uuid FK → claims ON DELETE CASCADE NOT NULL`, `old_value jsonb NULL`, `new_value jsonb NULL`, `old_confidence enum NULL`, `new_confidence enum NULL`, `reason text NULL`, `changed_by uuid FK → accounts ON DELETE SET NULL NULL`, `change_event_id uuid FK → change_events ON DELETE SET NULL NULL`, `created_at timestamptz NOT NULL`. Индекс `(claim_id, created_at)`.
 
 ## 5. Игровые сущности: идентичность + неизменяемые ревизии
@@ -227,61 +249,71 @@ MATCH SIMPLE (по умолчанию): при `snapshot_id IS NULL` услов�
 
 ### 5.1 Политика ссылок: конкретные ревизии vs стабильные идентификаторы
 
-| Где ссылка | Что используется | Почему |
-|---|---|---|
-| `step_reward_revisions.item_revision_id` | конкретная ревизия предмета | награда шага в исторической редакции должна показывать предмет той редакции |
-| `choice_consequence_revisions.target_quest_revision_id` / `target_step_revision_id` / `target_item_revision_id` | конкретные ревизии цели | последствие выбора сохраняет историческую цель (какая редакция задания/шага/предмета действовала тогда) |
-| `reward_items.item_revision_id` | конкретная ревизия предмета | состав награды неизменяемой ревизии кампании фиксирует предмет на момент публикации |
-| `character_choices.dialogue_node_revision_id` / `dialogue_option_revision_id` | конкретные ревизии узла и варианта | прохождение сохраняет исходный текст/вариант, доступный персонажу при выборе |
-| `guide_version_items.*_revision_id` | конкретные ревизии | версия гайда ссылается на точные редакции |
-| `map_marker_revisions.quest_id` / `quest_step_id` / `collectible_id` | стабильные идентификаторы | это ссылки «точка относится к заданию/коллекции» внутри неизменяемой ревизии маркера; историческое содержание задания/коллекции фиксируется ревизией маркера и `content_snapshot` гайда |
-| `character_quest_status.quest_id`, `character_step_progress.step_id`, `character_markers.marker_id`, `character_collectibles.collectible_id`, `checklist_items.*` | стабильные идентификаторы | это **состояние прогресса** персонажа, а не исторический контент: прогресс привязан к логической сущности и сохраняется через патчи; исторические версии гайдов остаются неизменными за счёт `content_snapshot` и ревизий, а не за счёт дублирования прогресса |
-| `*_revisions.<parent>_id` (например, `quest_step_revisions.quest_step_id`, `quest_step_revisions` → `quest_steps`) | стабильная идентичность родителя | ревизия принадлежит логической сущности; содержимое ревизии неизменяемо |
+| Где ссылка                                                                                                                                                        | Что используется                   | Почему                                                                                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `step_reward_revisions.item_revision_id`                                                                                                                          | конкретная ревизия предмета        | награда шага в исторической редакции должна показывать предмет той редакции                                                                                                                                                                                    |
+| `choice_consequence_revisions.target_quest_revision_id` / `target_step_revision_id` / `target_item_revision_id`                                                   | конкретные ревизии цели            | последствие выбора сохраняет историческую цель (какая редакция задания/шага/предмета действовала тогда)                                                                                                                                                        |
+| `reward_items.item_revision_id`                                                                                                                                   | конкретная ревизия предмета        | состав награды неизменяемой ревизии кампании фиксирует предмет на момент публикации                                                                                                                                                                            |
+| `character_choices.dialogue_node_revision_id` / `dialogue_option_revision_id`                                                                                     | конкретные ревизии узла и варианта | прохождение сохраняет исходный текст/вариант, доступный персонажу при выборе                                                                                                                                                                                   |
+| `guide_version_items.*_revision_id`                                                                                                                               | конкретные ревизии                 | версия гайда ссылается на точные редакции                                                                                                                                                                                                                      |
+| `map_marker_revisions.quest_id` / `quest_step_id` / `collectible_id`                                                                                              | стабильные идентификаторы          | это ссылки «точка относится к заданию/коллекции» внутри неизменяемой ревизии маркера; историческое содержание задания/коллекции фиксируется ревизией маркера и `content_snapshot` гайда                                                                        |
+| `character_quest_status.quest_id`, `character_step_progress.step_id`, `character_markers.marker_id`, `character_collectibles.collectible_id`, `checklist_items.*` | стабильные идентификаторы          | это **состояние прогресса** персонажа, а не исторический контент: прогресс привязан к логической сущности и сохраняется через патчи; исторические версии гайдов остаются неизменными за счёт `content_snapshot` и ревизий, а не за счёт дублирования прогресса |
+| `*_revisions.<parent>_id` (например, `quest_step_revisions.quest_step_id`, `quest_step_revisions` → `quest_steps`)                                                | стабильная идентичность родителя   | ревизия принадлежит логической сущности; содержимое ревизии неизменяемо                                                                                                                                                                                        |
 
 Правило: **если ссылка входит в исторический контент (ревизия, снимок гайда, выбор персонажа, состав награды), она пиннит конкретную ревизию; если это идентичность/прогресс — используется стабильный id, а историческая неизменяемость обеспечивается снимками и ревизиями.**
 
 ### `game_versions`
+
 `id uuid PK`, `label text UNIQUE NOT NULL`, `released_at date NULL`, `source_id uuid FK → sources ON DELETE SET NULL NULL`, `notes text NULL`, `is_current boolean NOT NULL DEFAULT false`, `created_at timestamptz NOT NULL`. Частичный уникальный индекс `UNIQUE (is_current) WHERE is_current = true`.
 
 ### `items` / `item_revisions`
+
 `items`: `id uuid PK`, `slug text UNIQUE NULL`, `created_at timestamptz NOT NULL`, `archived_at timestamptz NULL`.
 `item_revisions` (шаблон): `name text NOT NULL`, `item_type enum('weapon','armor','artifact','consumable','currency','cosmetic','collectible','other') NULL`, `icon_object_key text NULL`, `description text NULL`.
 
 ### `quests` / `quest_revisions`
+
 `quests`: `id uuid PK`, `slug text UNIQUE NOT NULL`, `quest_type enum('main','side','faction','daily','event','collection','other') NOT NULL`, `side_scope enum('any','stalker','bandit') NOT NULL DEFAULT 'any'`, `faction_id uuid FK → factions ON DELETE RESTRICT NULL`, `created_at timestamptz NOT NULL`, `updated_at timestamptz NOT NULL`, `archived_at timestamptz NULL`.
 `quest_revisions` (шаблон): `title text NOT NULL`, `summary text NULL`, `level_hint text NULL`.
 
 ### `quest_steps` / `quest_step_revisions`
+
 `quest_steps`: `id uuid PK`, `quest_id uuid FK → quests ON DELETE RESTRICT NOT NULL`, `step_key text NOT NULL`, `position int NOT NULL CHECK (position >= 0)`, `created_at timestamptz NOT NULL`, `updated_at timestamptz NOT NULL`, `archived_at timestamptz NULL`, `UNIQUE (quest_id, step_key)`, `UNIQUE (quest_id, position)`.
 `quest_step_revisions` (шаблон): `title text NOT NULL`, `description text NOT NULL`, `step_type enum('talk','visit','collect','kill','deliver','choose','use','other') NOT NULL`.
 
 ### `quest_edges` / `quest_edge_revisions` (**добавлено:** версионирование зависимостей)
+
 `quest_edges` (идентичность): `id uuid PK`, `from_quest_id uuid FK → quests ON DELETE CASCADE NOT NULL`, `to_quest_id uuid FK → quests ON DELETE CASCADE NOT NULL`, `relation enum('prerequisite','unlocks','excludes','alternative') NOT NULL`, `created_at timestamptz NOT NULL`, `archived_at timestamptz NULL`, `UNIQUE (from_quest_id, to_quest_id, relation)`, `CHECK (from_quest_id <> to_quest_id)`.
 `quest_edge_revisions` (шаблон): `condition jsonb NULL`.
 
 ### `step_conditions` / `step_condition_revisions` (**добавлено:** версионирование условий)
+
 `step_conditions` (идентичность): `id uuid PK`, `step_id uuid FK → quest_steps ON DELETE CASCADE NOT NULL`, `condition_key text NOT NULL`, `created_at timestamptz NOT NULL`, `archived_at timestamptz NULL`, `UNIQUE (step_id, condition_key)`.
 `step_condition_revisions` (шаблон): `condition_type enum('has_item','choice_made','quest_done','faction','reputation','other') NOT NULL`, `params jsonb NOT NULL DEFAULT '{}'`, `description text NULL`.
 
 > Изменение зависимости задания или условия шага = новая ревизия в `quest_edge_revisions`/`step_condition_revisions` с `source_id` и датой; старая ревизия и `content_snapshot` опубликованных гайдов не меняются; связанные гайды получают `needs_review` через `review_items`.
 
 ### `step_rewards` / `step_reward_revisions` (единая таблица наград шагов; `quest_rewards` не существует)
+
 `step_rewards`: `id uuid PK`, `step_id uuid FK → quest_steps ON DELETE CASCADE NOT NULL`, `reward_key text NOT NULL`, `created_at timestamptz NOT NULL`, `archived_at timestamptz NULL`, `UNIQUE (step_id, reward_key)`.
 `step_reward_revisions` (шаблон): `item_revision_id uuid FK → item_revisions ON DELETE RESTRICT NULL` (ссылка на конкретную ревизию предмета для исторической точности), `reward_type enum('item','currency','reputation','experience','cosmetic','access','other') NOT NULL`, `amount numeric NULL`, `note text NULL`, `is_optimal boolean NOT NULL DEFAULT false`, `CHECK (reward_type <> 'item' OR item_revision_id IS NOT NULL)`.
 
 > Награда за завершение задания привязывается к последнему шагу (отдельной таблицы `quest_rewards` нет).
 
 ### `dialogue_nodes` / `dialogue_node_revisions`
+
 `dialogue_nodes`: `id uuid PK`, `dialogue_id uuid NOT NULL`, `quest_id uuid FK → quests ON DELETE RESTRICT NULL`, `step_id uuid FK → quest_steps ON DELETE RESTRICT NULL`, `node_key text NOT NULL`, `created_at timestamptz NOT NULL`, `archived_at timestamptz NULL`, `UNIQUE (dialogue_id, node_key)`. Индексы `(quest_id)`, `(step_id)`.
 `dialogue_node_revisions` (шаблон): `speaker text NOT NULL`, `npc_name text NULL`, `text text NOT NULL`, `position int NOT NULL CHECK (position >= 0)`, `UNIQUE (id, node_id)` (для составного FK из `character_choices`).
 
 ### `dialogue_options` / `dialogue_option_revisions`
+
 `dialogue_options`: `id uuid PK`, `node_id uuid FK → dialogue_nodes ON DELETE CASCADE NOT NULL`, `option_key text NOT NULL`, `created_at timestamptz NOT NULL`, `archived_at timestamptz NULL`, `UNIQUE (node_id, option_key)`, `UNIQUE (id, node_id)`.
 `dialogue_option_revisions` (шаблон): `text text NOT NULL`, `position int NOT NULL CHECK (position >= 0)`, `next_node_id uuid FK → dialogue_nodes ON DELETE SET NULL NULL`, `requirement jsonb NULL`, `is_recommended boolean NOT NULL DEFAULT false`, `recommendation_reason text NULL`, `UNIQUE (id, option_id)` (для составного FK из `character_choices`).
 
 > `is_recommended = true` допустимо только при `confidence IN ('verified_official','verified_multi')` и наличии доказательств в `claim_sources`.
 
 ### `choice_consequences` / `choice_consequence_revisions`
+
 `choice_consequences`: `id uuid PK`, `option_id uuid FK → dialogue_options ON DELETE CASCADE NOT NULL`, `consequence_key text NOT NULL`, `created_at timestamptz NOT NULL`, `archived_at timestamptz NULL`, `UNIQUE (option_id, consequence_key)`.
 `choice_consequence_revisions` (шаблон): `consequence_type enum('reward','reputation','quest_unlock','quest_block','dialogue_change','item','other') NOT NULL`, `target_quest_revision_id uuid FK → quest_revisions ON DELETE RESTRICT NULL`, `target_step_revision_id uuid FK → quest_step_revisions ON DELETE RESTRICT NULL`, `target_item_revision_id uuid FK → item_revisions ON DELETE RESTRICT NULL`, `params jsonb NOT NULL DEFAULT '{}'`, `description text NOT NULL`, `is_positive boolean NULL`, `CHECK (num_nonnulls(target_quest_revision_id, target_step_revision_id, target_item_revision_id) <= 1)`.
 
@@ -290,41 +322,45 @@ MATCH SIMPLE (по умолчанию): при `snapshot_id IS NULL` услов�
 ## 6. Гайды и неизменяемые версии
 
 ### `guides`
+
 `id uuid PK`, `slug text UNIQUE NOT NULL`, `title text NOT NULL`, `guide_type enum('walkthrough','quest','faction','collectibles','promo','other') NOT NULL`, `faction_id uuid FK → factions ON DELETE RESTRICT NULL`, `side_scope enum('any','stalker','bandit') NOT NULL DEFAULT 'any'`, `created_at timestamptz NOT NULL`, `updated_at timestamptz NOT NULL`, `archived_at timestamptz NULL`.
 
 ### `guide_versions` (append-only; опубликованные версии неизменяемы)
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| guide_id | uuid FK → guides ON DELETE RESTRICT NOT NULL | |
-| version_no | int NOT NULL CHECK (version_no >= 1) | `UNIQUE (guide_id, version_no)` |
-| game_version_id | uuid FK → game_versions ON DELETE RESTRICT NULL | для какой версии игры |
-| status | enum(`draft`,`in_review`,`published`,`needs_review`,`outdated`,`archived`) NOT NULL | |
-| change_summary | text NULL | что изменилось относительно прошлой версии |
-| content_snapshot | jsonb NOT NULL | полный материализованный снимок гайда на момент публикации |
-| content_hash | text NOT NULL | SHA-256 канонизированного `content_snapshot` |
-| published_at | timestamptz NULL | |
-| published_by | uuid FK → accounts ON DELETE SET NULL NULL | |
-| created_at | timestamptz NOT NULL | |
+
+| Поле             | Тип                                                                                 | Примечание                                                 |
+| ---------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| id               | uuid PK                                                                             |                                                            |
+| guide_id         | uuid FK → guides ON DELETE RESTRICT NOT NULL                                        |                                                            |
+| version_no       | int NOT NULL CHECK (version_no >= 1)                                                | `UNIQUE (guide_id, version_no)`                            |
+| game_version_id  | uuid FK → game_versions ON DELETE RESTRICT NULL                                     | для какой версии игры                                      |
+| status           | enum(`draft`,`in_review`,`published`,`needs_review`,`outdated`,`archived`) NOT NULL |                                                            |
+| change_summary   | text NULL                                                                           | что изменилось относительно прошлой версии                 |
+| content_snapshot | jsonb NOT NULL                                                                      | полный материализованный снимок гайда на момент публикации |
+| content_hash     | text NOT NULL                                                                       | SHA-256 канонизированного `content_snapshot`               |
+| published_at     | timestamptz NULL                                                                    |                                                            |
+| published_by     | uuid FK → accounts ON DELETE SET NULL NULL                                          |                                                            |
+| created_at       | timestamptz NOT NULL                                                                |                                                            |
 
 Ограничения/триггеры: `CHECK (status <> 'published' OR published_at IS NOT NULL)`; триггер запрещает `UPDATE` колонок `content_snapshot`, `content_hash`, `game_version_id`, `version_no` и `DELETE` для `published` (разрешена только смена статуса на `needs_review`/`outdated`/`archived`). Индексы `(guide_id, version_no DESC)`, `(status)`. Отображение гайда читает только `content_snapshot` и метаданные.
 
 ### `guide_version_items` (строгий CHECK соответствия типа и FK)
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| guide_version_id | uuid FK → guide_versions ON DELETE CASCADE NOT NULL | |
-| position | int NOT NULL CHECK (position >= 0) | `UNIQUE (guide_version_id, position)` |
-| item_type | enum(`quest`,`quest_step`,`dialogue_option`,`map_marker`,`collectible`,`reward_campaign`,`note`) NOT NULL | |
-| quest_revision_id | uuid FK → quest_revisions ON DELETE RESTRICT NULL | |
-| quest_step_revision_id | uuid FK → quest_step_revisions ON DELETE RESTRICT NULL | |
-| dialogue_option_revision_id | uuid FK → dialogue_option_revisions ON DELETE RESTRICT NULL | |
-| map_marker_revision_id | uuid FK → map_marker_revisions ON DELETE RESTRICT NULL | |
-| collectible_revision_id | uuid FK → collectible_revisions ON DELETE RESTRICT NULL | |
-| reward_campaign_revision_id | uuid FK → reward_campaign_revisions ON DELETE RESTRICT NULL | |
-| note | text NULL | для `item_type = 'note'` |
+
+| Поле                        | Тип                                                                                                       | Примечание                            |
+| --------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| id                          | uuid PK                                                                                                   |                                       |
+| guide_version_id            | uuid FK → guide_versions ON DELETE CASCADE NOT NULL                                                       |                                       |
+| position                    | int NOT NULL CHECK (position >= 0)                                                                        | `UNIQUE (guide_version_id, position)` |
+| item_type                   | enum(`quest`,`quest_step`,`dialogue_option`,`map_marker`,`collectible`,`reward_campaign`,`note`) NOT NULL |                                       |
+| quest_revision_id           | uuid FK → quest_revisions ON DELETE RESTRICT NULL                                                         |                                       |
+| quest_step_revision_id      | uuid FK → quest_step_revisions ON DELETE RESTRICT NULL                                                    |                                       |
+| dialogue_option_revision_id | uuid FK → dialogue_option_revisions ON DELETE RESTRICT NULL                                               |                                       |
+| map_marker_revision_id      | uuid FK → map_marker_revisions ON DELETE RESTRICT NULL                                                    |                                       |
+| collectible_revision_id     | uuid FK → collectible_revisions ON DELETE RESTRICT NULL                                                   |                                       |
+| reward_campaign_revision_id | uuid FK → reward_campaign_revisions ON DELETE RESTRICT NULL                                               |                                       |
+| note                        | text NULL                                                                                                 | для `item_type = 'note'`              |
 
 **Точное SQL CHECK-ограничение (не только `num_nonnulls = 1`, а соответствие типу):**
+
 ```sql
 ALTER TABLE guide_version_items
 ADD CONSTRAINT guide_version_items_type_ref_chk CHECK (
@@ -351,70 +387,77 @@ ADD CONSTRAINT guide_version_items_type_ref_chk CHECK (
                      map_marker_revision_id, collectible_revision_id, reward_campaign_revision_id) = 0)
 );
 ```
+
 Индексы по каждой FK-колонке. Правила: для `item_type = 'note'` — все FK NULL и `note IS NOT NULL`; для остальных `item_type` — соответствующий единственный FK NOT NULL, все прочие FK NULL и **`note IS NULL`**.
 
 **Тесты CHECK `guide_version_items` (обязательны в integration-тестах; положительные — вставка проходит, отрицательные — ошибка `23514`/`23503`):**
 
-| № | `item_type` | Заполненные поля | Ожидание |
-|---|---|---|---|
-| P1 | `quest` | `quest_revision_id` | OK |
-| P2 | `quest_step` | `quest_step_revision_id` | OK |
-| P3 | `dialogue_option` | `dialogue_option_revision_id` | OK |
-| P4 | `map_marker` | `map_marker_revision_id` | OK |
-| P5 | `collectible` | `collectible_revision_id` | OK |
-| P6 | `reward_campaign` | `reward_campaign_revision_id` | OK |
-| P7 | `note` | `note='...'`, все FK NULL | OK |
-| N1 | `quest` | только `quest_step_revision_id` | ошибка CHECK |
-| N2 | `quest` | `quest_revision_id` + `map_marker_revision_id` | ошибка CHECK |
-| N3 | `quest` | `quest_revision_id` + `note='x'` (note у не-note типа) | ошибка CHECK |
-| N4 | `quest_step` | только `quest_revision_id` | ошибка CHECK |
-| N5 | `quest_step` | `quest_step_revision_id` + `note='x'` | ошибка CHECK |
-| N6 | `dialogue_option` | только `quest_step_revision_id` | ошибка CHECK |
-| N7 | `map_marker` | только `collectible_revision_id` | ошибка CHECK |
-| N8 | `collectible` | только `map_marker_revision_id` | ошибка CHECK |
-| N9 | `reward_campaign` | только `quest_revision_id` | ошибка CHECK |
-| N10 | `note` | `note` NULL, все FK NULL | ошибка CHECK |
-| N11 | `note` | любой FK заполнен (например, `quest_revision_id`) + `note='x'` | ошибка CHECK |
-| N12 | любой не-note | все FK NULL (в т. ч. с `note='x'` или без) | ошибка CHECK |
-| N13 | `quest` | `quest_revision_id` несуществующий UUID | ошибка FK (`23503`) |
+| №   | `item_type`       | Заполненные поля                                               | Ожидание            |
+| --- | ----------------- | -------------------------------------------------------------- | ------------------- |
+| P1  | `quest`           | `quest_revision_id`                                            | OK                  |
+| P2  | `quest_step`      | `quest_step_revision_id`                                       | OK                  |
+| P3  | `dialogue_option` | `dialogue_option_revision_id`                                  | OK                  |
+| P4  | `map_marker`      | `map_marker_revision_id`                                       | OK                  |
+| P5  | `collectible`     | `collectible_revision_id`                                      | OK                  |
+| P6  | `reward_campaign` | `reward_campaign_revision_id`                                  | OK                  |
+| P7  | `note`            | `note='...'`, все FK NULL                                      | OK                  |
+| N1  | `quest`           | только `quest_step_revision_id`                                | ошибка CHECK        |
+| N2  | `quest`           | `quest_revision_id` + `map_marker_revision_id`                 | ошибка CHECK        |
+| N3  | `quest`           | `quest_revision_id` + `note='x'` (note у не-note типа)         | ошибка CHECK        |
+| N4  | `quest_step`      | только `quest_revision_id`                                     | ошибка CHECK        |
+| N5  | `quest_step`      | `quest_step_revision_id` + `note='x'`                          | ошибка CHECK        |
+| N6  | `dialogue_option` | только `quest_step_revision_id`                                | ошибка CHECK        |
+| N7  | `map_marker`      | только `collectible_revision_id`                               | ошибка CHECK        |
+| N8  | `collectible`     | только `map_marker_revision_id`                                | ошибка CHECK        |
+| N9  | `reward_campaign` | только `quest_revision_id`                                     | ошибка CHECK        |
+| N10 | `note`            | `note` NULL, все FK NULL                                       | ошибка CHECK        |
+| N11 | `note`            | любой FK заполнен (например, `quest_revision_id`) + `note='x'` | ошибка CHECK        |
+| N12 | любой не-note     | все FK NULL (в т. ч. с `note='x'` или без)                     | ошибка CHECK        |
+| N13 | `quest`           | `quest_revision_id` несуществующий UUID                        | ошибка FK (`23503`) |
 
 ## 7. Карта, тайники, коллекции, медиа
 
 ### `map_sources` (источник карты и его правовой статус)
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| title | text NOT NULL | |
-| provider | text NULL | автор/провайдер |
-| license_name | text NOT NULL | |
-| license_url | text NULL | |
-| attribution_text | text NOT NULL | обязательная строка атрибуции |
-| attribution_url | text NULL | |
-| terms_url | text NULL | |
-| tile_url_template | text NULL | для тайлового источника |
-| source_object_key | text NULL | для изображения в S3 |
-| coordinate_system | jsonb NOT NULL | описание границ/осей |
-| is_allowed | boolean NOT NULL DEFAULT false | разрешено ли использование |
-| verified_at | timestamptz NULL | |
-| created_at / updated_at | timestamptz NOT NULL | |
+
+| Поле                    | Тип                            | Примечание                    |
+| ----------------------- | ------------------------------ | ----------------------------- |
+| id                      | uuid PK                        |                               |
+| title                   | text NOT NULL                  |                               |
+| provider                | text NULL                      | автор/провайдер               |
+| license_name            | text NOT NULL                  |                               |
+| license_url             | text NULL                      |                               |
+| attribution_text        | text NOT NULL                  | обязательная строка атрибуции |
+| attribution_url         | text NULL                      |                               |
+| terms_url               | text NULL                      |                               |
+| tile_url_template       | text NULL                      | для тайлового источника       |
+| source_object_key       | text NULL                      | для изображения в S3          |
+| coordinate_system       | jsonb NOT NULL                 | описание границ/осей          |
+| is_allowed              | boolean NOT NULL DEFAULT false | разрешено ли использование    |
+| verified_at             | timestamptz NULL               |                               |
+| created_at / updated_at | timestamptz NOT NULL           |                               |
 
 `CHECK (tile_url_template IS NOT NULL OR source_object_key IS NOT NULL)`.
 
 ### `map_layers`
+
 `id uuid PK`, `map_source_id uuid FK → map_sources ON DELETE RESTRICT NOT NULL`, `code text UNIQUE NOT NULL`, `title text NOT NULL`, `layer_type enum('base_map','region','underground','markers','heatmap','custom') NOT NULL`, `tile_config jsonb NOT NULL DEFAULT '{}'`, `coordinate_system jsonb NOT NULL`, `is_visible_default boolean NOT NULL DEFAULT true`, `sort_order int NOT NULL DEFAULT 0`, `attribution_override text NULL`, `created_at timestamptz NOT NULL`, `archived_at timestamptz NULL`. Индекс `(map_source_id)`.
 
 ### `map_markers` / `map_marker_revisions`
+
 `map_markers`: `id uuid PK`, `layer_id uuid FK → map_layers ON DELETE RESTRICT NOT NULL`, `marker_key text NOT NULL`, `created_at timestamptz NOT NULL`, `archived_at timestamptz NULL`, `UNIQUE (layer_id, marker_key)`.
 `map_marker_revisions` (шаблон): `marker_type enum('stash','secret','collectible','npc','quest_point','promo','other') NOT NULL`, `title text NOT NULL`, `description text NULL`, `x_norm numeric(9,6) NOT NULL CHECK (x_norm BETWEEN 0 AND 1)`, `y_norm numeric(9,6) NOT NULL CHECK (y_norm BETWEEN 0 AND 1)`, `region_code text NULL`, `quest_id uuid FK → quests ON DELETE RESTRICT NULL`, `quest_step_id uuid FK → quest_steps ON DELETE RESTRICT NULL`, `collectible_id uuid FK → collectibles ON DELETE RESTRICT NULL`.
 
 ### `collectibles` / `collectible_revisions`
+
 `collectibles`: `id uuid PK`, `code text UNIQUE NOT NULL`, `created_at timestamptz NOT NULL`, `archived_at timestamptz NULL`.
 `collectible_revisions` (шаблон): `title text NOT NULL`, `category text NULL`, `description text NULL`, `total_expected int NULL CHECK (total_expected IS NULL OR total_expected >= 0)`.
 
 ### `media_assets`
+
 `id uuid PK`, `object_key text UNIQUE NOT NULL`, `mime text NOT NULL`, `width int NULL`, `height int NULL`, `size_bytes bigint NOT NULL CHECK (size_bytes > 0)`, `sha256 text NOT NULL`, `author text NULL`, `license_note text NULL`, `source_url text NULL`, `created_at timestamptz NOT NULL`.
 
 ### `marker_media`
+
 `id uuid PK`, `marker_id uuid FK → map_markers ON DELETE CASCADE NOT NULL`, `media_id uuid FK → media_assets ON DELETE RESTRICT NOT NULL`, `position int NOT NULL DEFAULT 0 CHECK (position >= 0)`, `caption text NULL`, `UNIQUE (marker_id, media_id)`.
 
 ## 8. Бесплатные награды: неизменяемые ревизии кампаний, правила, статусы
@@ -425,24 +468,25 @@ ADD CONSTRAINT guide_version_items_type_ref_chk CHECK (
 `id uuid PK`, `slug text UNIQUE NOT NULL`, `kind enum('promo_code','giveaway','event_reward','login_bonus','twitch_drop','other') NOT NULL`, `created_at timestamptz NOT NULL`, `updated_at timestamptz NOT NULL`.
 
 `reward_campaign_revisions` (append-only, шаблон ревизий +):
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| campaign_id | uuid FK → reward_campaigns ON DELETE RESTRICT NOT NULL | `UNIQUE (id, campaign_id)` — для составного FK из историй получений |
-| revision_no | int NOT NULL CHECK (revision_no >= 1) | `UNIQUE (campaign_id, revision_no)` |
-| game_version_id | uuid FK → game_versions ON DELETE RESTRICT NULL | |
-| title | text NOT NULL | |
-| description | text NULL | |
-| starts_at / ends_at | timestamptz NULL | `CHECK (starts_at IS NULL OR ends_at IS NULL OR ends_at > starts_at)` |
-| source_id | uuid NOT NULL FK → sources ON DELETE RESTRICT | обязательный источник ревизии (см. §5.0; ручное наблюдение — `manual_owner_observation`) |
-| confidence | enum(...) NOT NULL DEFAULT 'unconfirmed' | |
-| verified_at / verified_by | timestamptz / uuid FK NULL | |
-| change_summary | text NULL | |
-| change_event_id | uuid FK → change_events ON DELETE SET NULL NULL | |
-| published_at | timestamptz NULL | |
-| is_current | boolean NOT NULL DEFAULT true | частичный уникальный индекс `UNIQUE (campaign_id) WHERE is_current = true` |
-| created_by | uuid FK → accounts ON DELETE SET NULL NULL | |
-| created_at | timestamptz NOT NULL | |
+
+| Поле                      | Тип                                                    | Примечание                                                                               |
+| ------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| id                        | uuid PK                                                |                                                                                          |
+| campaign_id               | uuid FK → reward_campaigns ON DELETE RESTRICT NOT NULL | `UNIQUE (id, campaign_id)` — для составного FK из историй получений                      |
+| revision_no               | int NOT NULL CHECK (revision_no >= 1)                  | `UNIQUE (campaign_id, revision_no)`                                                      |
+| game_version_id           | uuid FK → game_versions ON DELETE RESTRICT NULL        |                                                                                          |
+| title                     | text NOT NULL                                          |                                                                                          |
+| description               | text NULL                                              |                                                                                          |
+| starts_at / ends_at       | timestamptz NULL                                       | `CHECK (starts_at IS NULL OR ends_at IS NULL OR ends_at > starts_at)`                    |
+| source_id                 | uuid NOT NULL FK → sources ON DELETE RESTRICT          | обязательный источник ревизии (см. §5.0; ручное наблюдение — `manual_owner_observation`) |
+| confidence                | enum(...) NOT NULL DEFAULT 'unconfirmed'               |                                                                                          |
+| verified_at / verified_by | timestamptz / uuid FK NULL                             |                                                                                          |
+| change_summary            | text NULL                                              |                                                                                          |
+| change_event_id           | uuid FK → change_events ON DELETE SET NULL NULL        |                                                                                          |
+| published_at              | timestamptz NULL                                       |                                                                                          |
+| is_current                | boolean NOT NULL DEFAULT true                          | частичный уникальный индекс `UNIQUE (campaign_id) WHERE is_current = true`               |
+| created_by                | uuid FK → accounts ON DELETE SET NULL NULL             |                                                                                          |
+| created_at                | timestamptz NOT NULL                                   |                                                                                          |
 
 > **В ревизии нет колонки `status`.** Статус `expired`/`upcoming`/`active`/`revoked` **вычисляется по времени и событиям отзыва**, а не требует изменения неизменяемой ревизии (см. §8.5). Триггеры запрещают UPDATE содержимого и DELETE ревизии; `is_current` может переключаться только при создании новой ревизии.
 
@@ -454,15 +498,16 @@ ADD CONSTRAINT guide_version_items_type_ref_chk CHECK (
 Все дочерние таблицы ссылаются на **`campaign_revision_id`** и неизменяемы (триггеры запрещают UPDATE/DELETE). Изменение условий/состава/промокода = новая ревизия кампании с новыми дочерними строками; старая ревизия сохраняет старые строки.
 
 **`promo_codes`** (версионируются через ревизию кампании):
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| campaign_revision_id | uuid FK → reward_campaign_revisions ON DELETE CASCADE NOT NULL | |
-| code | text NOT NULL | |
-| code_normalized | text NOT NULL | |
-| redeem_url | text NULL | |
-| note | text NULL | |
-| created_at | timestamptz NOT NULL | |
+
+| Поле                 | Тип                                                            | Примечание |
+| -------------------- | -------------------------------------------------------------- | ---------- |
+| id                   | uuid PK                                                        |            |
+| campaign_revision_id | uuid FK → reward_campaign_revisions ON DELETE CASCADE NOT NULL |            |
+| code                 | text NOT NULL                                                  |            |
+| code_normalized      | text NOT NULL                                                  |            |
+| redeem_url           | text NULL                                                      |            |
+| note                 | text NULL                                                      |            |
+| created_at           | timestamptz NOT NULL                                           |            |
 
 `UNIQUE (campaign_revision_id, code_normalized)`. Если промокод меняется — создаётся новая ревизия кампании с новой строкой `promo_codes`; старая ревизия продолжает отдавать старый код.
 
@@ -470,25 +515,27 @@ ADD CONSTRAINT guide_version_items_type_ref_chk CHECK (
 `id uuid PK`, `campaign_revision_id uuid FK → reward_campaign_revisions ON DELETE CASCADE NOT NULL`, `position int NOT NULL DEFAULT 0 CHECK (position >= 0)`, `reward_type enum('item','currency','reputation','experience','cosmetic','access','other') NOT NULL`, `item_revision_id uuid FK → item_revisions ON DELETE RESTRICT NULL` (конкретная ревизия предмета для исторической точности), `amount numeric NULL`, `note text NULL`, `created_at timestamptz NOT NULL`, `CHECK (reward_type <> 'item' OR item_revision_id IS NOT NULL)`, индекс `(campaign_revision_id)`.
 
 **`reward_rules`** (правила получения; региональные правила вынесены в отдельную таблицу):
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| campaign_revision_id | uuid FK → reward_campaign_revisions ON DELETE CASCADE NOT NULL | |
-| rule_type | enum(`once_per_account`,`once_per_character`,`new_characters_only`,`event_participation`) NOT NULL | `region_allow`/`region_deny` и `min_level` в этой таблице отсутствуют |
-| params | jsonb NOT NULL DEFAULT '{}' | `new_characters_only`: `{"character_created_after":"YYYY-MM-DD"}`; `event_participation`: `{"event_code":"..."}` |
-| description | text NULL | |
-| created_at | timestamptz NOT NULL | |
+
+| Поле                 | Тип                                                                                                | Примечание                                                                                                       |
+| -------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| id                   | uuid PK                                                                                            |                                                                                                                  |
+| campaign_revision_id | uuid FK → reward_campaign_revisions ON DELETE CASCADE NOT NULL                                     |                                                                                                                  |
+| rule_type            | enum(`once_per_account`,`once_per_character`,`new_characters_only`,`event_participation`) NOT NULL | `region_allow`/`region_deny` и `min_level` в этой таблице отсутствуют                                            |
+| params               | jsonb NOT NULL DEFAULT '{}'                                                                        | `new_characters_only`: `{"character_created_after":"YYYY-MM-DD"}`; `event_participation`: `{"event_code":"..."}` |
+| description          | text NULL                                                                                          |                                                                                                                  |
+| created_at           | timestamptz NOT NULL                                                                               |                                                                                                                  |
 
 Индекс `(campaign_revision_id, rule_type)`. `min_level` исключён из v1 (нет проверяемого поля уровня персонажа и подтверждённого источника); при появлении — отдельный ADR с полем `characters.level` + `level_source_id`.
 
 **`reward_region_rules`** (единственное место региональных правил):
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| campaign_revision_id | uuid FK → reward_campaign_revisions ON DELETE CASCADE NOT NULL | |
-| mode | enum(`allow`,`deny`) NOT NULL | |
-| country_code | text NOT NULL CHECK (country_code ~ '^[A-Z]{2}$') | ISO 3166-1 alpha-2 |
-| created_at | timestamptz NOT NULL | |
+
+| Поле                 | Тип                                                            | Примечание         |
+| -------------------- | -------------------------------------------------------------- | ------------------ |
+| id                   | uuid PK                                                        |                    |
+| campaign_revision_id | uuid FK → reward_campaign_revisions ON DELETE CASCADE NOT NULL |                    |
+| mode                 | enum(`allow`,`deny`) NOT NULL                                  |                    |
+| country_code         | text NOT NULL CHECK (country_code ~ '^[A-Z]{2}$')              | ISO 3166-1 alpha-2 |
+| created_at           | timestamptz NOT NULL                                           |                    |
 
 `UNIQUE (campaign_revision_id, mode, country_code)`, индекс `(campaign_revision_id)`.
 
@@ -498,18 +545,20 @@ ADD CONSTRAINT guide_version_items_type_ref_chk CHECK (
 ### 8.3 История получений (привязана к стабильной кампании)
 
 **`account_reward_claims`**:
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| account_id | uuid FK → accounts ON DELETE CASCADE NOT NULL | |
-| campaign_id | uuid FK → reward_campaigns ON DELETE RESTRICT NOT NULL | стабильная идентичность кампании |
-| campaign_revision_id | uuid FK → reward_campaign_revisions ON DELETE RESTRICT NOT NULL | ревизия, по условиям которой зафиксировано получение |
-| status | enum(`claimed`,`used`,`missed`,`skipped`) NOT NULL DEFAULT `claimed` | |
-| claimed_at / used_at / missed_at / skipped_at | timestamptz NULL | |
-| note | text NULL | |
-| created_at / updated_at | timestamptz NOT NULL | |
+
+| Поле                                          | Тип                                                                  | Примечание                                           |
+| --------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------- |
+| id                                            | uuid PK                                                              |                                                      |
+| account_id                                    | uuid FK → accounts ON DELETE CASCADE NOT NULL                        |                                                      |
+| campaign_id                                   | uuid FK → reward_campaigns ON DELETE RESTRICT NOT NULL               | стабильная идентичность кампании                     |
+| campaign_revision_id                          | uuid FK → reward_campaign_revisions ON DELETE RESTRICT NOT NULL      | ревизия, по условиям которой зафиксировано получение |
+| status                                        | enum(`claimed`,`used`,`missed`,`skipped`) NOT NULL DEFAULT `claimed` |                                                      |
+| claimed_at / used_at / missed_at / skipped_at | timestamptz NULL                                                     |                                                      |
+| note                                          | text NULL                                                            |                                                      |
+| created_at / updated_at                       | timestamptz NOT NULL                                                 |                                                      |
 
 Ограничения:
+
 - `UNIQUE (account_id, campaign_id)` — одна строка истории на пару (аккаунт, кампания); смена статуса происходит в этой же строке по допустимым переходам (§8.6).
 - **Составной FK принадлежности ревизии кампании:** `FOREIGN KEY (campaign_revision_id, campaign_id) REFERENCES reward_campaign_revisions (id, campaign_id) ON DELETE RESTRICT` (опирается на `UNIQUE (id, campaign_id)` в `reward_campaign_revisions`). Ревизия кампании B не может быть записана в историю кампании A — БД отклонит вставку/обновление (ошибка FK `23503`). Отрицательный integration-тест обязателен (T-606).
 
@@ -534,6 +583,7 @@ ADD CONSTRAINT guide_version_items_type_ref_chk CHECK (
 ### 8.5 Вычисляемый статус кампании (не хранится в ревизии)
 
 Для ревизии `R` кампании `C` на момент `now()`:
+
 1. `revoked` — если существует `reward_campaign_revocations` для `C` с `revoked_at <= now()`;
 2. иначе `upcoming` — если `R.starts_at IS NOT NULL AND now() < R.starts_at`;
 3. иначе `expired` — если `R.ends_at IS NOT NULL AND now() >= R.ends_at`;
@@ -543,16 +593,16 @@ ADD CONSTRAINT guide_version_items_type_ref_chk CHECK (
 
 ### 8.6 Статусная машина получений (`claimed`/`used`/`missed`/`skipped`)
 
-| Из | В | Кто/когда | Условия |
-|---|---|---|---|
-| — (нет строки) | `claimed` | пользователь | `evaluateRewardEligibility = eligible`; выставляется `claimed_at` |
-| — (нет строки) | `skipped` | пользователь | доступная кампания, пользователь отказался; `skipped_at` |
-| `skipped` | `claimed` | пользователь | кампания всё ещё `active` и все правила проходят; `claimed_at` |
-| `claimed` | `used` | пользователь | награда активирована/использована; `used_at` |
-| `claimed` | `missed` | фоновое задание/пользователь | `now() >= ends_at` или есть отзыв; `missed_at` |
-| `skipped` | `missed` | фоновое задание | `now() >= ends_at` или есть отзыв; `missed_at` |
-| `used` | — | — | терминальный |
-| `missed` | — | — | терминальный |
+| Из             | В         | Кто/когда                    | Условия                                                           |
+| -------------- | --------- | ---------------------------- | ----------------------------------------------------------------- |
+| — (нет строки) | `claimed` | пользователь                 | `evaluateRewardEligibility = eligible`; выставляется `claimed_at` |
+| — (нет строки) | `skipped` | пользователь                 | доступная кампания, пользователь отказался; `skipped_at`          |
+| `skipped`      | `claimed` | пользователь                 | кампания всё ещё `active` и все правила проходят; `claimed_at`    |
+| `claimed`      | `used`    | пользователь                 | награда активирована/использована; `used_at`                      |
+| `claimed`      | `missed`  | фоновое задание/пользователь | `now() >= ends_at` или есть отзыв; `missed_at`                    |
+| `skipped`      | `missed`  | фоновое задание              | `now() >= ends_at` или есть отзыв; `missed_at`                    |
+| `used`         | —         | —                            | терминальный                                                      |
+| `missed`       | —         | —                            | терминальный                                                      |
 
 Запрещённые переходы (триггер БД): `used → *`, `missed → *`, `claimed → skipped`, `claimed → claimed`, `skipped → used`, `skipped → skipped`, любые переходы с `*_at`-метками в прошлое. Повторное получение при `once_per_account`/`once_per_character` отклоняется правилами §8.4 и `UNIQUE`-ограничениями.
 
@@ -561,27 +611,31 @@ ADD CONSTRAINT guide_version_items_type_ref_chk CHECK (
 > Термин `character_progress` не используется: прогресс хранится в таблицах ниже.
 
 ### `character_quest_status`
+
 `id uuid PK`, `character_id uuid FK → characters ON DELETE CASCADE NOT NULL`, `quest_id uuid FK → quests ON DELETE RESTRICT NOT NULL`, `status enum('not_started','in_progress','done','skipped','blocked') NOT NULL DEFAULT 'not_started'`, `started_at timestamptz NULL`, `completed_at timestamptz NULL`, `note text NULL`, `created_at / updated_at timestamptz NOT NULL`, `UNIQUE (character_id, quest_id)`. Индекс `(character_id, status)`.
 
 ### `character_step_progress`
+
 `id uuid PK`, `character_id uuid FK → characters ON DELETE CASCADE NOT NULL`, `step_id uuid FK → quest_steps ON DELETE RESTRICT NOT NULL`, `status enum('not_started','done','skipped') NOT NULL DEFAULT 'not_started'`, `completed_at timestamptz NULL`, `created_at / updated_at timestamptz NOT NULL`, `UNIQUE (character_id, step_id)`.
 
 ### `character_choices` (с сохранением конкретных редакций узла и варианта)
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| playthrough_id | uuid FK → playthroughs ON DELETE CASCADE NOT NULL | |
-| character_id | uuid FK → characters ON DELETE CASCADE NOT NULL | |
-| dialogue_node_id | uuid FK → dialogue_nodes ON DELETE RESTRICT NOT NULL | стабильная идентичность узла |
-| dialogue_node_revision_id | uuid FK → dialogue_node_revisions ON DELETE RESTRICT NOT NULL | **конкретная редакция узла**, доступная персонажу при выборе |
-| dialogue_option_id | uuid FK → dialogue_options ON DELETE RESTRICT NOT NULL | стабильная идентичность варианта |
-| dialogue_option_revision_id | uuid FK → dialogue_option_revisions ON DELETE RESTRICT NOT NULL | **конкретная редакция варианта**, выбранная персонажем |
-| game_version_id | uuid FK → game_versions ON DELETE RESTRICT NULL | версия игры на момент выбора |
-| chosen_at | timestamptz NOT NULL | |
-| note | text NULL | |
-| created_at | timestamptz NOT NULL | |
+
+| Поле                        | Тип                                                             | Примечание                                                   |
+| --------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------ |
+| id                          | uuid PK                                                         |                                                              |
+| playthrough_id              | uuid FK → playthroughs ON DELETE CASCADE NOT NULL               |                                                              |
+| character_id                | uuid FK → characters ON DELETE CASCADE NOT NULL                 |                                                              |
+| dialogue_node_id            | uuid FK → dialogue_nodes ON DELETE RESTRICT NOT NULL            | стабильная идентичность узла                                 |
+| dialogue_node_revision_id   | uuid FK → dialogue_node_revisions ON DELETE RESTRICT NOT NULL   | **конкретная редакция узла**, доступная персонажу при выборе |
+| dialogue_option_id          | uuid FK → dialogue_options ON DELETE RESTRICT NOT NULL          | стабильная идентичность варианта                             |
+| dialogue_option_revision_id | uuid FK → dialogue_option_revisions ON DELETE RESTRICT NOT NULL | **конкретная редакция варианта**, выбранная персонажем       |
+| game_version_id             | uuid FK → game_versions ON DELETE RESTRICT NULL                 | версия игры на момент выбора                                 |
+| chosen_at                   | timestamptz NOT NULL                                            |                                                              |
+| note                        | text NULL                                                       |                                                              |
+| created_at                  | timestamptz NOT NULL                                            |                                                              |
 
 Ограничения (историческая точность и согласованность):
+
 - `UNIQUE (playthrough_id, dialogue_node_id)` — один выбор на узел в рамках прохождения;
 - составной FK `(dialogue_option_id, dialogue_node_id) → dialogue_options(id, node_id)` — вариант принадлежит узлу;
 - составной FK `(dialogue_option_revision_id, dialogue_option_id) → dialogue_option_revisions(id, option_id)` — выбранная редакция является ревизией именно этого варианта;
@@ -592,30 +646,35 @@ ADD CONSTRAINT guide_version_items_type_ref_chk CHECK (
 > Благодаря сохранённым `dialogue_node_revision_id` и `dialogue_option_revision_id` старые прохождения после патчей показывают исходный текст реплики/варианта и исходные последствия; выбор не «переезжает» на новую редакцию. Стабильные `dialogue_node_id`/`dialogue_option_id` используются для уникальности и логической привязки к узлу, а историческое содержание фиксируется ревизиями.
 
 ### `character_markers`
+
 `id uuid PK`, `character_id uuid FK → characters ON DELETE CASCADE NOT NULL`, `marker_id uuid FK → map_markers ON DELETE RESTRICT NOT NULL`, `found boolean NOT NULL DEFAULT false`, `found_at timestamptz NULL`, `UNIQUE (character_id, marker_id)`.
 
 ### `character_collectibles`
+
 `id uuid PK`, `character_id uuid FK → characters ON DELETE CASCADE NOT NULL`, `collectible_id uuid FK → collectibles ON DELETE RESTRICT NOT NULL`, `collected_count int NOT NULL DEFAULT 0 CHECK (collected_count >= 0)`, `completed_at timestamptz NULL`, `UNIQUE (character_id, collectible_id)`.
 
 ### `checklists` / `checklist_items` (строгий CHECK соответствия типа и FK)
+
 `checklists`: `id uuid PK`, `character_id uuid FK → characters ON DELETE CASCADE NOT NULL`, `guide_version_id uuid FK → guide_versions ON DELETE SET NULL NULL`, `scope enum('full','faction','collection','custom') NOT NULL`, `created_at timestamptz NOT NULL`.
 
 `checklist_items`:
-| Поле | Тип | Примечание |
-|---|---|---|
-| id | uuid PK | |
-| checklist_id | uuid FK → checklists ON DELETE CASCADE NOT NULL | |
-| item_type | enum(`quest`,`quest_step`,`map_marker`,`collectible`,`reward_campaign`) NOT NULL | |
-| quest_id | uuid FK → quests ON DELETE RESTRICT NULL | |
-| step_id | uuid FK → quest_steps ON DELETE RESTRICT NULL | |
-| marker_id | uuid FK → map_markers ON DELETE RESTRICT NULL | |
-| collectible_id | uuid FK → collectibles ON DELETE RESTRICT NULL | |
-| campaign_id | uuid FK → reward_campaigns ON DELETE RESTRICT NULL | |
-| is_done | boolean NOT NULL DEFAULT false | |
-| done_at | timestamptz NULL | |
-| position | int NOT NULL CHECK (position >= 0) | |
+
+| Поле           | Тип                                                                              | Примечание |
+| -------------- | -------------------------------------------------------------------------------- | ---------- |
+| id             | uuid PK                                                                          |            |
+| checklist_id   | uuid FK → checklists ON DELETE CASCADE NOT NULL                                  |            |
+| item_type      | enum(`quest`,`quest_step`,`map_marker`,`collectible`,`reward_campaign`) NOT NULL |            |
+| quest_id       | uuid FK → quests ON DELETE RESTRICT NULL                                         |            |
+| step_id        | uuid FK → quest_steps ON DELETE RESTRICT NULL                                    |            |
+| marker_id      | uuid FK → map_markers ON DELETE RESTRICT NULL                                    |            |
+| collectible_id | uuid FK → collectibles ON DELETE RESTRICT NULL                                   |            |
+| campaign_id    | uuid FK → reward_campaigns ON DELETE RESTRICT NULL                               |            |
+| is_done        | boolean NOT NULL DEFAULT false                                                   |            |
+| done_at        | timestamptz NULL                                                                 |            |
+| position       | int NOT NULL CHECK (position >= 0)                                               |            |
 
 **Точное SQL CHECK-ограничение:**
+
 ```sql
 ALTER TABLE checklist_items
 ADD CONSTRAINT checklist_items_type_ref_chk CHECK (
@@ -631,6 +690,7 @@ ADD CONSTRAINT checklist_items_type_ref_chk CHECK (
     AND num_nonnulls(quest_id, step_id, marker_id, collectible_id) = 0)
 );
 ```
+
 Частичные уникальные индексы: `(checklist_id, quest_id) WHERE quest_id IS NOT NULL`, `(checklist_id, step_id) WHERE step_id IS NOT NULL`, `(checklist_id, marker_id) WHERE marker_id IS NOT NULL`, `(checklist_id, collectible_id) WHERE collectible_id IS NOT NULL`, `(checklist_id, campaign_id) WHERE campaign_id IS NOT NULL`.
 
 **Тесты на неверные комбинации (`checklist_items`):** `quest` + `step_id` → ошибка; `quest` + `quest_id`+`marker_id` → ошибка; `quest_step` + только `step_id` → OK; `quest_step` + `quest_id` → ошибка; `map_marker` + `collectible_id` → ошибка; `collectible` + `collectible_id` → OK; `reward_campaign` + `campaign_id` → OK; `reward_campaign` + `marker_id` → ошибка; любой тип без своей ссылки → ошибка.
@@ -638,26 +698,35 @@ ADD CONSTRAINT checklist_items_type_ref_chk CHECK (
 ## 10. Мониторинг, очередь и ревью
 
 ### `monitor_jobs`
+
 `id uuid PK`, `source_id uuid FK → sources ON DELETE CASCADE NOT NULL`, `schedule_cron text NOT NULL`, `is_enabled boolean NOT NULL DEFAULT true`, `config jsonb NOT NULL DEFAULT '{}'`, `last_run_id uuid FK → job_runs ON DELETE SET NULL NULL`, `last_run_at timestamptz NULL`, `next_run_at timestamptz NULL`, `created_at / updated_at timestamptz NOT NULL`, `UNIQUE (source_id, schedule_cron)`.
 
 ### `job_runs` (единый журнал запусков фоновых задач)
+
 `id uuid PK`, `job_type enum('source_monitor','change_detect','impact_analyze','backup','export','link_check','promo_expiry','other') NOT NULL`, `monitor_job_id uuid FK → monitor_jobs ON DELETE SET NULL NULL`, `queue_job_id text NULL`, `started_at timestamptz NOT NULL`, `finished_at timestamptz NULL`, `status enum('running','ok','error','skipped') NOT NULL DEFAULT 'running'`, `stats jsonb NOT NULL DEFAULT '{}'`, `error text NULL`, `created_at timestamptz NOT NULL`. Индексы `(job_type, started_at DESC)`, `(monitor_job_id, started_at DESC)`, `(status)`.
 
+> **Реализация (T-108, миграция `0012_job_runs_monitor_jobs`):** оба ENUM (`job_type`, `job_run_status`), таблицы и индексы созданы в PostgreSQL; `monitor_jobs` — минимальная структура (без планировщика и адаптеров источников, это T-701). Циклическая связь `monitor_jobs.last_run_id → job_runs.id` и `job_runs.monitor_job_id → monitor_jobs.id` — обе `ON DELETE SET NULL`; `monitor_jobs.source_id → sources` — `ON DELETE CASCADE`; `UNIQUE (source_id, schedule_cron)`. Воркер пишет в `job_runs` по строке на каждую попытку pg-boss: `running` при старте (с реальным `queue_job_id` — идентификатором задания pg-boss), затем `ok`/`error` с `finished_at`, безопасными `stats` и ограниченным по длине очищенным `error` (без секретов и строк подключения); повторная доставка после ошибки создаёт новую строку с тем же `queue_job_id` и не перезаписывает историю.
+
 ### `change_events`
+
 `id uuid PK`, `source_id uuid FK → sources ON DELETE RESTRICT NOT NULL`, `snapshot_id uuid FK → source_snapshots ON DELETE RESTRICT NOT NULL`, `previous_snapshot_id uuid FK → source_snapshots ON DELETE RESTRICT NULL`, `severity enum('info','minor','major','critical') NOT NULL`, `summary text NOT NULL`, `diff jsonb NOT NULL DEFAULT '{}'`, `detected_at timestamptz NOT NULL`, `status enum('new','triaged','processed','ignored') NOT NULL DEFAULT 'new'`. Индексы `(source_id, detected_at DESC)`, `(status)`.
 
 ### `review_items` (типизированные FK + CHECK ровно одной привязки)
+
 `id uuid PK`, `change_event_id uuid FK → change_events ON DELETE SET NULL NULL`, `reason text NOT NULL`, `status enum('open','in_progress','resolved','rejected') NOT NULL DEFAULT 'open'`, `assigned_to uuid FK → accounts ON DELETE SET NULL NULL`, `resolution_note text NULL`, `created_at timestamptz NOT NULL`, `resolved_at timestamptz NULL`, nullable FK-колонки: `claim_id → claims`, `quest_id → quests`, `quest_step_id → quest_steps`, `quest_edge_id → quest_edges`, `step_condition_id → step_conditions`, `dialogue_option_id → dialogue_options`, `guide_id → guides`, `map_marker_id → map_markers`, `reward_campaign_id → reward_campaigns`, `CHECK (num_nonnulls(claim_id, quest_id, quest_step_id, quest_edge_id, step_condition_id, dialogue_option_id, guide_id, map_marker_id, reward_campaign_id) = 1)`. Индексы по FK и `(status)`.
 
 ## 11. Аудит, бэкапы, экспорт
 
 ### `audit_log` (append-only)
+
 `id uuid PK`, `actor_account_id uuid FK → accounts ON DELETE SET NULL NULL`, `action text NOT NULL`, `entity_type text NOT NULL`, `entity_id uuid NULL`, `before jsonb NULL`, `after jsonb NULL`, `request_id text NULL`, `created_at timestamptz NOT NULL`. Индекс `(entity_type, entity_id, created_at DESC)`. Триггер: только INSERT.
 
 ### `backup_runs`
+
 `id uuid PK`, `backup_type enum('db_full','db_incremental','storage_manifest','user_export','verify_restore') NOT NULL`, `job_run_id uuid FK → job_runs ON DELETE SET NULL NULL`, `started_at timestamptz NOT NULL`, `finished_at timestamptz NULL`, `status enum('running','ok','error') NOT NULL DEFAULT 'running'`, `object_key text NULL`, `size_bytes bigint NULL`, `checksum text NULL`, `note text NULL`.
 
 ### `export_jobs`
+
 `id uuid PK`, `account_id uuid FK → accounts ON DELETE CASCADE NOT NULL`, `character_id uuid FK → characters ON DELETE CASCADE NULL`, `format enum('json') NOT NULL DEFAULT 'json'`, `status enum('queued','running','done','error') NOT NULL DEFAULT 'queued'`, `object_key text NULL`, `expires_at timestamptz NULL`, `created_at timestamptz NOT NULL`.
 
 ## 12. Сводка ограничений целостности и приёмочных проверок БД
@@ -674,3 +743,4 @@ ADD CONSTRAINT checklist_items_type_ref_chk CHECK (
 10. **Все FK** имеют явный `ON DELETE`; **все таблицы** имеют `id uuid PRIMARY KEY`; составных PK нет.
 11. **Миграции:** только Drizzle-миграции с ревью; перед применением в проде — автоматический снапшот (`ARCHITECTURE.md` §13).
 12. **`auth_login_attempts` (T-103, ADR-0034):** операционный журнал неудачных попыток входа для rate limit в PostgreSQL; не содержит игровых данных и не ссылается на игровые таблицы.
+13. **`job_runs` / `monitor_jobs` (T-108):** `job_runs` — единый журнал запусков фоновых задач (статусы `running`/`ok`/`error`/`skipped`, `stats jsonb NOT NULL DEFAULT '{}'`, nullable `error`, индексы `(job_type, started_at DESC)`, `(monitor_job_id, started_at DESC)`, `(status)`); `monitor_jobs` — минимальная конфигурация мониторинга источников с `UNIQUE (source_id, schedule_cron)`. Удаление источника каскадно удаляет его `monitor_jobs`; удаление `job_runs`/`monitor_jobs` обнуляет ссылки (`ON DELETE SET NULL`). `job_runs.queue_job_id` хранит идентификатор задания pg-boss (без FK: служебные таблицы pg-boss находятся в отдельной схеме `pgboss`).

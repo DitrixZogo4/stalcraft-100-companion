@@ -1,13 +1,5 @@
 import { sql } from "drizzle-orm";
-import {
-  foreignKey,
-  index,
-  jsonb,
-  pgTable,
-  text,
-  timestamp,
-  uuid,
-} from "drizzle-orm/pg-core";
+import { foreignKey, index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { accounts, changeEvents, gameVersions, sourceSnapshots, sources } from "./core.ts";
 import {
   choiceConsequenceRevisions,
@@ -24,7 +16,10 @@ import { collectibleRevisions, mapMarkerRevisions } from "./map.ts";
 import { rewardCampaignRevisions } from "./rewards.ts";
 import { confidenceEnum } from "./enums.ts";
 
-const id = () => uuid("id").primaryKey().default(sql`uuidv7()`);
+const id = () =>
+  uuid("id")
+    .primaryKey()
+    .default(sql`uuidv7()`);
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull();
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).notNull();
 
@@ -37,7 +32,9 @@ export const claims = pgTable(
     confidence: confidenceEnum("confidence").notNull().default("unconfirmed"),
     verifiedAt: timestamp("verified_at", { withTimezone: true }),
     verifiedBy: uuid("verified_by").references(() => accounts.id, { onDelete: "set null" }),
-    gameVersionId: uuid("game_version_id").references(() => gameVersions.id, { onDelete: "restrict" }),
+    gameVersionId: uuid("game_version_id").references(() => gameVersions.id, {
+      onDelete: "restrict",
+    }),
     notes: text("notes"),
     questRevisionId: uuid("quest_revision_id").references(() => questRevisions.id, {
       onDelete: "restrict",
@@ -66,9 +63,12 @@ export const claims = pgTable(
     mapMarkerRevisionId: uuid("map_marker_revision_id").references(() => mapMarkerRevisions.id, {
       onDelete: "restrict",
     }),
-    collectibleRevisionId: uuid("collectible_revision_id").references(() => collectibleRevisions.id, {
-      onDelete: "restrict",
-    }),
+    collectibleRevisionId: uuid("collectible_revision_id").references(
+      () => collectibleRevisions.id,
+      {
+        onDelete: "restrict",
+      },
+    ),
     itemRevisionId: uuid("item_revision_id").references(() => itemRevisions.id, {
       onDelete: "restrict",
     }),
@@ -138,7 +138,9 @@ export const claimHistory = pgTable(
     newConfidence: confidenceEnum("new_confidence"),
     reason: text("reason"),
     changedBy: uuid("changed_by").references(() => accounts.id, { onDelete: "set null" }),
-    changeEventId: uuid("change_event_id").references(() => changeEvents.id, { onDelete: "set null" }),
+    changeEventId: uuid("change_event_id").references(() => changeEvents.id, {
+      onDelete: "set null",
+    }),
     createdAt: createdAt(),
   },
   (t) => [index("claim_history_claim_created_idx").on(t.claimId, t.createdAt)],

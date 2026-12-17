@@ -500,10 +500,9 @@ describe("database integrity on real PostgreSQL 18", () => {
       await expect(q("delete from sources where id = $1", [seedSourceId])).rejects.toMatchObject(
         CHECK_VIOLATION,
       );
-      const seed = await q1<{ is_active: boolean }>(
-        "select is_active from sources where id = $1",
-        [seedSourceId],
-      );
+      const seed = await q1<{ is_active: boolean }>("select is_active from sources where id = $1", [
+        seedSourceId,
+      ]);
       expect(seed.is_active).toBe(true);
     });
   });
@@ -570,15 +569,15 @@ describe("database integrity on real PostgreSQL 18", () => {
     });
 
     it("N8: collectible with only map_marker_revision_id is rejected", async () => {
-      await expect(insertGuideItem("collectible", { marker: mapMarkerRevId })).rejects.toMatchObject(
-        CHECK_VIOLATION,
-      );
+      await expect(
+        insertGuideItem("collectible", { marker: mapMarkerRevId }),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
     });
 
     it("N9: reward_campaign with only quest_revision_id is rejected", async () => {
-      await expect(insertGuideItem("reward_campaign", { quest: questRev1Id })).rejects.toMatchObject(
-        CHECK_VIOLATION,
-      );
+      await expect(
+        insertGuideItem("reward_campaign", { quest: questRev1Id }),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
     });
 
     it("N10: note with NULL note and no references is rejected", async () => {
@@ -593,7 +592,9 @@ describe("database integrity on real PostgreSQL 18", () => {
 
     it("N12: any non-note type with all references NULL is rejected (with and without note)", async () => {
       await expect(insertGuideItem("quest", {}, null)).rejects.toMatchObject(CHECK_VIOLATION);
-      await expect(insertGuideItem("quest", {}, "note text")).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(insertGuideItem("quest", {}, "note text")).rejects.toMatchObject(
+        CHECK_VIOLATION,
+      );
       await expect(insertGuideItem("quest_step", {}, null)).rejects.toMatchObject(CHECK_VIOLATION);
       await expect(insertGuideItem("map_marker", {}, null)).rejects.toMatchObject(CHECK_VIOLATION);
     });
@@ -608,9 +609,9 @@ describe("database integrity on real PostgreSQL 18", () => {
       await expect(
         q("update guide_version_items set position = 999 where id = $1", [p1ItemId]),
       ).rejects.toMatchObject(CHECK_VIOLATION);
-      await expect(q("delete from guide_version_items where id = $1", [p1ItemId])).rejects.toMatchObject(
-        CHECK_VIOLATION,
-      );
+      await expect(
+        q("delete from guide_version_items where id = $1", [p1ItemId]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
     });
   });
 
@@ -629,10 +630,18 @@ describe("database integrity on real PostgreSQL 18", () => {
     });
 
     it("rejects invalid item_type/reference combinations", async () => {
-      const invalidCases: Array<[
-        string,
-        Partial<{ quest: string; step: string; marker: string; collectible: string; campaign: string }>,
-      ]> = [
+      const invalidCases: Array<
+        [
+          string,
+          Partial<{
+            quest: string;
+            step: string;
+            marker: string;
+            collectible: string;
+            campaign: string;
+          }>,
+        ]
+      > = [
         ["quest", { step: stepId }],
         ["quest", { quest: questId, marker: mapMarkerId }],
         ["quest_step", { quest: questId }],
@@ -655,9 +664,9 @@ describe("database integrity on real PostgreSQL 18", () => {
     it("enforces partial unique indexes per checklist", async () => {
       const checklistId = await createChecklist();
       await insertChecklistItem(checklistId, "quest", { quest: questId });
-      await expect(insertChecklistItem(checklistId, "quest", { quest: questId })).rejects.toMatchObject(
-        UNIQUE_VIOLATION,
-      );
+      await expect(
+        insertChecklistItem(checklistId, "quest", { quest: questId }),
+      ).rejects.toMatchObject(UNIQUE_VIOLATION);
     });
   });
 
@@ -723,9 +732,9 @@ describe("database integrity on real PostgreSQL 18", () => {
           claimId,
         ]),
       ).rejects.toMatchObject(CHECK_VIOLATION);
-      await expect(q("delete from claim_sources where claim_id = $1", [claimId])).rejects.toMatchObject(
-        CHECK_VIOLATION,
-      );
+      await expect(
+        q("delete from claim_sources where claim_id = $1", [claimId]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
     });
   });
 
@@ -806,7 +815,9 @@ describe("database integrity on real PostgreSQL 18", () => {
         [claimId, seedSourceId],
       );
       await expect(
-        q("update claims set confidence = 'community', updated_at = now() where id = $1", [claimId]),
+        q("update claims set confidence = 'community', updated_at = now() where id = $1", [
+          claimId,
+        ]),
       ).resolves.toBeDefined();
       await expect(
         q("update claims set confidence = 'verified_official', updated_at = now() where id = $1", [
@@ -881,15 +892,17 @@ describe("database integrity on real PostgreSQL 18", () => {
       );
       // claimed -> used is allowed
       await expect(
-        q("update account_reward_claims set status = 'used', used_at = now(), updated_at = now() where id = $1", [
-          claimRow.id,
-        ]),
+        q(
+          "update account_reward_claims set status = 'used', used_at = now(), updated_at = now() where id = $1",
+          [claimRow.id],
+        ),
       ).resolves.toBeDefined();
       // used is terminal
       await expect(
-        q("update account_reward_claims set status = 'missed', missed_at = now(), updated_at = now() where id = $1", [
-          claimRow.id,
-        ]),
+        q(
+          "update account_reward_claims set status = 'missed', missed_at = now(), updated_at = now() where id = $1",
+          [claimRow.id],
+        ),
       ).rejects.toMatchObject(CHECK_VIOLATION);
 
       // cannot insert with status missed or used
@@ -912,14 +925,16 @@ describe("database integrity on real PostgreSQL 18", () => {
         )
       ).id;
       await expect(
-        q("update character_reward_claims set status = 'claimed', claimed_at = now(), updated_at = now() where id = $1", [
-          skippedId,
-        ]),
+        q(
+          "update character_reward_claims set status = 'claimed', claimed_at = now(), updated_at = now() where id = $1",
+          [skippedId],
+        ),
       ).resolves.toBeDefined();
       await expect(
-        q("update character_reward_claims set status = 'skipped', skipped_at = now(), updated_at = now() where id = $1", [
-          skippedId,
-        ]),
+        q(
+          "update character_reward_claims set status = 'skipped', skipped_at = now(), updated_at = now() where id = $1",
+          [skippedId],
+        ),
       ).rejects.toMatchObject(CHECK_VIOLATION);
     });
 
@@ -930,7 +945,9 @@ describe("database integrity on real PostgreSQL 18", () => {
         [campaignRevA1Id],
       );
       await expect(
-        q("update promo_codes set code = 'CHANGED' where campaign_revision_id = $1", [campaignRevA1Id]),
+        q("update promo_codes set code = 'CHANGED' where campaign_revision_id = $1", [
+          campaignRevA1Id,
+        ]),
       ).rejects.toMatchObject(CHECK_VIOLATION);
       await expect(
         q("delete from promo_codes where campaign_revision_id = $1", [campaignRevA1Id]),
@@ -950,7 +967,9 @@ describe("database integrity on real PostgreSQL 18", () => {
         [campaignRevA1Id, itemRev1Id],
       );
       await expect(
-        q("update reward_items set note = 'changed' where campaign_revision_id = $1", [campaignRevA1Id]),
+        q("update reward_items set note = 'changed' where campaign_revision_id = $1", [
+          campaignRevA1Id,
+        ]),
       ).rejects.toMatchObject(CHECK_VIOLATION);
 
       await expect(
@@ -1209,9 +1228,9 @@ describe("database integrity on real PostgreSQL 18", () => {
       await expect(
         q("update item_revisions set source_id = $1 where id = $2", [sourceAId, itemRev1Id]),
       ).rejects.toMatchObject(CHECK_VIOLATION);
-      await expect(q("delete from item_revisions where id = $1", [itemRev1Id])).rejects.toMatchObject(
-        CHECK_VIOLATION,
-      );
+      await expect(
+        q("delete from item_revisions where id = $1", [itemRev1Id]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
 
       // Toggling is_current only is allowed (controlled transaction for a new revision).
       await q("update item_revisions set is_current = false where id = $1", [itemRev2Id]);
@@ -1246,16 +1265,17 @@ describe("database integrity on real PostgreSQL 18", () => {
       ).id;
 
       await expect(
-        q("update guide_versions set content_snapshot = '{\"changed\":true}'::jsonb where id = $1", [
-          publishedId,
-        ]),
+        q(
+          "update guide_versions set content_snapshot = '{\"changed\":true}'::jsonb where id = $1",
+          [publishedId],
+        ),
       ).rejects.toMatchObject(CHECK_VIOLATION);
       await expect(
         q("update guide_versions set content_hash = 'changed' where id = $1", [publishedId]),
       ).rejects.toMatchObject(CHECK_VIOLATION);
-      await expect(q("delete from guide_versions where id = $1", [publishedId])).rejects.toMatchObject(
-        CHECK_VIOLATION,
-      );
+      await expect(
+        q("delete from guide_versions where id = $1", [publishedId]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
 
       // Allowed status change for a published version.
       await expect(
@@ -1263,5 +1283,154 @@ describe("database integrity on real PostgreSQL 18", () => {
       ).resolves.toBeDefined();
     });
   });
-});
+  describe("job_runs and monitor_jobs (T-108)", () => {
+    it("applies defaults, enforces enum values and NOT NULL columns", async () => {
+      const run = await q1<{
+        id: string;
+        status: string;
+        stats: unknown;
+        queue_job_id: string | null;
+      }>(
+        `insert into job_runs (job_type, started_at, created_at)
+         values ('other', now(), now())
+         returning id, status, stats, queue_job_id`,
+      );
+      expect(run.id).toMatch(/^[0-9a-f-]{36}$/);
+      expect(run.status).toBe("running");
+      expect(run.stats).toEqual({});
+      expect(run.queue_job_id).toBeNull();
 
+      await expect(
+        q(
+          "insert into job_runs (job_type, started_at, created_at) values ('unknown_type', now(), now())",
+        ),
+      ).rejects.toMatchObject({ code: "22P02" });
+      await expect(
+        q("update job_runs set status = 'invalid_status' where id = $1", [run.id]),
+      ).rejects.toMatchObject({ code: "22P02" });
+      await expect(
+        q("insert into job_runs (job_type, created_at) values ('other', now())"),
+      ).rejects.toMatchObject(NOT_NULL_VIOLATION);
+      await expect(
+        q("insert into job_runs (job_type, started_at) values ('other', now())"),
+      ).rejects.toMatchObject(NOT_NULL_VIOLATION);
+      await expect(
+        q("update job_runs set status = 'ok', finished_at = now(), error = null where id = $1", [
+          run.id,
+        ]),
+      ).resolves.toBeDefined();
+    });
+
+    it("enforces monitor_jobs uniqueness and ON DELETE behaviour for both directions", async () => {
+      const source = await q1<{ id: string }>(
+        `insert into sources (code, title, url, source_type, tier, created_at, updated_at)
+         values ('job_runs_test_source', 'Job runs test', 'https://example.invalid/source', 'other', 3, now(), now())
+         returning id`,
+      );
+
+      const monitor = await q1<{ id: string }>(
+        `insert into monitor_jobs (source_id, schedule_cron, created_at, updated_at)
+         values ($1, '*/15 * * * *', now(), now())
+         returning id`,
+        [source.id],
+      );
+      await expect(
+        q(
+          `insert into monitor_jobs (source_id, schedule_cron, created_at, updated_at)
+           values ($1, '*/15 * * * *', now(), now())`,
+          [source.id],
+        ),
+      ).rejects.toMatchObject(UNIQUE_VIOLATION);
+
+      const run = await q1<{ id: string }>(
+        `insert into job_runs (job_type, monitor_job_id, queue_job_id, started_at, created_at)
+         values ('source_monitor', $1, 'queue-job-1', now(), now())
+         returning id`,
+        [monitor.id],
+      );
+      await q("update monitor_jobs set last_run_id = $1, last_run_at = now() where id = $2", [
+        run.id,
+        monitor.id,
+      ]);
+
+      // Deleting the job run nulls monitor_jobs.last_run_id (ON DELETE SET NULL).
+      await q("delete from job_runs where id = $1", [run.id]);
+      const monitorAfterRunDelete = await q1<{ last_run_id: string | null }>(
+        "select last_run_id from monitor_jobs where id = $1",
+        [monitor.id],
+      );
+      expect(monitorAfterRunDelete.last_run_id).toBeNull();
+
+      // Deleting the monitor job nulls job_runs.monitor_job_id (ON DELETE SET NULL).
+      const run2 = await q1<{ id: string }>(
+        `insert into job_runs (job_type, monitor_job_id, started_at, created_at)
+         values ('source_monitor', $1, now(), now())
+         returning id`,
+        [monitor.id],
+      );
+      await q("delete from monitor_jobs where id = $1", [monitor.id]);
+      const runAfterMonitorDelete = await q1<{ monitor_job_id: string | null }>(
+        "select monitor_job_id from job_runs where id = $1",
+        [run2.id],
+      );
+      expect(runAfterMonitorDelete.monitor_job_id).toBeNull();
+
+      // Deleting the source cascades to monitor_jobs (ON DELETE CASCADE).
+      const monitor2 = await q1<{ id: string }>(
+        `insert into monitor_jobs (source_id, schedule_cron, created_at, updated_at)
+         values ($1, '0 * * * *', now(), now())
+         returning id`,
+        [source.id],
+      );
+      await q("delete from sources where id = $1", [source.id]);
+      const remaining = await q<{ id: string }>("select id from monitor_jobs where id = $1", [
+        monitor2.id,
+      ]);
+      expect(remaining).toHaveLength(0);
+    });
+
+    it("has the required indexes and enum labels from DATA_MODEL.md", async () => {
+      const indexes = await q<{ indexname: string; indexdef: string }>(
+        `select indexname, indexdef from pg_indexes
+         where schemaname = 'public' and tablename = 'job_runs'
+         order by indexname`,
+      );
+      const names = indexes.map((row) => row.indexname);
+      expect(names).toContain("job_runs_job_type_started_at_idx");
+      expect(names).toContain("job_runs_monitor_job_id_started_at_idx");
+      expect(names).toContain("job_runs_status_idx");
+      const byName = new Map(indexes.map((row) => [row.indexname, row.indexdef]));
+      expect(byName.get("job_runs_job_type_started_at_idx")).toMatch(/started_at.*DESC/);
+      expect(byName.get("job_runs_monitor_job_id_started_at_idx")).toMatch(/started_at.*DESC/);
+
+      const enumLabels = await q<{ typname: string; labels: string[] }>(
+        `select t.typname, array_agg(e.enumlabel::text order by e.enumsortorder) as labels
+         from pg_type t
+         join pg_enum e on e.enumtypid = t.oid
+         join pg_namespace n on n.oid = t.typnamespace
+         where n.nspname = 'public' and t.typname in ('job_type', 'job_run_status')
+         group by t.typname
+         order by t.typname`,
+      );
+      expect(enumLabels).toEqual([
+        {
+          typname: "job_run_status",
+          labels: ["running", "ok", "error", "skipped"],
+        },
+        {
+          typname: "job_type",
+          labels: [
+            "source_monitor",
+            "change_detect",
+            "impact_analyze",
+            "backup",
+            "export",
+            "link_check",
+            "promo_expiry",
+            "other",
+          ],
+        },
+      ]);
+    });
+  });
+});

@@ -26,14 +26,19 @@ import {
   stepTypeEnum,
 } from "./enums.ts";
 
-const id = () => uuid("id").primaryKey().default(sql`uuidv7()`);
+const id = () =>
+  uuid("id")
+    .primaryKey()
+    .default(sql`uuidv7()`);
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull();
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).notNull();
 const archivedAt = () => timestamp("archived_at", { withTimezone: true });
 
 const revisionCommon = () => ({
   revisionNo: integer("revision_no").notNull(),
-  gameVersionId: uuid("game_version_id").references(() => gameVersions.id, { onDelete: "restrict" }),
+  gameVersionId: uuid("game_version_id").references(() => gameVersions.id, {
+    onDelete: "restrict",
+  }),
   confidence: confidenceEnum("confidence").notNull().default("unconfirmed"),
   sourceId: uuid("source_id")
     .notNull()
@@ -41,7 +46,9 @@ const revisionCommon = () => ({
   verifiedAt: timestamp("verified_at", { withTimezone: true }),
   verifiedBy: uuid("verified_by").references(() => accounts.id, { onDelete: "set null" }),
   changeSummary: text("change_summary"),
-  changeEventId: uuid("change_event_id").references(() => changeEvents.id, { onDelete: "set null" }),
+  changeEventId: uuid("change_event_id").references(() => changeEvents.id, {
+    onDelete: "set null",
+  }),
   createdBy: uuid("created_by").references(() => accounts.id, { onDelete: "set null" }),
   isCurrent: boolean("is_current").notNull().default(true),
   createdAt: createdAt(),
