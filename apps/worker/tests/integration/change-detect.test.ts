@@ -1859,5 +1859,38 @@ describe("T-702 change detection and review items on PostgreSQL 18", () => {
     );
     await q("delete from claims where id = $1", [cascadeClaim]);
     expect(await q("select id from review_items where id = $1", [cascadeItem.id])).toHaveLength(0);
+
+    // Resolution revision pair CHECK: both NULL or both set.
+    const resolutionClaim = await createClaim();
+    await expect(
+      q(
+        `insert into review_items
+           (change_event_id, reason, claim_id, resolution_revision_type, created_at)
+         values ($1, 'type without id', $2, 'quest', now())`,
+        [event.id, resolutionClaim],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(
+      q(
+        `insert into review_items
+           (change_event_id, reason, claim_id, resolution_revision_id, created_at)
+         values ($1, 'id without type', $2, $3, now())`,
+        [event.id, resolutionClaim, "01890000-0000-7000-8000-00000000beef"],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    const resolvedPair = await q1<{
+      resolution_revision_type: string;
+      resolution_revision_id: string;
+    }>(
+      `insert into review_items
+         (change_event_id, reason, claim_id, resolution_revision_type, resolution_revision_id, created_at)
+       values ($1, 'valid resolution pair', $2, 'quest', $3, now())
+       returning resolution_revision_type, resolution_revision_id`,
+      [event.id, resolutionClaim, "01890000-0000-7000-8000-00000000beef"],
+    );
+    expect(resolvedPair).toEqual({
+      resolution_revision_type: "quest",
+      resolution_revision_id: "01890000-0000-7000-8000-00000000beef",
+    });
   });
 });

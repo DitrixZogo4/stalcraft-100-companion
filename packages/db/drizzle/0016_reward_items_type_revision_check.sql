@@ -1,0 +1,1 @@
+ALTER TABLE "reward_items" ADD CONSTRAINT "reward_items_reward_type_non_item_chk" CHECK ("reward_items"."reward_type" = 'item' OR "reward_items"."item_revision_id" IS NULL);

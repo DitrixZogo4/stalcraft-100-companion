@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   foreignKey,
   index,
   integer,
@@ -127,7 +128,15 @@ export const rewardItems = pgTable(
     note: text("note"),
     createdAt: createdAt(),
   },
-  (t) => [index("reward_items_campaign_revision_idx").on(t.campaignRevisionId)],
+  (t) => [
+    // T-608: reward_type = 'item' requires item_revision_id (0009 check) and
+    // reward_type <> 'item' forbids item_revision_id (migration 0016).
+    check(
+      "reward_items_reward_type_non_item_chk",
+      sql`${t.rewardType} = 'item' OR ${t.itemRevisionId} IS NULL`,
+    ),
+    index("reward_items_campaign_revision_idx").on(t.campaignRevisionId),
+  ],
 );
 
 export const rewardRules = pgTable(
