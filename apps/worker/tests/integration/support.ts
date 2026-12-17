@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import http from "node:http";
 import type { DbClient } from "@stalcraft/db/client";
 
@@ -48,36 +49,60 @@ export interface FakeS3Server {
   readonly bucket: string;
   readonly objects: Map<string, Buffer>;
   readonly putCounts: Map<string, number>;
+  readonly listRequests: string[];
   /** PUT attempts to replace an existing object with different bytes. */
   readonly overwriteConflicts: string[];
   failPutStatus: number | null;
+  failGetStatus: number | null;
+  failListStatus: number | null;
+  /** When set, ListObjectsV2 responses are paginated with this page size. */
+  listPageSize: number | null;
   clear(): void;
   close(): Promise<void>;
 }
 
+function xmlEscape(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
 /**
  * Minimal path-style S3-compatible endpoint for integration tests. It accepts
- * any PUT/GET with an Authorization header and stores raw bytes by object key.
- * Re-uploading identical bytes is allowed (idempotent rewrite); a PUT that
- * tries to replace an existing key with different bytes is rejected with 409,
- * recorded in `overwriteConflicts` and leaves the stored object untouched.
+ * any PUT/GET/ListObjectsV2 with an Authorization header and stores raw bytes
+ * by object key. Re-uploading identical bytes is allowed (idempotent rewrite);
+ * a PUT that tries to replace an existing key with different bytes is rejected
+ * with 409, recorded in `overwriteConflicts` and leaves the stored object
+ * untouched.
  */
 export async function startFakeS3Server(bucket = "stalcraft-snapshots"): Promise<FakeS3Server> {
   const objects = new Map<string, Buffer>();
   const putCounts = new Map<string, number>();
+  const listRequests: string[] = [];
   const overwriteConflicts: string[] = [];
   const state: FakeS3Server = {
     endpoint: "",
     bucket,
     objects,
     putCounts,
+    listRequests,
     overwriteConflicts,
     failPutStatus: null,
+    failGetStatus: null,
+    failListStatus: null,
+    listPageSize: null,
     clear: () => {
       objects.clear();
       putCounts.clear();
+      listRequests.length = 0;
       overwriteConflicts.length = 0;
       state.failPutStatus = null;
+      state.failGetStatus = null;
+      state.failListStatus = null;
+      state.listPageSize = null;
     },
     close: async () => {},
   };
@@ -85,15 +110,63 @@ export async function startFakeS3Server(bucket = "stalcraft-snapshots"): Promise
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
-      const path = request.url ?? "/";
+      const rawPath = request.url ?? "/";
+      const queryIndex = rawPath.indexOf("?");
+      const path = queryIndex === -1 ? rawPath : rawPath.slice(0, queryIndex);
+      const query = new URLSearchParams(queryIndex === -1 ? "" : rawPath.slice(queryIndex + 1));
       const body = Buffer.concat(chunks);
       if (!request.headers.authorization?.startsWith("AWS4-HMAC-SHA256 ")) {
         response.writeHead(403);
         response.end("missing signature");
         return;
       }
+      const bucketPrefix = `/${bucket}`;
+      const isBucketRoot = path === bucketPrefix || path === `${bucketPrefix}/`;
+      if (isBucketRoot) {
+        if (request.method !== "GET" || query.get("list-type") !== "2") {
+          response.writeHead(400);
+          response.end("unsupported bucket-level request");
+          return;
+        }
+        if (state.failListStatus !== null) {
+          response.writeHead(state.failListStatus);
+          response.end("forced S3 list failure");
+          return;
+        }
+        listRequests.push(rawPath);
+        const prefix = query.get("prefix") ?? "";
+        const token = query.get("continuation-token");
+        const allKeys = [...objects.keys()].filter((key) => key.startsWith(prefix)).sort();
+        const start = token ? Number.parseInt(token, 10) : 0;
+        const pageSize = state.listPageSize ?? allKeys.length;
+        const page = allKeys.slice(start, start + pageSize);
+        const next = start + page.length;
+        const isTruncated = next < allKeys.length;
+        const contents = page
+          .map((key) => {
+            const bytes = objects.get(key) ?? Buffer.alloc(0);
+            const etag = createHash("md5").update(bytes).digest("hex");
+            return `<Contents><Key>${xmlEscape(key)}</Key><Size>${bytes.byteLength}</Size><ETag>"${etag}"</ETag></Contents>`;
+          })
+          .join("");
+        const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>${xmlEscape(bucket)}</Name><Prefix>${xmlEscape(prefix)}</Prefix><IsTruncated>${isTruncated ? "true" : "false"}</IsTruncated>${isTruncated ? `<NextContinuationToken>${next}</NextContinuationToken>` : ""}${contents}</ListBucketResult>`;
+        response.writeHead(200, { "content-type": "application/xml" });
+        response.end(xml);
+        return;
+      }
       const prefix = `/${bucket}/`;
-      const key = path.startsWith(prefix) ? path.slice(prefix.length) : null;
+      let key: string | null = null;
+      if (path.startsWith(prefix)) {
+        try {
+          key = path
+            .slice(prefix.length)
+            .split("/")
+            .map((segment) => decodeURIComponent(segment))
+            .join("/");
+        } catch {
+          key = null;
+        }
+      }
       if (key === null) {
         response.writeHead(404);
         response.end("no such bucket");
@@ -119,6 +192,11 @@ export async function startFakeS3Server(bucket = "stalcraft-snapshots"): Promise
         return;
       }
       if (request.method === "GET") {
+        if (state.failGetStatus !== null) {
+          response.writeHead(state.failGetStatus);
+          response.end("forced S3 get failure");
+          return;
+        }
         const stored = objects.get(key);
         if (!stored) {
           response.writeHead(404);

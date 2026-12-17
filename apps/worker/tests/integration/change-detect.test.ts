@@ -978,6 +978,7 @@ describe("T-702 change detection and review items on PostgreSQL 18", () => {
         "source_monitor",
         "change_detect",
         "impact_analyze",
+        "backup",
       ]);
 
       const queueRow = await q1<{ name: string; retry_limit: number; retry_delay: number }>(

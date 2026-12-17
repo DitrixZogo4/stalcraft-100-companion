@@ -4,6 +4,7 @@ export const WORKER_SMOKE_QUEUE = "worker_smoke";
 export const SOURCE_MONITOR_QUEUE = "source_monitor";
 export const CHANGE_DETECT_QUEUE = "change_detect";
 export const IMPACT_ANALYZE_QUEUE = "impact_analyze";
+export const BACKUP_QUEUE = "backup";
 
 /**
  * Queue policy for the smoke test job:
@@ -77,6 +78,25 @@ export const IMPACT_ANALYZE_QUEUE_OPTIONS = {
   retryBackoff: true,
   retryDelayMax: 300,
   expireInSeconds: 120,
+  deleteAfterSeconds: 7 * 24 * 60 * 60,
+} satisfies Omit<Queue, "name">;
+
+/**
+ * Queue policy for backup and backup-verify jobs (T-802):
+ * - transient database/S3 failures are retried twice with exponential backoff
+ *   capped at 5 minutes; permanent failures (corrupted/missing backup,
+ *   unsupported schema objects, missing S3 configuration, invalid payload)
+ *   are recorded in `job_runs` as `error` and `backup_runs` and are not retried;
+ * - expireInSeconds 1800: a full logical restore into a temporary database
+ *   may take a while before a stuck attempt is recovered;
+ * - deleteAfterSeconds 7 days keeps completed jobs inspectable.
+ */
+export const BACKUP_QUEUE_OPTIONS = {
+  retryLimit: 2,
+  retryDelay: 30,
+  retryBackoff: true,
+  retryDelayMax: 300,
+  expireInSeconds: 1800,
   deleteAfterSeconds: 7 * 24 * 60 * 60,
 } satisfies Omit<Queue, "name">;
 

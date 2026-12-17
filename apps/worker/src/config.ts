@@ -22,6 +22,13 @@ export interface WorkerConfig {
   readonly shutdownTimeoutMs: number;
   /** S3/MinIO snapshot storage; null when S3_* variables are not configured. */
   readonly s3: S3Config | null;
+  /**
+   * Optional maintenance connection used only to CREATE/DROP the isolated
+   * temporary database during `backup-verify`. When null the worker connects
+   * to database `postgres` on the same server with the DATABASE_URL
+   * credentials.
+   */
+  readonly backupRestoreMaintenanceUrl: string | null;
 }
 
 function parseBooleanFlag(name: string, raw: string | undefined): boolean {
@@ -143,6 +150,37 @@ function parseBooleanFlagWithDefault(
 }
 
 /**
+ * Reads the optional maintenance connection URL for backup-verify restores.
+ * Error messages name the variable and never include the URL or credentials.
+ */
+export function loadBackupRestoreMaintenanceUrl(
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const raw = env.BACKUP_RESTORE_MAINTENANCE_URL?.trim();
+  if (!raw) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(
+      "BACKUP_RESTORE_MAINTENANCE_URL must be a valid postgres:// or postgresql:// URL.",
+    );
+  }
+  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
+    throw new Error(
+      "BACKUP_RESTORE_MAINTENANCE_URL must use the postgres:// or postgresql:// scheme.",
+    );
+  }
+  const databaseName = parsed.pathname.replace(/^\//, "");
+  if (!databaseName) {
+    throw new Error("BACKUP_RESTORE_MAINTENANCE_URL must include a database name.");
+  }
+  return raw;
+}
+
+/**
  * Reads and validates worker configuration from the environment.
  * Error messages never include DATABASE_URL or other secret values.
  */
@@ -180,5 +218,6 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
       MAX_SHUTDOWN_TIMEOUT_MS,
     ),
     s3: loadS3Config(env),
+    backupRestoreMaintenanceUrl: loadBackupRestoreMaintenanceUrl(env),
   };
 }

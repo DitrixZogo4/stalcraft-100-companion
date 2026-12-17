@@ -34,6 +34,7 @@ describe("loadWorkerConfig", () => {
       concurrency: DEFAULT_WORKER_CONCURRENCY,
       shutdownTimeoutMs: DEFAULT_SHUTDOWN_TIMEOUT_MS,
       s3: null,
+      backupRestoreMaintenanceUrl: null,
     });
 
     const explicit = loadWorkerConfig({
@@ -50,6 +51,7 @@ describe("loadWorkerConfig", () => {
       concurrency: 3,
       shutdownTimeoutMs: 2500,
       s3: null,
+      backupRestoreMaintenanceUrl: null,
     });
 
     expect(
@@ -120,6 +122,34 @@ describe("loadWorkerConfig", () => {
         throw new Error("expected failure");
       } catch (error) {
         expect(String(error)).toMatch(/WORKER_PG_BOSS_SCHEMA/);
+        expect(String(error)).not.toContain("super-secret");
+      }
+    }
+  });
+
+  it("parses BACKUP_RESTORE_MAINTENANCE_URL and rejects invalid values without echoing secrets", () => {
+    expect(loadWorkerConfig({ DATABASE_URL: VALID_URL }).backupRestoreMaintenanceUrl).toBeNull();
+    expect(
+      loadWorkerConfig({ DATABASE_URL: VALID_URL, BACKUP_RESTORE_MAINTENANCE_URL: "   " })
+        .backupRestoreMaintenanceUrl,
+    ).toBeNull();
+    const maintenance = "postgresql://maintenance:super-secret@127.0.0.1:5432/postgres";
+    expect(
+      loadWorkerConfig({
+        DATABASE_URL: VALID_URL,
+        BACKUP_RESTORE_MAINTENANCE_URL: maintenance,
+      }).backupRestoreMaintenanceUrl,
+    ).toBe(maintenance);
+    for (const bad of [
+      "mysql://user:super-secret@localhost/db",
+      "not a url super-secret",
+      "postgresql://user:super-secret@localhost:5432/",
+    ]) {
+      try {
+        loadWorkerConfig({ DATABASE_URL: VALID_URL, BACKUP_RESTORE_MAINTENANCE_URL: bad });
+        throw new Error("expected failure");
+      } catch (error) {
+        expect(String(error)).toMatch(/BACKUP_RESTORE_MAINTENANCE_URL/);
         expect(String(error)).not.toContain("super-secret");
       }
     }
