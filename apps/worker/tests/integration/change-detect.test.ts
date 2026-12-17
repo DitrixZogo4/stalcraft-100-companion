@@ -973,7 +973,12 @@ describe("T-702 change detection and review items on PostgreSQL 18", () => {
       expect(worker.isStarted()).toBe(true);
 
       const startup = logs.find((entry) => entry.record.event === "startup");
-      expect(startup?.record.queues).toEqual(["worker_smoke", "source_monitor", "change_detect"]);
+      expect(startup?.record.queues).toEqual([
+        "worker_smoke",
+        "source_monitor",
+        "change_detect",
+        "impact_analyze",
+      ]);
 
       const queueRow = await q1<{ name: string; retry_limit: number; retry_delay: number }>(
         "select name, retry_limit, retry_delay from pgboss.queue where name = $1",

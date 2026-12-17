@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { index, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
-import { accounts, gameVersions } from "./core.ts";
+import { accounts, changeEvents, gameVersions, sources } from "./core.ts";
 import { factions } from "./content.ts";
 import { collectibleRevisions } from "./map.ts";
 import { rewardCampaignRevisions } from "./rewards.ts";
@@ -46,11 +46,19 @@ export const guideVersions = pgTable(
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by").references(() => accounts.id, { onDelete: "set null" }),
     createdAt: createdAt(),
+    sourceId: uuid("source_id")
+      .notNull()
+      .references(() => sources.id, { onDelete: "restrict" }),
+    changeEventId: uuid("change_event_id").references(() => changeEvents.id, {
+      onDelete: "set null",
+    }),
+    createdBy: uuid("created_by").references(() => accounts.id, { onDelete: "set null" }),
   },
   (t) => [
     unique("guide_versions_guide_version_uq").on(t.guideId, t.versionNo),
     index("guide_versions_guide_version_desc_idx").on(t.guideId, t.versionNo.desc()),
     index("guide_versions_status_idx").on(t.status),
+    index("guide_versions_source_idx").on(t.sourceId),
   ],
 );
 

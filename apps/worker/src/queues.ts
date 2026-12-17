@@ -3,6 +3,7 @@ import type { Queue, WorkOptions } from "pg-boss";
 export const WORKER_SMOKE_QUEUE = "worker_smoke";
 export const SOURCE_MONITOR_QUEUE = "source_monitor";
 export const CHANGE_DETECT_QUEUE = "change_detect";
+export const IMPACT_ANALYZE_QUEUE = "impact_analyze";
 
 /**
  * Queue policy for the smoke test job:
@@ -51,6 +52,26 @@ export const SOURCE_MONITOR_QUEUE_OPTIONS = {
  *   inspectable for 7 days.
  */
 export const CHANGE_DETECT_QUEUE_OPTIONS = {
+  retryLimit: 3,
+  retryDelay: 5,
+  retryBackoff: true,
+  retryDelayMax: 300,
+  expireInSeconds: 120,
+  deleteAfterSeconds: 7 * 24 * 60 * 60,
+} satisfies Omit<Queue, "name">;
+
+/**
+ * Queue policy for impact analysis (T-703):
+ * - enqueued in the same transaction that inserts the change event, with a
+ *   deterministic job id equal to the change event id, so there is at most one
+ *   analysis job per event and a repeated detection cannot skip analysis;
+ * - transient database errors are retried up to three times with exponential
+ *   backoff capped at 5 minutes; permanent payload errors are recorded as
+ *   `error` without retry;
+ * - expireInSeconds 120 recovers a stuck attempt; completed jobs stay
+ *   inspectable for 7 days.
+ */
+export const IMPACT_ANALYZE_QUEUE_OPTIONS = {
   retryLimit: 3,
   retryDelay: 5,
   retryBackoff: true,

@@ -439,9 +439,9 @@ describe("database integrity on real PostgreSQL 18", () => {
     ).id;
     guideVersionId = (
       await q1<{ id: string }>(
-        `insert into guide_versions (guide_id, version_no, status, content_snapshot, content_hash, created_at)
-         values ($1, 1, 'draft', '{}'::jsonb, 'hash-1', now()) returning id`,
-        [guideId],
+        `insert into guide_versions (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
+         values ($1, 1, 'draft', '{}'::jsonb, 'hash-1', now(), $2) returning id`,
+        [guideId, seedSourceId],
       )
     ).id;
   });
@@ -1268,18 +1268,18 @@ describe("database integrity on real PostgreSQL 18", () => {
     it("requires published_at for published versions and freezes published content", async () => {
       await expect(
         q(
-          `insert into guide_versions (guide_id, version_no, status, content_snapshot, content_hash, created_at)
-           values ($1, 2, 'published', '{}'::jsonb, 'hash-2', now())`,
-          [guideId],
+          `insert into guide_versions (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
+           values ($1, 2, 'published', '{}'::jsonb, 'hash-2', now(), $2)`,
+          [guideId, seedSourceId],
         ),
       ).rejects.toMatchObject(CHECK_VIOLATION);
 
       const publishedId = (
         await q1<{ id: string }>(
           `insert into guide_versions
-             (guide_id, version_no, status, content_snapshot, content_hash, published_at, created_at)
-           values ($1, 2, 'published', '{"items":[]}'::jsonb, 'hash-2', now(), now()) returning id`,
-          [guideId],
+             (guide_id, version_no, status, content_snapshot, content_hash, published_at, created_at, source_id)
+           values ($1, 2, 'published', '{"items":[]}'::jsonb, 'hash-2', now(), now(), $2) returning id`,
+          [guideId, seedSourceId],
         )
       ).id;
 

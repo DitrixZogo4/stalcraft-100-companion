@@ -6,7 +6,7 @@ import { dialogueOptions, questEdges, questSteps, quests, stepConditions } from 
 import { guides } from "./guides.ts";
 import { mapMarkers } from "./map.ts";
 import { rewardCampaigns } from "./rewards.ts";
-import { reviewItemStatusEnum } from "./enums.ts";
+import { reviewItemStatusEnum, revisionKindEnum } from "./enums.ts";
 
 /**
  * Review queue entry (T-702, DATA_MODEL.md §10).
@@ -55,11 +55,17 @@ export const reviewItems = pgTable(
     rewardCampaignId: uuid("reward_campaign_id").references(() => rewardCampaigns.id, {
       onDelete: "cascade",
     }),
+    resolutionRevisionType: revisionKindEnum("resolution_revision_type"),
+    resolutionRevisionId: uuid("resolution_revision_id"),
   },
   (t) => [
     check(
       "review_items_exactly_one_subject_chk",
       sql`num_nonnulls(${t.claimId}, ${t.questId}, ${t.questStepId}, ${t.questEdgeId}, ${t.stepConditionId}, ${t.dialogueOptionId}, ${t.guideId}, ${t.mapMarkerId}, ${t.rewardCampaignId}) = 1`,
+    ),
+    check(
+      "review_items_resolution_revision_chk",
+      sql`(${t.resolutionRevisionType} IS NULL) = (${t.resolutionRevisionId} IS NULL)`,
     ),
     index("review_items_change_event_idx").on(t.changeEventId),
     index("review_items_assigned_to_idx").on(t.assignedTo),
