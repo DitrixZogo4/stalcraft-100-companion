@@ -318,11 +318,12 @@ body {
 
 .metric-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
   gap: 0.85rem;
 }
 
 .metric-card {
+  min-width: 0;
   padding: 1rem 1.1rem;
   border: 1px solid #1f2a37;
   border-radius: 0.75rem;
@@ -359,6 +360,7 @@ body {
 }
 
 .source-card {
+  min-width: 0;
   padding: 1.25rem 1.35rem;
   border: 1px solid #1f2a37;
   border-radius: 0.75rem;
@@ -375,6 +377,10 @@ body {
   border-bottom: 1px solid #1a2430;
 }
 
+.source-card-header > div {
+  min-width: 0;
+}
+
 .source-code {
   margin: 0.2rem 0 0 !important;
   font-size: 0.85rem;
@@ -388,6 +394,7 @@ body {
 
 .badge {
   display: inline-block;
+  max-width: 100%;
   padding: 0.18rem 0.55rem;
   border: 1px solid transparent;
   border-radius: 999px;
@@ -431,14 +438,20 @@ body {
   border-color: #78350f;
   background: #2a1c0c;
   color: #fcd34d;
+  white-space: normal;
 }
 
 .source-facts,
 .job-facts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
   gap: 0.75rem 1.25rem;
   margin: 0.9rem 0 0;
+}
+
+.source-facts > div,
+.job-facts > div {
+  min-width: 0;
 }
 
 .source-facts dt,
@@ -454,6 +467,7 @@ body {
   margin: 0.2rem 0 0;
   font-size: 0.9rem;
   color: #d7e0ea;
+  overflow-wrap: anywhere;
 }
 
 .source-jobs {
@@ -472,6 +486,7 @@ body {
 }
 
 .job-card {
+  min-width: 0;
   padding: 0.85rem 1rem;
   border: 1px solid #1f2a37;
   border-radius: 0.6rem;
@@ -527,7 +542,7 @@ body {
 
 .filter-form {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
   gap: 0.75rem;
   align-items: end;
   margin-bottom: 1rem;
@@ -541,6 +556,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
+  min-width: 0;
 }
 
 .filter-field label {
@@ -551,6 +567,8 @@ body {
 .filter-field select,
 .filter-field input {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   padding: 0.5rem 0.6rem;
   border: 1px solid #2a3644;
   border-radius: 0.45rem;
@@ -734,6 +752,6 @@ body {
   }
 
   .filter-form {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
