@@ -53,6 +53,17 @@ function createFakeBoss(stopImpl: () => Promise<void> = async () => {}) {
 
 const fakeClient = { pool: {}, db: {} } as unknown as DbClient;
 
+const noopScheduler = {
+  sync: async () => ({
+    scheduled: 0,
+    updated: 0,
+    unscheduled: 0,
+    unchanged: 0,
+    skipped: 0,
+    invalid: 0,
+  }),
+};
+
 describe("worker process runtime", () => {
   it("runs a clean SIGTERM shutdown with one shutdown_completed and no exit code change", async () => {
     const config = loadWorkerConfig({ DATABASE_URL: VALID_URL });
@@ -66,7 +77,14 @@ describe("worker process runtime", () => {
       env: { DATABASE_URL: VALID_URL },
       logger,
       createWorker: () =>
-        createWorker({ config, logger, boss, clientFactory: () => fakeClient, closeClient }),
+        createWorker({
+          config,
+          logger,
+          boss,
+          clientFactory: () => fakeClient,
+          closeClient,
+          scheduler: noopScheduler,
+        }),
       signalTarget: signals.target,
       setExitCode: (code) => exitCodes.push(code),
       loadEnv: () => {},
@@ -101,7 +119,14 @@ describe("worker process runtime", () => {
       env: { DATABASE_URL: VALID_URL },
       logger,
       createWorker: () =>
-        createWorker({ config, logger, boss, clientFactory: () => fakeClient, closeClient }),
+        createWorker({
+          config,
+          logger,
+          boss,
+          clientFactory: () => fakeClient,
+          closeClient,
+          scheduler: noopScheduler,
+        }),
       signalTarget: signals.target,
       setExitCode: (code) => exitCodes.push(code),
       loadEnv: () => {},
@@ -142,6 +167,7 @@ describe("worker process runtime", () => {
       start: vi.fn(async () => {}),
       stop,
       enqueueSmokeJob: vi.fn(async () => "job-id"),
+      enqueueSourceMonitorJob: vi.fn(async () => "monitor-job-id"),
       isStarted: () => true,
     };
 
@@ -177,6 +203,7 @@ describe("worker process runtime", () => {
       }),
       stop,
       enqueueSmokeJob: vi.fn(async () => "job-id"),
+      enqueueSourceMonitorJob: vi.fn(async () => "monitor-job-id"),
       isStarted: () => false,
     };
 

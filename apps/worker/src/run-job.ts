@@ -17,6 +17,8 @@ export interface TrackedJobContext {
 
 export interface TrackedJobResult {
   readonly stats?: Record<string, unknown>;
+  /** `skipped` is used when a job is intentionally not executed (e.g. disabled monitor). */
+  readonly status?: "ok" | "skipped";
 }
 
 export interface TrackedJobDefinition<TData> {
@@ -24,6 +26,14 @@ export interface TrackedJobDefinition<TData> {
   readonly jobType: JobType;
   readonly parse: (data: unknown) => TData;
   readonly execute: (data: TData, context: TrackedJobContext) => Promise<TrackedJobResult>;
+  /**
+   * Optional predicate deciding whether a failure should be retried by pg-boss.
+   * Defaults to true. When it returns false the run is stored as `error` in
+   * `job_runs`, but the error is not rethrown, so pg-boss does not retry it.
+   */
+  readonly shouldRetry?: (error: unknown) => boolean;
+  /** Extracts `monitor_jobs.id` from the raw payload so `job_runs.monitor_job_id` is linked. */
+  readonly resolveMonitorJobId?: (rawData: unknown) => string | null;
 }
 
 /**
@@ -67,6 +77,7 @@ export async function processTrackedJob<TData>(
   try {
     run = await startJobRun(client, {
       jobType: definition.jobType,
+      monitorJobId: definition.resolveMonitorJobId?.(job.data) ?? null,
       queueJobId: job.id,
       startedAt,
     });
@@ -99,13 +110,15 @@ export async function processTrackedJob<TData>(
     });
     const durationMs = Date.now() - startedAt.getTime();
     const stats = normalizeStats(result.stats, { attempt, durationMs });
-    await completeJobRun(client, { id: run.id, stats });
+    const status = result.status ?? "ok";
+    await completeJobRun(client, { id: run.id, stats, status });
     logger.info("job_completed", {
       queue: definition.queueName,
       jobRunId: run.id,
       queueJobId: job.id,
       jobType: definition.jobType,
       attempt,
+      status,
       durationMs,
     });
   } catch (error) {
@@ -126,15 +139,21 @@ export async function processTrackedJob<TData>(
         error: sanitizeErrorMessage(recordError),
       });
     }
+    const retryable = definition.shouldRetry ? definition.shouldRetry(error) : true;
     logger.error("job_failed", {
       queue: definition.queueName,
       jobRunId: run.id,
       queueJobId: job.id,
       jobType: definition.jobType,
       attempt,
+      permanent: !retryable,
       durationMs,
       error: safeError,
     });
+    if (!retryable) {
+      // Permanent failure: the run is recorded as `error`, but pg-boss must not retry it.
+      return;
+    }
     // Propagate to pg-boss so its retry/backoff policy still applies.
     throw error;
   }

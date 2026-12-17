@@ -7,7 +7,7 @@ import {
 } from "../src/client.ts";
 
 export const EXPECTED_TABLE_COUNT = 62;
-export const EXPECTED_MIGRATION_COUNT = 13;
+export const EXPECTED_MIGRATION_COUNT = 14;
 
 export const REVISION_TABLES = [
   "faction_revisions",

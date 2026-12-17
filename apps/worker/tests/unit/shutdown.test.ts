@@ -33,6 +33,17 @@ function createFakeBoss(stopImpl: () => Promise<void> = async () => {}) {
 
 const fakeClient = { pool: {}, db: {} } as unknown as DbClient;
 
+const noopScheduler = {
+  sync: async () => ({
+    scheduled: 0,
+    updated: 0,
+    unscheduled: 0,
+    unchanged: 0,
+    skipped: 0,
+    invalid: 0,
+  }),
+};
+
 describe("worker graceful shutdown error handling", () => {
   it("logs a single shutdown_completed when pg-boss stops cleanly", async () => {
     const config = loadWorkerConfig({
@@ -42,7 +53,14 @@ describe("worker graceful shutdown error handling", () => {
     const { logger, logs } = createCapturingLogger();
     const { boss, stop } = createFakeBoss();
     const closeClient = vi.fn(async () => {});
-    const worker = createWorker({ config, logger, boss, client: fakeClient, closeClient });
+    const worker = createWorker({
+      config,
+      logger,
+      boss,
+      client: fakeClient,
+      closeClient,
+      scheduler: noopScheduler,
+    });
 
     await worker.start();
     await worker.stop("SIGTERM");
@@ -69,7 +87,13 @@ describe("worker graceful shutdown error handling", () => {
         { code: "08006" },
       );
     });
-    const worker = createWorker({ config, logger, boss, client: fakeClient });
+    const worker = createWorker({
+      config,
+      logger,
+      boss,
+      client: fakeClient,
+      scheduler: noopScheduler,
+    });
     await worker.start();
 
     const firstError = await worker.stop("SIGTERM").catch((error: unknown) => error);
@@ -112,6 +136,7 @@ describe("worker graceful shutdown error handling", () => {
       boss,
       clientFactory: () => fakeClient,
       closeClient,
+      scheduler: noopScheduler,
     });
     await worker.start();
 
@@ -150,6 +175,7 @@ describe("worker graceful shutdown error handling", () => {
       boss,
       clientFactory: () => fakeClient,
       closeClient,
+      scheduler: noopScheduler,
     });
     await worker.start();
 
@@ -185,6 +211,7 @@ describe("worker graceful shutdown error handling", () => {
       boss,
       clientFactory: () => fakeClient,
       closeClient,
+      scheduler: noopScheduler,
     });
     await worker.start();
 

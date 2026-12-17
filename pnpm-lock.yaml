@@ -264,6 +264,9 @@ importers:
       '@stalcraft/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@stalcraft/sources':
+        specifier: workspace:*
+        version: link:../../packages/sources
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(pg@8.23.1)
@@ -332,7 +335,14 @@ importers:
 
   packages/shared: {}
 
-  packages/sources: {}
+  packages/sources:
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.12
+        version: 26.6.12
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16))
 
   packages/ui: {}
 

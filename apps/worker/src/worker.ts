@@ -4,12 +4,22 @@ import {
   redactDatabaseUrl,
   type DbClient,
 } from "@stalcraft/db/client";
+import type { AdapterRuntime, SourceAdapterRegistry } from "@stalcraft/sources";
 import { PgBoss, type Job, type Queue, type Warning, type WorkOptions } from "pg-boss";
 import type { WorkerConfig } from "./config.ts";
 import { sanitizeErrorMessage } from "./errors.ts";
 import { createLogger, type Logger } from "./logger.ts";
-import { buildWorkOptions, WORKER_SMOKE_QUEUE, WORKER_SMOKE_QUEUE_OPTIONS } from "./queues.ts";
+import {
+  buildWorkOptions,
+  SOURCE_MONITOR_QUEUE,
+  SOURCE_MONITOR_QUEUE_OPTIONS,
+  WORKER_SMOKE_QUEUE,
+  WORKER_SMOKE_QUEUE_OPTIONS,
+} from "./queues.ts";
 import { processTrackedJob, type JobLike, type TrackedJobDefinition } from "./run-job.ts";
+import { createS3SnapshotStorage, type SnapshotStorage } from "./s3.ts";
+import { createMonitorScheduler, type WorkerScheduler } from "./scheduler.ts";
+import { createSourceMonitorDefinition, type SourceMonitorJobData } from "./source-monitor.ts";
 import { createWorkerSmokeDefinition, type WorkerSmokeJobData } from "./worker-smoke.ts";
 
 export interface CreateWorkerOptions {
@@ -27,12 +37,21 @@ export interface CreateWorkerOptions {
   readonly smokeDefinition?: TrackedJobDefinition<WorkerSmokeJobData>;
   readonly queueOptions?: Omit<Queue, "name">;
   readonly workOptions?: WorkOptions;
+  /** Optional injected snapshot storage (tests); defaults to S3 from `config.s3`, or null. */
+  readonly storage?: SnapshotStorage | null;
+  /** Optional injected scheduler (tests). Defaults to the DB-driven monitor scheduler. */
+  readonly scheduler?: WorkerScheduler;
+  /** Optional injected source_monitor definition (tests). */
+  readonly sourceMonitorDefinition?: TrackedJobDefinition<SourceMonitorJobData>;
+  readonly adapterRegistry?: SourceAdapterRegistry;
+  readonly adapterRuntime?: AdapterRuntime;
 }
 
 export interface WorkerController {
   start(): Promise<void>;
   stop(reason?: string): Promise<void>;
   enqueueSmokeJob(source?: string): Promise<string>;
+  enqueueSourceMonitorJob(monitorJobId: string, sourceId: string): Promise<string>;
   isStarted(): boolean;
 }
 
@@ -69,8 +88,8 @@ export function createPgBoss(config: WorkerConfig): PgBoss {
     application_name: "stalcraft-worker",
     max: 5,
     connectionTimeoutMillis: 10_000,
-    // Cron scheduling is intentionally disabled until monitoring jobs (T-701) exist.
-    schedule: false,
+    // Cron scheduling (T-701): monitor schedules are synced from monitor_jobs on startup.
+    schedule: true,
   });
 }
 
@@ -80,6 +99,12 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
   const smokeDefinition = options.smokeDefinition ?? createWorkerSmokeDefinition();
   const queueOptions = options.queueOptions ?? WORKER_SMOKE_QUEUE_OPTIONS;
   const workOptions = options.workOptions ?? buildWorkOptions(config.concurrency);
+  const storage: SnapshotStorage | null =
+    options.storage !== undefined
+      ? options.storage
+      : config.s3
+        ? createS3SnapshotStorage(config.s3)
+        : null;
 
   let client: DbClient | null = options.client ?? null;
   let ownsClient = options.client === undefined;
@@ -125,6 +150,24 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
     return jobId;
   }
 
+  async function enqueueSourceMonitorJob(monitorJobId: string, sourceId: string): Promise<string> {
+    if (!started || stopped || !boss) {
+      throw new Error("Cannot enqueue source_monitor: worker is not running.");
+    }
+    const payload: SourceMonitorJobData = { monitorJobId, sourceId };
+    const jobId = await boss.send(SOURCE_MONITOR_QUEUE, payload);
+    if (!jobId) {
+      throw new Error("pg-boss did not return an id for source_monitor.");
+    }
+    logger.info("source_monitor_job_enqueued", {
+      queue: SOURCE_MONITOR_QUEUE,
+      queueJobId: jobId,
+      monitorJobId,
+      sourceId,
+    });
+    return jobId;
+  }
+
   async function start(): Promise<void> {
     if (started) {
       return;
@@ -147,6 +190,7 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
 
     await activeBoss.start({ attempts: 2 });
     await activeBoss.createQueue(WORKER_SMOKE_QUEUE, queueOptions);
+    await activeBoss.createQueue(SOURCE_MONITOR_QUEUE, SOURCE_MONITOR_QUEUE_OPTIONS);
     await activeBoss.work<unknown>(
       WORKER_SMOKE_QUEUE,
       workOptions,
@@ -157,13 +201,41 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
       },
     );
 
+    const sourceMonitorDefinition =
+      options.sourceMonitorDefinition ??
+      createSourceMonitorDefinition({
+        client: activeClient,
+        storage,
+        logger,
+        ...(options.adapterRegistry ? { registry: options.adapterRegistry } : {}),
+        ...(options.adapterRuntime ? { runtime: options.adapterRuntime } : {}),
+      });
+    await activeBoss.work<unknown>(
+      SOURCE_MONITOR_QUEUE,
+      workOptions,
+      async (jobs: Job<unknown>[]) => {
+        for (const job of jobs) {
+          await processTrackedJob(activeClient, logger, sourceMonitorDefinition, job as JobLike);
+        }
+      },
+    );
+
+    const scheduler =
+      options.scheduler ??
+      createMonitorScheduler({ client: activeClient, boss: activeBoss, logger });
+    const scheduleSummary = await scheduler.sync();
+    logger.info("schedules_synced", { ...scheduleSummary });
+
     started = true;
     logger.info("startup", {
       database: redactDatabaseUrl(config.databaseUrl),
       pgBossSchema: config.pgBossSchema,
-      queues: [WORKER_SMOKE_QUEUE],
+      queues: [WORKER_SMOKE_QUEUE, SOURCE_MONITOR_QUEUE],
       concurrency: config.concurrency,
       smokeJobEnabled: config.smokeJobEnabled,
+      s3Configured: config.s3 !== null,
+      s3Bucket: config.s3?.bucket ?? null,
+      schedules: scheduleSummary,
     });
 
     if (config.smokeJobEnabled) {
@@ -238,6 +310,7 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
     start,
     stop,
     enqueueSmokeJob,
+    enqueueSourceMonitorJob,
     isStarted: () => started && !stopped,
   };
 }

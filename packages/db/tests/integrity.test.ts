@@ -678,8 +678,8 @@ describe("database integrity on real PostgreSQL 18", () => {
       snapshotAId = (
         await q1<{ id: string }>(
           `insert into source_snapshots
-             (source_id, fetched_at, url, http_status, content_hash, raw_object_key, created_at)
-           values ($1, now(), 'https://example.invalid/news', 200, 'hash-a', 'raw/a', now())
+             (source_id, fetched_at, url, http_status, content_hash, raw_object_key, idempotency_key, created_at)
+           values ($1, now(), 'https://example.invalid/news', 200, 'hash-a', 'raw/a', 'test-claim-a', now())
            returning id`,
           [sourceAId],
         )
@@ -735,6 +735,25 @@ describe("database integrity on real PostgreSQL 18", () => {
       await expect(
         q("delete from claim_sources where claim_id = $1", [claimId]),
       ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
+    it("requires a non-null idempotency_key and rejects duplicate snapshots for one logical poll", async () => {
+      await expect(
+        q(
+          `insert into source_snapshots
+             (source_id, fetched_at, url, http_status, content_hash, raw_object_key, created_at)
+           values ($1, now(), 'https://example.invalid/news', 200, 'hash-a', 'raw/a', now())`,
+          [sourceAId],
+        ),
+      ).rejects.toMatchObject(NOT_NULL_VIOLATION);
+      await expect(
+        q(
+          `insert into source_snapshots
+             (source_id, fetched_at, url, http_status, content_hash, raw_object_key, idempotency_key, created_at)
+           values ($1, now(), 'https://example.invalid/news', 200, 'hash-a', 'raw/a', 'test-claim-a', now())`,
+          [sourceAId],
+        ),
+      ).rejects.toMatchObject(UNIQUE_VIOLATION);
     });
   });
 

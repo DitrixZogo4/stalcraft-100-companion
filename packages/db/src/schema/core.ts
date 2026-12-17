@@ -97,10 +97,12 @@ export const sourceSnapshots = pgTable(
     rawObjectKey: text("raw_object_key").notNull(),
     normalizedText: text("normalized_text"),
     diffFromPrevious: jsonb("diff_from_previous"),
+    idempotencyKey: text("idempotency_key").notNull(),
     createdAt: createdAt(),
   },
   (t) => [
     unique("source_snapshots_id_source_key").on(t.id, t.sourceId),
+    unique("source_snapshots_idempotency_key_unique").on(t.idempotencyKey),
     index("source_snapshots_source_fetched_idx").on(t.sourceId, t.fetchedAt.desc()),
     index("source_snapshots_content_hash_idx").on(t.contentHash),
   ],

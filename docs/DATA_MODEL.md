@@ -9,6 +9,8 @@
 > **Дополнение T-103 (ADR-0034):** добавлена операционная таблица `auth_login_attempts` (rate limit входа, §2); игровая модель и остальные таблицы не изменялись.
 >
 > **Дополнение T-108:** таблицы `monitor_jobs` и `job_runs` (§10) реализованы миграцией `0012_job_runs_monitor_jobs` (ENUM `job_type`, `job_run_status`, индексы, down-SQL). Служебные таблицы pg-boss создаются самим pg-boss в отдельной схеме `pgboss` и в прикладную схему Drizzle не входят.
+>
+> **Дополнение T-701:** в `source_snapshots` (§4) добавлен обязательный уникальный ключ идемпотентности `idempotency_key text NOT NULL` + `UNIQUE (idempotency_key)` — миграция `0013_source_snapshot_idempotency` (аддитивная: для существующих строк выполняется backfill `'legacy:' || id` при временно отключённом append-only триггере; down-SQL удаляет ограничение и колонку). Остальные таблицы не изменялись.
 
 ## 1. Принципы моделирования
 
@@ -126,20 +128,23 @@
 
 ### `source_snapshots` (append-only)
 
-| Поле               | Тип                                           | Примечание                           |
-| ------------------ | --------------------------------------------- | ------------------------------------ |
-| id                 | uuid PK                                       |                                      |
-| source_id          | uuid FK → sources ON DELETE RESTRICT NOT NULL |                                      |
-| fetched_at         | timestamptz NOT NULL                          |                                      |
-| url                | text NOT NULL                                 | фактический URL запроса              |
-| http_status        | int NOT NULL                                  |                                      |
-| content_hash       | text NOT NULL                                 | SHA-256 нормализованного содержимого |
-| raw_object_key     | text NOT NULL                                 | ключ в S3 (сырой ответ)              |
-| normalized_text    | text NULL                                     | извлечённый текст для диффа          |
-| diff_from_previous | jsonb NULL                                    | сводка отличий                       |
-| created_at         | timestamptz NOT NULL                          |                                      |
+| Поле               | Тип                                           | Примечание                                                                                      |
+| ------------------ | --------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| id                 | uuid PK                                       |                                                                                                 |
+| source_id          | uuid FK → sources ON DELETE RESTRICT NOT NULL |                                                                                                 |
+| fetched_at         | timestamptz NOT NULL                          |                                                                                                 |
+| url                | text NOT NULL                                 | фактический URL запроса                                                                         |
+| http_status        | int NOT NULL                                  |                                                                                                 |
+| content_hash       | text NOT NULL                                 | SHA-256 нормализованного содержимого                                                            |
+| raw_object_key     | text NOT NULL                                 | ключ в S3 (сырой ответ); content-addressed: `source-snapshots/<sourceId>/<sha256(rawBody)>.raw` |
+| normalized_text    | text NULL                                     | извлечённый текст для диффа                                                                     |
+| diff_from_previous | jsonb NULL                                    | сводка отличий                                                                                  |
+| idempotency_key    | text NOT NULL                                 | T-701: ключ идемпотентности логического опроса (`source_monitor:<monitorJobId>:<queueJobId>`)   |
+| created_at         | timestamptz NOT NULL                          |                                                                                                 |
 
-Индексы: `(source_id, fetched_at DESC)`, `(content_hash)`. Ограничение: `UNIQUE (id, source_id)` — для составного FK из `claim_sources` (см. ниже). Триггер: только INSERT.
+Индексы: `(source_id, fetched_at DESC)`, `(content_hash)`. Ограничения: `UNIQUE (id, source_id)` — для составного FK из `claim_sources` (см. ниже); `UNIQUE (idempotency_key)` (T-701) — защита от дублей снапшота одного логического опроса на уровне БД (вставка выполняется с `ON CONFLICT (idempotency_key) DO NOTHING`). Триггер: только INSERT (append-only).
+
+> **Реализация (T-701, миграция `0013_source_snapshot_idempotency`):** колонка `idempotency_key` добавлена как `text NOT NULL` с уникальным ограничением `source_snapshots_idempotency_key_unique`. Миграция аддитивная и безопасна для непустой таблицы: колонка добавляется nullable, существующие строки получают `'legacy:' || id` при временно отключённом триггере `source_snapshots_append_only_trg`, затем устанавливается `NOT NULL` и создаётся `UNIQUE`. Down-SQL `drizzle/down/0013_source_snapshot_idempotency.down.sql` удаляет ограничение и колонку. Снимок остаётся неизменяемым (UPDATE/DELETE запрещены триггером).
 
 ### Обязательный seed-источник `manual_owner_observation`
 
@@ -706,6 +711,8 @@ ADD CONSTRAINT checklist_items_type_ref_chk CHECK (
 `id uuid PK`, `job_type enum('source_monitor','change_detect','impact_analyze','backup','export','link_check','promo_expiry','other') NOT NULL`, `monitor_job_id uuid FK → monitor_jobs ON DELETE SET NULL NULL`, `queue_job_id text NULL`, `started_at timestamptz NOT NULL`, `finished_at timestamptz NULL`, `status enum('running','ok','error','skipped') NOT NULL DEFAULT 'running'`, `stats jsonb NOT NULL DEFAULT '{}'`, `error text NULL`, `created_at timestamptz NOT NULL`. Индексы `(job_type, started_at DESC)`, `(monitor_job_id, started_at DESC)`, `(status)`.
 
 > **Реализация (T-108, миграция `0012_job_runs_monitor_jobs`):** оба ENUM (`job_type`, `job_run_status`), таблицы и индексы созданы в PostgreSQL; `monitor_jobs` — минимальная структура (без планировщика и адаптеров источников, это T-701). Циклическая связь `monitor_jobs.last_run_id → job_runs.id` и `job_runs.monitor_job_id → monitor_jobs.id` — обе `ON DELETE SET NULL`; `monitor_jobs.source_id → sources` — `ON DELETE CASCADE`; `UNIQUE (source_id, schedule_cron)`. Воркер пишет в `job_runs` по строке на каждую попытку pg-boss: `running` при старте (с реальным `queue_job_id` — идентификатором задания pg-boss), затем `ok`/`error` с `finished_at`, безопасными `stats` и ограниченным по длине очищенным `error` (без секретов и строк подключения); повторная доставка после ошибки создаёт новую строку с тем же `queue_job_id` и не перезаписывает историю.
+>
+> **Реализация (T-701):** `monitor_jobs` используется планировщиком (`schedule_cron`, `is_enabled`, `config` с `timezone`, `next_run_at`, `last_run_id`, `last_run_at`); расписания хранятся в `pgboss.schedule` с ключом `key = monitor_job_id` и синхронизируются из БД при старте воркера. Задание `source_monitor` пишет `job_runs` на каждую попытку (включая `skipped` для отключённых/неактивных/manual-источников и `duplicate` для повторной доставки того же `queueJobId`), обновляет `monitor_jobs.last_run_id`/`last_run_at` и `sources.last_checked_at`/`last_success_at`; при ошибке S3/БД успех не проставляется. Схема БД в T-701 не менялась, кроме `source_snapshots.idempotency_key` (миграция `0013`).
 
 ### `change_events`
 
@@ -744,3 +751,4 @@ ADD CONSTRAINT checklist_items_type_ref_chk CHECK (
 11. **Миграции:** только Drizzle-миграции с ревью; перед применением в проде — автоматический снапшот (`ARCHITECTURE.md` §13).
 12. **`auth_login_attempts` (T-103, ADR-0034):** операционный журнал неудачных попыток входа для rate limit в PostgreSQL; не содержит игровых данных и не ссылается на игровые таблицы.
 13. **`job_runs` / `monitor_jobs` (T-108):** `job_runs` — единый журнал запусков фоновых задач (статусы `running`/`ok`/`error`/`skipped`, `stats jsonb NOT NULL DEFAULT '{}'`, nullable `error`, индексы `(job_type, started_at DESC)`, `(monitor_job_id, started_at DESC)`, `(status)`); `monitor_jobs` — минимальная конфигурация мониторинга источников с `UNIQUE (source_id, schedule_cron)`. Удаление источника каскадно удаляет его `monitor_jobs`; удаление `job_runs`/`monitor_jobs` обнуляет ссылки (`ON DELETE SET NULL`). `job_runs.queue_job_id` хранит идентификатор задания pg-boss (без FK: служебные таблицы pg-boss находятся в отдельной схеме `pgboss`).
+14. **`source_snapshots.idempotency_key` (T-701, миграция `0013_source_snapshot_idempotency`):** `NOT NULL` + `UNIQUE (idempotency_key)`; ключ логического опроса `source_monitor:<monitorJobId>:<queueJobId>`; вставка с `ON CONFLICT (idempotency_key) DO NOTHING` гарантирует отсутствие дублей при повторной доставке и конкурентных попытках; снимки остаются append-only (UPDATE/DELETE запрещены триггером); down-SQL удаляет ограничение и колонку.
