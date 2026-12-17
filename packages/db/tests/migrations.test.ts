@@ -83,11 +83,12 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tables).toContain("impact_analyses");
     expect(tables).toContain("impact_items");
     expect(tables).toContain("impact_item_review_items");
+    expect(tables).toContain("backup_runs");
 
     const enumCount = await client.pool.query<{ count: string }>(
       "select count(*)::text as count from pg_type t join pg_namespace n on n.oid = t.typnamespace where n.nspname = 'public' and t.typtype = 'e'",
     );
-    expect(Number(enumCount.rows[0]?.count)).toBe(33);
+    expect(Number(enumCount.rows[0]?.count)).toBe(35);
   });
 
   it("creates review_items with typed FKs, exactly-one CHECK, partial unique indexes and the change_events snapshot unique index", async () => {
@@ -293,6 +294,87 @@ describe("migrations against real PostgreSQL 18", () => {
     );
   });
 
+  it("creates backup_runs with enums, job_runs FK ON DELETE SET NULL and lookup indexes", async () => {
+    const columns = await client.pool.query<{
+      column_name: string;
+      data_type: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(
+      `select column_name, data_type, is_nullable, column_default
+         from information_schema.columns
+        where table_schema = 'public' and table_name = 'backup_runs'
+        order by ordinal_position`,
+    );
+    expect(columns.rows.map((row) => row.column_name)).toEqual([
+      "id",
+      "backup_type",
+      "job_run_id",
+      "started_at",
+      "finished_at",
+      "status",
+      "object_key",
+      "size_bytes",
+      "checksum",
+      "note",
+    ]);
+    const byName = new Map(columns.rows.map((row) => [row.column_name, row]));
+    expect(byName.get("id")?.data_type).toBe("uuid");
+    expect(byName.get("id")?.column_default).toMatch(/uuidv7\(\)/);
+    expect(byName.get("backup_type")?.data_type).toBe("USER-DEFINED");
+    expect(byName.get("backup_type")?.is_nullable).toBe("NO");
+    expect(byName.get("job_run_id")?.is_nullable).toBe("YES");
+    expect(byName.get("started_at")?.is_nullable).toBe("NO");
+    expect(byName.get("finished_at")?.is_nullable).toBe("YES");
+    expect(byName.get("status")?.column_default).toContain("running");
+    expect(byName.get("object_key")?.is_nullable).toBe("YES");
+    expect(byName.get("size_bytes")?.data_type).toBe("bigint");
+    expect(byName.get("checksum")?.is_nullable).toBe("YES");
+    expect(byName.get("note")?.is_nullable).toBe("YES");
+
+    const backupTypes = await client.pool.query<{ enumlabel: string }>(
+      `select e.enumlabel
+         from pg_enum e
+         join pg_type t on t.oid = e.enumtypid
+         join pg_namespace n on n.oid = t.typnamespace
+        where n.nspname = 'public' and t.typname = 'backup_type'
+        order by e.enumsortorder`,
+    );
+    expect(backupTypes.rows.map((row) => row.enumlabel)).toEqual([
+      "db_full",
+      "db_incremental",
+      "storage_manifest",
+      "user_export",
+      "verify_restore",
+    ]);
+    const backupStatuses = await client.pool.query<{ enumlabel: string }>(
+      `select e.enumlabel
+         from pg_enum e
+         join pg_type t on t.oid = e.enumtypid
+         join pg_namespace n on n.oid = t.typnamespace
+        where n.nspname = 'public' and t.typname = 'backup_run_status'
+        order by e.enumsortorder`,
+    );
+    expect(backupStatuses.rows.map((row) => row.enumlabel)).toEqual(["running", "ok", "error"]);
+
+    const fk = await client.pool.query<{ confrelid: string; confdeltype: string }>(
+      `select confrel.relname as confrelid, con.confdeltype::text as confdeltype
+         from pg_constraint con
+         join pg_class rel on rel.oid = con.conrelid
+         join pg_class confrel on confrel.oid = con.confrelid
+         join pg_namespace n on n.oid = rel.relnamespace
+        where n.nspname = 'public' and rel.relname = 'backup_runs' and con.contype = 'f'`,
+    );
+    expect(fk.rows).toEqual([{ confrelid: "job_runs", confdeltype: "n" }]);
+
+    const indexNames = await client.pool.query<{ indexname: string }>(
+      "select indexname from pg_indexes where schemaname = 'public' and tablename = 'backup_runs'",
+    );
+    expect(indexNames.rows.map((row) => row.indexname).sort()).toEqual(
+      ["backup_runs_pkey", "backup_runs_type_started_at_idx", "backup_runs_status_idx"].sort(),
+    );
+  });
+
   it("creates every table with a single-column uuid primary key `id`", async () => {
     const result = await client.pool.query<{
       table_name: string;
@@ -397,24 +479,26 @@ describe("migrations against real PostgreSQL 18", () => {
     ).not.toThrow();
   });
 
-  it("rolls back the last two migrations and re-applies them", async () => {
-    const partial = await rollbackMigrations(client, { steps: 2 });
+  it("rolls back the last three migrations and re-applies them", async () => {
+    const partial = await rollbackMigrations(client, { steps: 3 });
     expect(partial.rolledBack).toEqual([
+      "0017_backup_runs",
       "0016_reward_items_type_revision_check",
       "0015_impact_analysis",
     ]);
-    expect(partial.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 2);
-    expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 2);
+    expect(partial.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 3);
+    expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 3);
     expect(await countRows(client, "sources")).toBe(1);
     // 0009 (triggers), 0010 (seed row) and 0013 (idempotency_key) are still
-    // applied; only 0016 (CHECK) and 0015 (impact tables) were rolled back.
+    // applied; 0017 (backup_runs), 0016 (CHECK) and 0015 (impact tables) were rolled back.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
     const tablesAfterPartial = await getPublicTableNames(client);
-    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 3);
+    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 4);
     expect(tablesAfterPartial).toContain("auth_login_attempts");
     expect(tablesAfterPartial).toContain("job_runs");
     expect(tablesAfterPartial).toContain("monitor_jobs");
     expect(tablesAfterPartial).toContain("review_items");
+    expect(tablesAfterPartial).not.toContain("backup_runs");
     expect(tablesAfterPartial).not.toContain("impact_analyses");
     expect(tablesAfterPartial).not.toContain("impact_items");
     expect(tablesAfterPartial).not.toContain("impact_item_review_items");
@@ -437,7 +521,7 @@ describe("migrations against real PostgreSQL 18", () => {
     );
     expect(enumAfterPartial.rows).toEqual([{ typname: "review_item_status" }]);
     const newEnumsAfterPartial = await client.pool.query<{ typname: string }>(
-      "select typname from pg_type where typname in ('impact_subject_type', 'impact_outcome', 'revision_kind')",
+      "select typname from pg_type where typname in ('backup_type', 'backup_run_status', 'impact_subject_type', 'impact_outcome', 'revision_kind')",
     );
     expect(newEnumsAfterPartial.rows).toHaveLength(0);
     const nonItemCheckAfterPartial = await client.pool.query<{ conname: string }>(
@@ -462,6 +546,7 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tablesReapplied).toContain("impact_analyses");
     expect(tablesReapplied).toContain("impact_items");
     expect(tablesReapplied).toContain("impact_item_review_items");
+    expect(tablesReapplied).toContain("backup_runs");
     const columnsReapplied = await client.pool.query<{ column_name: string }>(
       `select column_name from information_schema.columns
         where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
@@ -482,18 +567,26 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(nonItemCheckReapplied.rows).toEqual([
       { conname: "reward_items_reward_type_non_item_chk" },
     ]);
+    const backupTypesReapplied = await client.pool.query<{ typname: string }>(
+      "select typname from pg_type where typname in ('backup_type', 'backup_run_status') order by typname",
+    );
+    expect(backupTypesReapplied.rows).toEqual([
+      { typname: "backup_run_status" },
+      { typname: "backup_type" },
+    ]);
   });
 
   it("fully rolls back all migrations, removes all objects, and re-applies cleanly", async () => {
     const full = await rollbackMigrations(client);
     expect(full.rolledBack).toHaveLength(EXPECTED_MIGRATION_COUNT);
-    expect(full.rolledBack[0]).toBe("0016_reward_items_type_revision_check");
-    expect(full.rolledBack[1]).toBe("0015_impact_analysis");
-    expect(full.rolledBack[2]).toBe("0014_review_items");
-    expect(full.rolledBack[3]).toBe("0013_source_snapshot_idempotency");
-    expect(full.rolledBack[4]).toBe("0012_job_runs_monitor_jobs");
-    expect(full.rolledBack[5]).toBe("0011_auth_rate_limits");
-    expect(full.rolledBack[6]).toBe("0010_seed_manual_owner_observation");
+    expect(full.rolledBack[0]).toBe("0017_backup_runs");
+    expect(full.rolledBack[1]).toBe("0016_reward_items_type_revision_check");
+    expect(full.rolledBack[2]).toBe("0015_impact_analysis");
+    expect(full.rolledBack[3]).toBe("0014_review_items");
+    expect(full.rolledBack[4]).toBe("0013_source_snapshot_idempotency");
+    expect(full.rolledBack[5]).toBe("0012_job_runs_monitor_jobs");
+    expect(full.rolledBack[6]).toBe("0011_auth_rate_limits");
+    expect(full.rolledBack[7]).toBe("0010_seed_manual_owner_observation");
     expect(full.rolledBack.at(-1)).toBe("0000_extensions_and_enums");
     expect(full.remainingApplied).toBe(0);
     expect(await countAppliedMigrations(client)).toBe(0);
@@ -573,11 +666,12 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(result.rolledBack).toEqual([latestTag]);
         expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
 
-        // After COMMIT only the 0016 CHECK constraint is gone while 0015
+        // After COMMIT only 0017 (backup_runs) is gone while 0016 (CHECK), 0015
         // (impact tables) and 0014 (review_items) stay applied. `_rollback_probe`
-        // is a test-local table, so the table count grows by one.
+        // is a test-local table, so the table count equals EXPECTED_TABLE_COUNT.
         const tablesAfterSingleRollback = await getPublicTableNames(client);
-        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT + 1);
+        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT);
+        expect(tablesAfterSingleRollback).not.toContain("backup_runs");
         expect(tablesAfterSingleRollback).toContain("impact_analyses");
         expect(tablesAfterSingleRollback).toContain("impact_items");
         expect(tablesAfterSingleRollback).toContain("impact_item_review_items");
@@ -603,7 +697,14 @@ describe("migrations against real PostgreSQL 18", () => {
             where n.nspname = 'public' and rel.relname = 'reward_items'
               and con.conname = 'reward_items_reward_type_non_item_chk'`,
         );
-        expect(nonItemCheckAfterSingleRollback.rows).toHaveLength(0);
+        // 0016 is still applied, so the bidirectional CHECK remains.
+        expect(nonItemCheckAfterSingleRollback.rows).toEqual([
+          { conname: "reward_items_reward_type_non_item_chk" },
+        ]);
+        const backupEnumsAfterSingleRollback = await client.pool.query<{ typname: string }>(
+          "select typname from pg_type where typname in ('backup_type', 'backup_run_status')",
+        );
+        expect(backupEnumsAfterSingleRollback.rows).toHaveLength(0);
         const columnsAfterSingleRollback = await client.pool.query<{ column_name: string }>(
           `select column_name from information_schema.columns
             where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
@@ -630,6 +731,7 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(tablesAfterReapply).toContain("review_items");
         expect(tablesAfterReapply).toContain("impact_analyses");
         expect(tablesAfterReapply).toContain("impact_items");
+        expect(tablesAfterReapply).toContain("backup_runs");
         expect(tablesAfterReapply).toContain("job_runs");
         expect(tablesAfterReapply).toContain("monitor_jobs");
         expect(tablesAfterReapply).toContain("auth_login_attempts");

@@ -4,6 +4,14 @@ import * as schema from "./schema/index.ts";
 
 const { Pool } = pg;
 
+/**
+ * Low-level `pg` client re-exported for operational tooling (T-802 backup
+ * restore creates isolated temporary databases with CREATE/DROP DATABASE,
+ * which must run on a dedicated connection rather than the shared pool).
+ */
+export { Client as PgClient } from "pg";
+export type { PoolClient as PgPoolClient } from "pg";
+
 export type Database = NodePgDatabase<typeof schema>;
 
 export interface DbClient {
