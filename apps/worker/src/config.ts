@@ -1,6 +1,8 @@
 import { getDatabaseUrl } from "@stalcraft/db/client";
 
 export const DEFAULT_PG_BOSS_SCHEMA = "pgboss";
+/** pg-boss 12.42.2 rejects schema names longer than 50 bytes (`Name cannot exceed 50 bytes`). */
+export const MAX_PG_BOSS_SCHEMA_BYTES = 50;
 export const DEFAULT_WORKER_CONCURRENCY = 1;
 export const MIN_WORKER_CONCURRENCY = 1;
 export const MAX_WORKER_CONCURRENCY = 10;
@@ -57,7 +59,14 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
 
   const pgBossSchema = env.WORKER_PG_BOSS_SCHEMA?.trim() || DEFAULT_PG_BOSS_SCHEMA;
   if (!/^[a-z_][a-z0-9_]*$/i.test(pgBossSchema)) {
-    throw new Error("WORKER_PG_BOSS_SCHEMA must be a valid PostgreSQL identifier.");
+    throw new Error(
+      "WORKER_PG_BOSS_SCHEMA must be a valid PostgreSQL identifier (letters, digits, underscores; cannot start with a digit).",
+    );
+  }
+  if (Buffer.byteLength(pgBossSchema, "utf8") > MAX_PG_BOSS_SCHEMA_BYTES) {
+    throw new Error(
+      `WORKER_PG_BOSS_SCHEMA must not exceed ${MAX_PG_BOSS_SCHEMA_BYTES} bytes (pg-boss schema name limit).`,
+    );
   }
 
   return {

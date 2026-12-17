@@ -20,6 +20,10 @@ export interface CreateWorkerOptions {
   /** Optional injected PgBoss instance (tests). */
   readonly boss?: PgBoss;
   readonly bossFactory?: (config: WorkerConfig) => PgBoss;
+  /** Optional injected DB client factory (tests). The worker owns and closes the created client. */
+  readonly clientFactory?: (databaseUrl: string) => DbClient;
+  /** Optional injected DB client closer (tests). Defaults to `closeDbClient`. */
+  readonly closeClient?: (client: DbClient) => Promise<void>;
   readonly smokeDefinition?: TrackedJobDefinition<WorkerSmokeJobData>;
   readonly queueOptions?: Omit<Queue, "name">;
   readonly workOptions?: WorkOptions;
@@ -30,6 +34,28 @@ export interface WorkerController {
   stop(reason?: string): Promise<void>;
   enqueueSmokeJob(source?: string): Promise<string>;
   isStarted(): boolean;
+}
+
+export type ShutdownStage = "pgboss_stop" | "db_close";
+
+export interface ShutdownFailure {
+  readonly stage: ShutdownStage;
+  readonly message: string;
+}
+
+/** Raised by `worker.stop()` when pg-boss or the owned DB client failed to shut down cleanly. */
+export class WorkerShutdownError extends Error {
+  readonly failures: readonly ShutdownFailure[];
+
+  constructor(failures: readonly ShutdownFailure[]) {
+    super(
+      `Worker shutdown failed: ${failures
+        .map((failure) => `${failure.stage}: ${failure.message}`)
+        .join("; ")}`,
+    );
+    this.name = "WorkerShutdownError";
+    this.failures = failures;
+  }
 }
 
 /**
@@ -61,6 +87,9 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
   let started = false;
   let stopped = false;
   let stopPromise: Promise<void> | null = null;
+  let bossStopAttempted = false;
+  let clientCloseAttempted = false;
+  const closeClient = options.closeClient ?? closeDbClient;
 
   const handleBossError = (error: Error): void => {
     logger.error("pgboss_error", { error: sanitizeErrorMessage(error) });
@@ -105,7 +134,7 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
     }
 
     if (!client) {
-      client = createDbClient(config.databaseUrl);
+      client = (options.clientFactory ?? createDbClient)(config.databaseUrl);
       ownsClient = true;
     }
     if (!boss) {
@@ -150,7 +179,12 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
     const stopStartedAt = Date.now();
     logger.info("shutdown", { reason, started: started });
 
-    if (boss) {
+    const failures: ShutdownFailure[] = [];
+
+    // pg-boss must not be asked to stop twice after a failed stop() call, so the
+    // attempt is recorded before awaiting and never repeated.
+    if (boss && !bossStopAttempted) {
+      bossStopAttempted = true;
       try {
         await boss.stop({
           graceful: true,
@@ -158,25 +192,34 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
           close: true,
         });
       } catch (error) {
+        const message = sanitizeErrorMessage(error);
+        failures.push({ stage: "pgboss_stop", message });
         logger.error("shutdown_error", {
           stage: "pgboss_stop",
-          error: sanitizeErrorMessage(error),
+          error: message,
         });
       }
     }
 
-    if (client && ownsClient) {
+    // The owned DB client is closed even when pg-boss shutdown failed.
+    if (client && ownsClient && !clientCloseAttempted) {
+      clientCloseAttempted = true;
       try {
-        await closeDbClient(client);
+        await closeClient(client);
       } catch (error) {
+        const message = sanitizeErrorMessage(error);
+        failures.push({ stage: "db_close", message });
         logger.error("shutdown_error", {
           stage: "db_close",
-          error: sanitizeErrorMessage(error),
+          error: message,
         });
       }
     }
 
     started = false;
+    if (failures.length > 0) {
+      throw new WorkerShutdownError(failures);
+    }
     logger.info("shutdown_completed", {
       reason,
       durationMs: Date.now() - stopStartedAt,
