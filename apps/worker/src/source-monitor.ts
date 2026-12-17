@@ -1,10 +1,10 @@
+import { createHash } from "node:crypto";
 import type { DbClient } from "@stalcraft/db/client";
 import { monitorJobs, sourceSnapshots, sources } from "@stalcraft/db/schema";
 import {
   createAdapterRuntime,
   defaultSourceAdapterRegistry,
   isTransientSourceError,
-  sha256Hex,
   SourceAdapterError,
   type AdapterFetchResult,
   type AdapterRuntime,
@@ -67,9 +67,16 @@ export function buildSnapshotIdempotencyKey(monitorJobId: string, queueJobId: st
   return `source_monitor:${monitorJobId}:${queueJobId}`;
 }
 
-/** Deterministic content-agnostic raw object key for a logical poll. */
-export function buildRawObjectKey(sourceId: string, idempotencyKey: string): string {
-  return `source-snapshots/${sourceId}/${sha256Hex(idempotencyKey)}.raw`;
+/**
+ * Content-addressed raw object key: derived from the source id and the SHA-256
+ * of the exact raw response bytes (not the normalized content hash). Different
+ * response bodies always map to different keys, so a late or concurrent writer
+ * cannot overwrite the object referenced by a stored snapshot; identical bytes
+ * safely share one key and rewriting them is a byte-for-byte idempotent PUT.
+ */
+export function buildRawObjectKey(sourceId: string, rawBody: Buffer): string {
+  const rawHash = createHash("sha256").update(rawBody).digest("hex");
+  return `source-snapshots/${sourceId}/${rawHash}.raw`;
 }
 
 export function resolveMonitorJobIdFromPayload(rawData: unknown): string | null {
@@ -229,11 +236,10 @@ export function createSourceMonitorDefinition(
       }
 
       const idempotencyKey = buildSnapshotIdempotencyKey(row.monitorJobId, context.queueJobId);
-      const rawObjectKey = buildRawObjectKey(row.sourceId, idempotencyKey);
 
       // A redelivered attempt of the same logical poll must not fetch or insert again.
       const [existing] = await client.db
-        .select({ id: sourceSnapshots.id })
+        .select({ id: sourceSnapshots.id, rawObjectKey: sourceSnapshots.rawObjectKey })
         .from(sourceSnapshots)
         .where(eq(sourceSnapshots.idempotencyKey, idempotencyKey))
         .limit(1);
@@ -249,7 +255,7 @@ export function createSourceMonitorDefinition(
             monitorJobId: row.monitorJobId,
             duplicate: true,
             snapshotId: existing.id,
-            rawObjectKey,
+            rawObjectKey: existing.rawObjectKey,
           } satisfies SourceMonitorStats,
         };
       }
@@ -284,6 +290,10 @@ export function createSourceMonitorDefinition(
             "Snapshot storage (S3) is not configured; refusing to record a snapshot.",
           );
         }
+        // Content-addressed key of the exact raw bytes: a concurrent attempt
+        // that fetched a different response uploads to a different object key
+        // and therefore can never replace the bytes of the stored snapshot.
+        const rawObjectKey = buildRawObjectKey(row.sourceId, result.rawBody);
         // Raw bytes are persisted BEFORE any database row is written. If the
         // upload fails, no snapshot row and no last_success_at update happen.
         await storage.putObject(rawObjectKey, result.rawBody, result.contentType);
@@ -308,10 +318,17 @@ export function createSourceMonitorDefinition(
           const insertedRow = inserted[0];
           if (!insertedRow) {
             const [winner] = await tx
-              .select({ id: sourceSnapshots.id })
+              .select({ id: sourceSnapshots.id, rawObjectKey: sourceSnapshots.rawObjectKey })
               .from(sourceSnapshots)
               .where(eq(sourceSnapshots.idempotencyKey, idempotencyKey))
               .limit(1);
+            if (!winner) {
+              // Snapshots are append-only, so a committed conflict winner must
+              // be visible. Fail loudly instead of reporting a foreign key.
+              throw new Error(
+                "source_monitor snapshot conflict winner was not found; retrying the poll.",
+              );
+            }
             await tx
               .update(monitorJobs)
               .set({
@@ -320,7 +337,16 @@ export function createSourceMonitorDefinition(
                 updatedAt: result.fetchedAt,
               })
               .where(eq(monitorJobs.id, row.monitorJobId));
-            return { duplicate: true, snapshotId: winner?.id ?? null };
+            // The loser's raw object (only when its bytes differ from the
+            // winner's) is content-addressed and intentionally left in place:
+            // deleting it could remove an object referenced by another
+            // concurrent snapshot with identical bytes. Such orphans are
+            // immutable and harmless; stats always report the winner's key.
+            return {
+              duplicate: true,
+              snapshotId: winner.id,
+              rawObjectKey: winner.rawObjectKey,
+            };
           }
 
           await tx
@@ -339,7 +365,7 @@ export function createSourceMonitorDefinition(
               updatedAt: result.fetchedAt,
             })
             .where(eq(monitorJobs.id, row.monitorJobId));
-          return { duplicate: false, snapshotId: insertedRow.id };
+          return { duplicate: false, snapshotId: insertedRow.id, rawObjectKey };
         });
 
         if (persisted.duplicate) {
@@ -348,8 +374,8 @@ export function createSourceMonitorDefinition(
               sourceId: row.sourceId,
               monitorJobId: row.monitorJobId,
               duplicate: true,
-              ...(persisted.snapshotId ? { snapshotId: persisted.snapshotId } : {}),
-              rawObjectKey,
+              snapshotId: persisted.snapshotId,
+              rawObjectKey: persisted.rawObjectKey,
             } satisfies SourceMonitorStats,
           };
         }
@@ -358,11 +384,11 @@ export function createSourceMonitorDefinition(
             sourceId: row.sourceId,
             monitorJobId: row.monitorJobId,
             duplicate: false,
-            ...(persisted.snapshotId ? { snapshotId: persisted.snapshotId } : {}),
+            snapshotId: persisted.snapshotId,
             adapter: result.adapter,
             httpStatus: result.httpStatus,
             contentHash: result.contentHash,
-            rawObjectKey,
+            rawObjectKey: persisted.rawObjectKey,
             bytes: result.rawBody.byteLength,
             notModified: result.notModified,
           } satisfies SourceMonitorStats,

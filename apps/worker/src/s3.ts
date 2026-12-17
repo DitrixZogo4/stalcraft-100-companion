@@ -24,7 +24,12 @@ export interface S3Config {
 export const DEFAULT_S3_TIMEOUT_MS = 15_000;
 
 export interface SnapshotStorage {
-  /** Uploads raw bytes under `key`; overwrites are idempotent (same key, same bytes). */
+  /**
+   * Uploads raw bytes under `key`. Callers use content-addressed keys (the
+   * SHA-256 of the raw bytes), so re-uploading the same key always carries
+   * identical bytes and is an idempotent rewrite; an existing object must
+   * never be replaced with different bytes.
+   */
   putObject(key: string, body: Buffer, contentType?: string | null): Promise<void>;
   /** Reads an object back (used by verification and tests). */
   getObject(key: string): Promise<Buffer>;

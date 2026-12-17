@@ -19,6 +19,8 @@ interface FakeS3 {
   readonly objects: Map<string, StoredObject>;
   readonly requests: Array<{ method: string; path: string; headers: http.IncomingHttpHeaders }>;
   readonly signatureFailures: string[];
+  /** PUT attempts to replace an existing object with different bytes. */
+  readonly overwriteConflicts: string[];
   close(): Promise<void>;
 }
 
@@ -98,6 +100,7 @@ async function startFakeS3(options: {
   const objects = new Map<string, StoredObject>();
   const requests: FakeS3["requests"] = [];
   const signatureFailures: string[] = [];
+  const overwriteConflicts: string[] = [];
   const server = http.createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -128,6 +131,16 @@ async function startFakeS3(options: {
         }
         if (request.method === "PUT") {
           const existing = objects.get(path);
+          if (existing && !existing.body.equals(body)) {
+            // Detect attempts to replace an existing object with different
+            // bytes instead of silently overwriting it.
+            overwriteConflicts.push(path);
+            response.writeHead(409, { "content-type": "application/xml" });
+            response.end(
+              "<Error><Code>ConditionalRequestConflict</Code><Message>object already exists with different bytes</Message></Error>",
+            );
+            return;
+          }
           objects.set(path, {
             body,
             contentType:
@@ -171,6 +184,7 @@ async function startFakeS3(options: {
     objects,
     requests,
     signatureFailures,
+    overwriteConflicts,
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
@@ -238,6 +252,43 @@ describe("S3 snapshot storage", () => {
     expect(fake.objects.size).toBe(1);
     expect(fake.objects.get(`/stalcraft-snapshots/${key}`)?.putCount).toBe(2);
     expect((await storage.getObject(key)).equals(body)).toBe(true);
+  });
+
+  it("keeps distinct content-addressed objects independent and rejects overwriting with different bytes", async () => {
+    const fake = await startFakeS3({ secretAccessKey: "test-secret-key-do-not-leak" });
+    servers.push(fake);
+    const storage = createS3SnapshotStorage(configFor(fake));
+    const first = Buffer.from("response A", "utf8");
+    const second = Buffer.from("response B", "utf8");
+    const firstKey = `source-snapshots/source-1/${sha256Hex(first)}.raw`;
+    const secondKey = `source-snapshots/source-1/${sha256Hex(second)}.raw`;
+    expect(firstKey).not.toBe(secondKey);
+
+    await storage.putObject(firstKey, first, "text/plain");
+    await storage.putObject(secondKey, second, "text/plain");
+    expect((await storage.getObject(firstKey)).equals(first)).toBe(true);
+    expect((await storage.getObject(secondKey)).equals(second)).toBe(true);
+    expect(fake.objects.get(`/stalcraft-snapshots/${firstKey}`)?.putCount).toBe(1);
+    expect(fake.objects.get(`/stalcraft-snapshots/${secondKey}`)?.putCount).toBe(1);
+
+    // Re-uploading identical bytes to the same key is a safe idempotent rewrite.
+    await storage.putObject(firstKey, first, "text/plain");
+    expect(fake.objects.get(`/stalcraft-snapshots/${firstKey}`)?.putCount).toBe(2);
+
+    // A late writer putting different bytes under an existing key is rejected
+    // and the stored object remains byte-for-byte unchanged.
+    const conflict = await storage
+      .putObject(firstKey, second, "text/plain")
+      .catch((caught: unknown) => caught);
+    expect(conflict).toBeInstanceOf(S3StorageError);
+    const s3Error = conflict as S3StorageError;
+    expect(s3Error.status).toBe(409);
+    expect(s3Error.operation).toBe("put");
+    expect(s3Error.message).toContain("HTTP 409");
+    expect(fake.overwriteConflicts).toEqual([`/stalcraft-snapshots/${firstKey}`]);
+    expect(fake.objects.get(`/stalcraft-snapshots/${firstKey}`)?.body.equals(first)).toBe(true);
+    expect(fake.objects.get(`/stalcraft-snapshots/${secondKey}`)?.body.equals(second)).toBe(true);
+    expect(fake.signatureFailures).toEqual([]);
   });
 
   it("throws S3StorageError on HTTP failures without leaking credentials", async () => {

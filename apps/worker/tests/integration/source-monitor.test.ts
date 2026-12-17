@@ -10,6 +10,7 @@ import { loadWorkerConfig, type WorkerConfig } from "../../src/config.ts";
 import { processTrackedJob } from "../../src/run-job.ts";
 import { createS3SnapshotStorage, S3StorageError, type SnapshotStorage } from "../../src/s3.ts";
 import {
+  buildRawObjectKey,
   createSourceMonitorDefinition,
   type SourceMonitorJobData,
 } from "../../src/source-monitor.ts";
@@ -35,6 +36,40 @@ import {
 const RAW_FIXTURE = "Hello <b>T-701</b> fixture\r\nline two   \r\n\r\n\r\n";
 const RAW_FIXTURE_SECOND = "Second fixture body\r\n";
 const NORMALIZED_FIXTURE = "Hello <b>T-701</b> fixture\nline two\n";
+const RACE_BODY_WINNER = "Race winner body A\r\n";
+const RACE_BODY_LOSER = "Race loser body B\r\n";
+const RACE_NORMALIZED_WINNER = "Race winner body A\n";
+
+interface Deferred {
+  readonly promise: Promise<void>;
+  readonly resolve: () => void;
+}
+
+function deferred(): Deferred {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function withTimeout(promise: Promise<void>, ms: number, label: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out after ${ms} ms waiting for ${label}`));
+    }, ms);
+    promise.then(
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
 
 function createWorkerConfig(
   databaseUrl: string,
@@ -71,6 +106,7 @@ describe("T-701 source monitor, scheduler and snapshots on PostgreSQL 18", () =>
   let fixture: FixtureServer;
   let fakeS3: FakeS3Server;
   let config: WorkerConfig;
+  let raceRequestCount = 0;
   const openWorkers: Array<ReturnType<typeof createWorker>> = [];
 
   beforeAll(async () => {
@@ -87,6 +123,12 @@ describe("T-701 source monitor, scheduler and snapshots on PostgreSQL 18", () =>
       if (request.url === "/ok2") {
         response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
         response.end(RAW_FIXTURE_SECOND);
+        return;
+      }
+      if (request.url === "/race") {
+        raceRequestCount += 1;
+        response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+        response.end(raceRequestCount === 1 ? RACE_BODY_WINNER : RACE_BODY_LOSER);
         return;
       }
       if (request.url === "/missing") {
@@ -131,6 +173,7 @@ describe("T-701 source monitor, scheduler and snapshots on PostgreSQL 18", () =>
     await dropPgBossSchema(client);
     fakeS3.clear();
     fixture.requests.length = 0;
+    raceRequestCount = 0;
   });
 
   async function startWorker(
@@ -462,6 +505,168 @@ describe("T-701 source monitor, scheduler and snapshots on PostgreSQL 18", () =>
     const raceRuns = await listJobRuns(client, raceQueueJobId);
     expect(raceRuns).toHaveLength(2);
     expect(raceRuns.every((row) => row.status === "ok")).toBe(true);
+    // Both attempts report the winner's real raw object key; identical bytes
+    // share one content-addressed key and never conflict in S3.
+    for (const raceRun of raceRuns) {
+      expect(raceRun.stats).toMatchObject({
+        snapshotId: raced[0]!.id,
+        rawObjectKey: raced[0]!.raw_object_key,
+      });
+    }
+    expect(raced[0]!.raw_object_key).toBe(
+      buildRawObjectKey(sourceId, Buffer.from(RAW_FIXTURE, "utf8")),
+    );
+    expect(fakeS3.overwriteConflicts).toEqual([]);
+  });
+
+  it("keeps the winning snapshot's raw S3 object immutable under concurrent deliveries with different responses", async () => {
+    const { sourceId, monitorJobId } = await insertTestSource(client, {
+      code: "t701_race_diff",
+      url: `${fixture.url}/race`,
+    });
+    const realStorage = createS3SnapshotStorage(config.s3!);
+    const winnerUploaded = deferred();
+    const loserReachedPut = deferred();
+    const winnerCommitted = deferred();
+    const uploadOrder: string[] = [];
+    const winnerRaw = Buffer.from(RACE_BODY_WINNER, "utf8");
+    const loserRaw = Buffer.from(RACE_BODY_LOSER, "utf8");
+
+    // Deterministic orchestration of one logical poll delivered twice:
+    // - attempt A (first HTTP response) uploads its object, then waits until
+    //   attempt B has passed the pre-check and fetched the second response;
+    // - attempt A then inserts the snapshot row and commits (the winner);
+    // - attempt B only afterwards uploads its own raw bytes (a late write) and
+    //   tries to insert, hitting the idempotency-key conflict.
+    const gatedStorage: SnapshotStorage = {
+      async putObject(key, body, contentType) {
+        if (body.equals(winnerRaw)) {
+          await realStorage.putObject(key, body, contentType);
+          uploadOrder.push("winner");
+          winnerUploaded.resolve();
+          await withTimeout(loserReachedPut.promise, 10_000, "attempt B to reach upload");
+          return;
+        }
+        if (body.equals(loserRaw)) {
+          loserReachedPut.resolve();
+          await withTimeout(winnerCommitted.promise, 10_000, "attempt A to commit the snapshot");
+          await realStorage.putObject(key, body, contentType);
+          uploadOrder.push("loser");
+          return;
+        }
+        await realStorage.putObject(key, body, contentType);
+      },
+      getObject: (key) => realStorage.getObject(key),
+    };
+
+    const definition = definitionFor(gatedStorage);
+    const queueJobId = "aaaaaaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa";
+    const logger = createCapturingLogger().logger;
+    const data: SourceMonitorJobData = { monitorJobId, sourceId };
+
+    const attemptA = processTrackedJob(client, logger, definition, {
+      id: queueJobId,
+      data,
+      retryCount: 0,
+    });
+    await withTimeout(winnerUploaded.promise, 10_000, "attempt A to upload");
+    const attemptB = processTrackedJob(client, logger, definition, {
+      id: queueJobId,
+      data,
+      retryCount: 0,
+    });
+    await withTimeout(attemptA, 10_000, "attempt A to finish");
+    winnerCommitted.resolve();
+    await withTimeout(attemptB, 10_000, "attempt B to finish");
+
+    expect(uploadOrder).toEqual(["winner", "loser"]);
+    expect(fixture.requests).toHaveLength(2);
+
+    // 1. Exactly one snapshot row for this logical poll, with the winner's data.
+    const snapshots = (await getSnapshotRows(client, sourceId)).filter((row) =>
+      row.idempotency_key.includes(queueJobId),
+    );
+    expect(snapshots).toHaveLength(1);
+    const snapshot = snapshots[0]!;
+    const winnerKey = buildRawObjectKey(sourceId, winnerRaw);
+    const loserKey = buildRawObjectKey(sourceId, loserRaw);
+    expect(winnerKey).not.toBe(loserKey);
+    expect(snapshot.raw_object_key).toBe(winnerKey);
+    expect(snapshot.raw_object_key).not.toBe(loserKey);
+    expect(snapshot.content_hash).toBe(sha256Hex(RACE_NORMALIZED_WINNER));
+    expect(snapshot.normalized_text).toBe(RACE_NORMALIZED_WINNER);
+    // The raw key is addressed by the hash of raw bytes, not by content_hash.
+    expect(snapshot.raw_object_key).not.toContain(snapshot.content_hash);
+
+    // 2. Both attempts finished ok; the loser reports the winner's snapshot and key.
+    const runs = await listJobRuns(client, queueJobId);
+    expect(runs).toHaveLength(2);
+    expect(runs.every((row) => row.status === "ok")).toBe(true);
+    const winnerRun = runs.find((row) => row.stats.duplicate === false);
+    const loserRun = runs.find((row) => row.stats.duplicate === true);
+    expect(winnerRun?.stats).toMatchObject({
+      snapshotId: snapshot.id,
+      rawObjectKey: winnerKey,
+      contentHash: snapshot.content_hash,
+      bytes: winnerRaw.byteLength,
+      httpStatus: 200,
+    });
+    expect(loserRun?.stats).toMatchObject({
+      snapshotId: snapshot.id,
+      rawObjectKey: winnerKey,
+    });
+    expect(loserRun?.stats.rawObjectKey).not.toBe(loserKey);
+
+    // 3-4. The stored raw_object_key exists in S3 with the winner's exact bytes.
+    const storedWinner = fakeS3.objects.get(snapshot.raw_object_key);
+    expect(storedWinner?.equals(winnerRaw)).toBe(true);
+    expect(fakeS3.putCounts.get(winnerKey)).toBe(1);
+    // 6. The late write went to a different key and never touched the winner's
+    // object; fake S3 saw no attempt to overwrite an object with other bytes.
+    expect(fakeS3.objects.get(loserKey)?.equals(loserRaw)).toBe(true);
+    expect(fakeS3.putCounts.get(loserKey)).toBe(1);
+    expect(fakeS3.overwriteConflicts).toEqual([]);
+    expect(fakeS3.objects.get(winnerKey)?.equals(winnerRaw)).toBe(true);
+
+    // The duplicate attempt did not move last_success_at.
+    const sourceRow = await client.pool.query<{
+      last_checked_at: Date | null;
+      last_success_at: Date | null;
+    }>("select last_checked_at, last_success_at from sources where id = $1", [sourceId]);
+    expect(sourceRow.rows[0]?.last_success_at?.getTime()).toBe(snapshot.fetched_at.getTime());
+
+    // 7-8. A later sequential redelivery neither creates a snapshot, nor
+    // uploads/rewrites any object, nor reports the orphaned loser key.
+    await processTrackedJob(client, logger, definition, {
+      id: queueJobId,
+      data,
+      retryCount: 1,
+    });
+    expect(fixture.requests).toHaveLength(2);
+    expect(fakeS3.putCounts.get(winnerKey)).toBe(1);
+    expect(fakeS3.putCounts.get(loserKey)).toBe(1);
+    expect(fakeS3.objects.size).toBe(2);
+    expect(fakeS3.overwriteConflicts).toEqual([]);
+    const afterRedelivery = (await getSnapshotRows(client, sourceId)).filter((row) =>
+      row.idempotency_key.includes(queueJobId),
+    );
+    expect(afterRedelivery).toHaveLength(1);
+    expect(afterRedelivery[0]).toEqual(snapshot);
+    const runsAfterRedelivery = await listJobRuns(client, queueJobId);
+    expect(runsAfterRedelivery).toHaveLength(3);
+    expect(runsAfterRedelivery.every((row) => row.status === "ok")).toBe(true);
+    expect(runsAfterRedelivery[2]?.stats).toMatchObject({
+      duplicate: true,
+      snapshotId: snapshot.id,
+      rawObjectKey: winnerKey,
+    });
+    const sourceAfterRedelivery = await client.pool.query<{ last_success_at: Date | null }>(
+      "select last_success_at from sources where id = $1",
+      [sourceId],
+    );
+    expect(sourceAfterRedelivery.rows[0]?.last_success_at?.getTime()).toBe(
+      snapshot.fetched_at.getTime(),
+    );
   });
 
   it("never executes disabled monitor jobs or manual observation sources", async () => {

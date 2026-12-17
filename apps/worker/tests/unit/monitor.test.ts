@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { SourceAdapterError, transientError, permanentError } from "@stalcraft/sources";
+import { SourceAdapterError, sha256Hex, transientError, permanentError } from "@stalcraft/sources";
 import {
   buildMonitorFetchConfig,
   extractScheduleTimezone,
@@ -85,13 +86,27 @@ describe("source_monitor payload and idempotency", () => {
     expect(keyA).not.toBe(
       buildSnapshotIdempotencyKey("01890000-0000-7000-8000-000000000099", "queue-job-1"),
     );
-    const rawKeyA = buildRawObjectKey(SOURCE_ID, keyA);
+  });
+
+  it("addresses raw objects by the SHA-256 of the raw bytes, not by the logical poll", () => {
+    const rawA = Buffer.from("raw response A\r\n", "utf8");
+    const rawB = Buffer.from("raw response B\r\n", "utf8");
+    const rawKeyA = buildRawObjectKey(SOURCE_ID, rawA);
+    const rawHashA = createHash("sha256").update(rawA).digest("hex");
+
+    expect(rawKeyA).toBe(`source-snapshots/${SOURCE_ID}/${rawHashA}.raw`);
     expect(rawKeyA).toMatch(new RegExp(`^source-snapshots/${SOURCE_ID}/[0-9a-f]{64}\\.raw$`));
-    expect(rawKeyA).toBe(buildRawObjectKey(SOURCE_ID, keyA));
-    expect(rawKeyA).not.toBe(
-      buildRawObjectKey(SOURCE_ID, buildSnapshotIdempotencyKey(MONITOR_ID, "queue-job-2")),
-    );
+    // Identical bytes map to the same key (safe idempotent rewrite).
+    expect(rawKeyA).toBe(buildRawObjectKey(SOURCE_ID, Buffer.from(rawA)));
+    // Different raw bytes always map to different keys.
+    expect(rawKeyA).not.toBe(buildRawObjectKey(SOURCE_ID, rawB));
+    // Different sources never share an object key.
+    expect(rawKeyA).not.toBe(buildRawObjectKey("01890000-0000-7000-8000-000000000099", rawA));
+    // The raw key depends only on raw bytes, never on the queue job id or on
+    // the normalized content hash (`content_hash` is a separate value).
     expect(rawKeyA).not.toContain("queue-job-1");
+    expect(rawKeyA).not.toContain(sha256Hex("raw response A\n"));
+    expect(rawHashA).not.toBe(sha256Hex("raw response A\n"));
   });
 
   it("classifies transient vs permanent errors for retry policy", () => {

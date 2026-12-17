@@ -128,19 +128,19 @@
 
 ### `source_snapshots` (append-only)
 
-| Поле               | Тип                                           | Примечание                                                                                    |
-| ------------------ | --------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| id                 | uuid PK                                       |                                                                                               |
-| source_id          | uuid FK → sources ON DELETE RESTRICT NOT NULL |                                                                                               |
-| fetched_at         | timestamptz NOT NULL                          |                                                                                               |
-| url                | text NOT NULL                                 | фактический URL запроса                                                                       |
-| http_status        | int NOT NULL                                  |                                                                                               |
-| content_hash       | text NOT NULL                                 | SHA-256 нормализованного содержимого                                                          |
-| raw_object_key     | text NOT NULL                                 | ключ в S3 (сырой ответ)                                                                       |
-| normalized_text    | text NULL                                     | извлечённый текст для диффа                                                                   |
-| diff_from_previous | jsonb NULL                                    | сводка отличий                                                                                |
-| idempotency_key    | text NOT NULL                                 | T-701: ключ идемпотентности логического опроса (`source_monitor:<monitorJobId>:<queueJobId>`) |
-| created_at         | timestamptz NOT NULL                          |                                                                                               |
+| Поле               | Тип                                           | Примечание                                                                                      |
+| ------------------ | --------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| id                 | uuid PK                                       |                                                                                                 |
+| source_id          | uuid FK → sources ON DELETE RESTRICT NOT NULL |                                                                                                 |
+| fetched_at         | timestamptz NOT NULL                          |                                                                                                 |
+| url                | text NOT NULL                                 | фактический URL запроса                                                                         |
+| http_status        | int NOT NULL                                  |                                                                                                 |
+| content_hash       | text NOT NULL                                 | SHA-256 нормализованного содержимого                                                            |
+| raw_object_key     | text NOT NULL                                 | ключ в S3 (сырой ответ); content-addressed: `source-snapshots/<sourceId>/<sha256(rawBody)>.raw` |
+| normalized_text    | text NULL                                     | извлечённый текст для диффа                                                                     |
+| diff_from_previous | jsonb NULL                                    | сводка отличий                                                                                  |
+| idempotency_key    | text NOT NULL                                 | T-701: ключ идемпотентности логического опроса (`source_monitor:<monitorJobId>:<queueJobId>`)   |
+| created_at         | timestamptz NOT NULL                          |                                                                                                 |
 
 Индексы: `(source_id, fetched_at DESC)`, `(content_hash)`. Ограничения: `UNIQUE (id, source_id)` — для составного FK из `claim_sources` (см. ниже); `UNIQUE (idempotency_key)` (T-701) — защита от дублей снапшота одного логического опроса на уровне БД (вставка выполняется с `ON CONFLICT (idempotency_key) DO NOTHING`). Триггер: только INSERT (append-only).
 

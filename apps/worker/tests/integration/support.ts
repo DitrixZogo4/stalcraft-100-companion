@@ -48,6 +48,8 @@ export interface FakeS3Server {
   readonly bucket: string;
   readonly objects: Map<string, Buffer>;
   readonly putCounts: Map<string, number>;
+  /** PUT attempts to replace an existing object with different bytes. */
+  readonly overwriteConflicts: string[];
   failPutStatus: number | null;
   clear(): void;
   close(): Promise<void>;
@@ -56,19 +58,25 @@ export interface FakeS3Server {
 /**
  * Minimal path-style S3-compatible endpoint for integration tests. It accepts
  * any PUT/GET with an Authorization header and stores raw bytes by object key.
+ * Re-uploading identical bytes is allowed (idempotent rewrite); a PUT that
+ * tries to replace an existing key with different bytes is rejected with 409,
+ * recorded in `overwriteConflicts` and leaves the stored object untouched.
  */
 export async function startFakeS3Server(bucket = "stalcraft-snapshots"): Promise<FakeS3Server> {
   const objects = new Map<string, Buffer>();
   const putCounts = new Map<string, number>();
+  const overwriteConflicts: string[] = [];
   const state: FakeS3Server = {
     endpoint: "",
     bucket,
     objects,
     putCounts,
+    overwriteConflicts,
     failPutStatus: null,
     clear: () => {
       objects.clear();
       putCounts.clear();
+      overwriteConflicts.length = 0;
       state.failPutStatus = null;
     },
     close: async () => {},
@@ -95,6 +103,13 @@ export async function startFakeS3Server(bucket = "stalcraft-snapshots"): Promise
         if (state.failPutStatus !== null) {
           response.writeHead(state.failPutStatus);
           response.end("forced S3 failure");
+          return;
+        }
+        const existing = objects.get(key);
+        if (existing && !existing.equals(body)) {
+          overwriteConflicts.push(key);
+          response.writeHead(409);
+          response.end("object already exists with different bytes");
           return;
         }
         objects.set(key, body);
