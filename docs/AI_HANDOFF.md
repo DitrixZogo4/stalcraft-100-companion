@@ -2,8 +2,8 @@
 
 > Обновляется после каждого этапа. Предназначен для независимой проверки ChatGPT через GitHub и для продолжения работы следующим исполнителем.
 
-**Дата:** 2026-12-17 (T-701 «Планировщик pg-boss и адаптеры источников» реализована в ветке `feat/t701-pg-boss-scheduler-adapters` от `main` `81c930745a5e9f0968412a05eee803fae0f19770`; PR в `main` открыт, статус `review`)
-**Этап:** 7 — **T-701** (статус `review`, PR в `main` открыт, merge не выполнялся); этап 1 завершён (T-101…T-109 объединены в `main`)
+**Дата:** 2026-12-17 (T-701 «Планировщик pg-boss и адаптеры источников» реализована в ветке `feat/t701-pg-boss-scheduler-adapters` от `main` `81c930745a5e9f0968412a05eee803fae0f19770`; PR [#11](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/11) в `main` открыт, статус `review`)
+**Этап:** 7 — **T-701** (статус `review`, PR [#11](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/11) в `main` открыт, merge не выполнялся); этап 1 завершён (T-101…T-109 объединены в `main`)
 **Текущая ветка:** `feat/t701-pg-boss-scheduler-adapters` — T-701 (планировщик pg-boss и адаптеры источников)
 **Предыдущий PR:** [#10](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/10) — `docs/post-merge-t108-status` → `main` (closed, merged=true; merge commit `81c930745a5e9f0968412a05eee803fae0f19770`, 2026-12-17 09:10 UTC, только документация после PR #9). Исторический PR [#9](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/9) — T-108 (closed, merged=true; merge commit `8663309880843bb2f428738bd3c690827a0f73ef`, 2026-12-17 08:27 UTC; итоговый CI run [50008719971](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/50008719971) — все 9 jobs успешны)
 **Следующая задача:** после merge T-701 — **T-702** (диффы, `change_events`, `review_items`); до T-206 реальные источники по HTTP не опрашиваются
@@ -140,7 +140,7 @@
 
 ## 6. T-701 — планировщик pg-boss и адаптеры источников (ветка `feat/t701-pg-boss-scheduler-adapters`, статус `review`)
 
-> Реализовано в ветке `feat/t701-pg-boss-scheduler-adapters` от `main` `81c930745a5e9f0968412a05eee803fae0f19770`; PR в `main` открыт, merge не выполнялся, `main` не изменялся. Статус T-701 — `review` (не `done` до merge).
+> Реализовано в ветке `feat/t701-pg-boss-scheduler-adapters` от `main` `81c930745a5e9f0968412a05eee803fae0f19770`; PR [#11](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/11) в `main` открыт, merge не выполнялся, `main` не изменялся. Статус T-701 — `review` (не `done` до merge).
 
 ### 6.1. Пакет `@stalcraft/sources`
 
