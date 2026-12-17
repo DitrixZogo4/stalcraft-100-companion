@@ -7,6 +7,7 @@ import { analyzeChangeEvent, createImpactAnalyzeDefinition } from "../../src/imp
 import { CHANGE_DETECT_QUEUE, IMPACT_ANALYZE_QUEUE } from "../../src/queues.ts";
 import { processTrackedJob } from "../../src/run-job.ts";
 import {
+  computeGuideContentHash,
   createGuideDraftVersion,
   createRevision,
   RevisionValidationError,
@@ -222,6 +223,34 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
       );
     }
     return { guideId: guide.id, guideVersionId: version.id, contentSnapshot, contentHash };
+  }
+
+  async function insertReviewItem(fields: {
+    questId?: string;
+    claimId?: string;
+    guideId?: string;
+  }): Promise<string> {
+    const row = await q1<{ id: string }>(
+      `insert into review_items (reason, status, created_at, claim_id, guide_id, quest_id)
+       values ('T-703 review fixture', 'open', now(), $1, $2, $3)
+       returning id`,
+      [fields.claimId ?? null, fields.guideId ?? null, fields.questId ?? null],
+    );
+    return row.id;
+  }
+
+  async function createItemRevision(): Promise<{ itemId: string; revisionId: string }> {
+    counter += 1;
+    const item = await q1<{ id: string }>(
+      `insert into items (slug, created_at) values ($1, now()) returning id`,
+      [`t703-item-${counter}`],
+    );
+    const revision = await q1<{ id: string }>(
+      `insert into item_revisions (item_id, revision_no, source_id, created_at, name)
+       values ($1, 1, $2, now(), $3) returning id`,
+      [item.id, seedSourceId, `T-703 item ${counter}`],
+    );
+    return { itemId: item.id, revisionId: revision.id };
   }
 
   async function analyze(
@@ -1223,5 +1252,286 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
     expect(retryRuns[0]!.stats).toMatchObject({ attempt: 1 });
     expect(retryRuns[1]!.stats).toMatchObject({ attempt: 2, duplicate: true });
     await dropPgBossSchema(client).catch(() => {});
+  });
+
+  it("forbids deleting guide versions that were ever published, even after needs_review/outdated/archived", async () => {
+    for (const targetStatus of ["needs_review", "outdated", "archived"] as const) {
+      const guide = await createGuide({ noteOnly: true });
+      await q("update guide_versions set status = $2 where id = $1", [
+        guide.guideVersionId,
+        targetStatus,
+      ]);
+      const row = await q1<{
+        status: string;
+        published_at: Date | null;
+        content_snapshot: Record<string, unknown>;
+        content_hash: string;
+      }>(
+        "select status, published_at, content_snapshot, content_hash from guide_versions where id = $1",
+        [guide.guideVersionId],
+      );
+      expect(row.status).toBe(targetStatus);
+      expect(row.published_at).toBeInstanceOf(Date);
+      expect(row.content_snapshot).toEqual(guide.contentSnapshot);
+      expect(row.content_hash).toBe(guide.contentHash);
+
+      await expect(
+        q("delete from guide_versions where id = $1", [guide.guideVersionId]),
+      ).rejects.toMatchObject({ code: "23514" });
+      const after = await q1<{
+        status: string;
+        content_snapshot: Record<string, unknown>;
+        content_hash: string;
+      }>("select status, content_snapshot, content_hash from guide_versions where id = $1", [
+        guide.guideVersionId,
+      ]);
+      expect(after).toEqual({
+        status: targetStatus,
+        content_snapshot: guide.contentSnapshot,
+        content_hash: guide.contentHash,
+      });
+    }
+
+    // published_at itself stays immutable (cannot be cleared to bypass the guard).
+    const published = await createGuide({ noteOnly: true });
+    await expect(
+      q("update guide_versions set published_at = null where id = $1", [published.guideVersionId]),
+    ).rejects.toMatchObject({ code: "23514" });
+    const stillPublished = await q1<{ published_at: Date | null; status: string }>(
+      "select published_at, status from guide_versions where id = $1",
+      [published.guideVersionId],
+    );
+    expect(stillPublished.status).toBe("published");
+    expect(stillPublished.published_at).toBeInstanceOf(Date);
+
+    // A normal draft without published_at keeps the existing deletion policy.
+    const draft = await createGuideDraftVersion(client, {
+      guideId: published.guideId,
+      sourceId: seedSourceId,
+      changeSummary: "Draft that may be discarded",
+      contentSnapshot: { title: "Discardable draft" },
+    });
+    await q("delete from guide_versions where id = $1", [draft.guideVersionId]);
+    const remaining = await q<{ id: string }>("select id from guide_versions where guide_id = $1", [
+      published.guideId,
+    ]);
+    expect(remaining).toEqual([{ id: published.guideVersionId }]);
+  });
+
+  it("requires resolution revisions to match the review subject kind and logical entity", async () => {
+    const questA = await createQuestClaim();
+    const questB = await createQuestClaim();
+    const itemFixture = await createItemRevision();
+    const guideA = await createGuide({ noteOnly: true });
+    const guideB = await createGuide({ noteOnly: true });
+
+    const newQuestARevision = await createRevision(client, {
+      entityType: "quest",
+      entityId: questA.questId,
+      sourceId: seedSourceId,
+      changeSummary: "Confirmed quest A revision",
+      content: { title: "Quest A confirmed" },
+    });
+    const newQuestBRevision = await createRevision(client, {
+      entityType: "quest",
+      entityId: questB.questId,
+      sourceId: seedSourceId,
+      changeSummary: "Confirmed quest B revision",
+      content: { title: "Quest B confirmed" },
+    });
+    const newGuideAVersion = await createGuideDraftVersion(client, {
+      guideId: guideA.guideId,
+      sourceId: seedSourceId,
+      changeSummary: "Confirmed guide A version",
+      contentSnapshot: { title: "Guide A confirmed" },
+    });
+
+    const expectOpen = async (reviewItemId: string) => {
+      const row = await q1<{
+        status: string;
+        resolution_revision_type: string | null;
+        resolution_revision_id: string | null;
+      }>(
+        "select status, resolution_revision_type, resolution_revision_id from review_items where id = $1",
+        [reviewItemId],
+      );
+      expect(row).toEqual({
+        status: "open",
+        resolution_revision_type: null,
+        resolution_revision_id: null,
+      });
+    };
+
+    // 1. Quest review + correct quest revision of the same entity → success.
+    const questReviewOk = await insertReviewItem({ questId: questA.questId });
+    const resolvedQuest = await resolveReviewItem(client, {
+      reviewItemId: questReviewOk,
+      resolutionNote: "Quest revision confirmed",
+      resolutionRevision: { type: "quest", id: newQuestARevision.revisionId },
+    });
+    expect(resolvedQuest).toMatchObject({
+      status: "resolved",
+      subject: { type: "quest", id: questA.questId },
+      resolutionRevision: { type: "quest", id: newQuestARevision.revisionId },
+    });
+
+    // 2-4. Quest review + wrong entity / item revision / guide version → rejected.
+    for (const invalidRevision of [
+      { type: "quest" as const, id: newQuestBRevision.revisionId },
+      { type: "item" as const, id: itemFixture.revisionId },
+      { type: "guide_version" as const, id: guideA.guideVersionId },
+    ]) {
+      const reviewItemId = await insertReviewItem({ questId: questA.questId });
+      await expect(
+        resolveReviewItem(client, {
+          reviewItemId,
+          resolutionNote: "Should not attach foreign revision",
+          resolutionRevision: invalidRevision,
+        }),
+      ).rejects.toMatchObject({ code: "invalid_resolution_revision" });
+      await expectOpen(reviewItemId);
+    }
+
+    // 5. Claim review + revision of the same logical entity → success.
+    const claimReviewOk = await insertReviewItem({ claimId: questA.claimId });
+    const resolvedClaim = await resolveReviewItem(client, {
+      reviewItemId: claimReviewOk,
+      resolutionNote: "Claim entity revision confirmed",
+      resolutionRevision: { type: "quest", id: newQuestARevision.revisionId },
+    });
+    expect(resolvedClaim).toMatchObject({
+      status: "resolved",
+      subject: { type: "claim", id: questA.claimId },
+      resolutionRevision: { type: "quest", id: newQuestARevision.revisionId },
+    });
+
+    // 6-7. Claim review + another entity / another revision kind → rejected.
+    for (const invalidRevision of [
+      { type: "quest" as const, id: newQuestBRevision.revisionId },
+      { type: "item" as const, id: itemFixture.revisionId },
+      { type: "guide_version" as const, id: guideA.guideVersionId },
+    ]) {
+      const reviewItemId = await insertReviewItem({ claimId: questA.claimId });
+      await expect(
+        resolveReviewItem(client, {
+          reviewItemId,
+          resolutionNote: "Should not attach foreign revision",
+          resolutionRevision: invalidRevision,
+        }),
+      ).rejects.toMatchObject({ code: "invalid_resolution_revision" });
+      await expectOpen(reviewItemId);
+    }
+
+    // 8. Guide review + guide version of the same guide → success.
+    const guideReviewOk = await insertReviewItem({ guideId: guideA.guideId });
+    const resolvedGuide = await resolveReviewItem(client, {
+      reviewItemId: guideReviewOk,
+      resolutionNote: "Guide version confirmed",
+      resolutionRevision: { type: "guide_version", id: newGuideAVersion.guideVersionId },
+    });
+    expect(resolvedGuide).toMatchObject({
+      status: "resolved",
+      subject: { type: "guide", id: guideA.guideId },
+      resolutionRevision: { type: "guide_version", id: newGuideAVersion.guideVersionId },
+    });
+
+    // 9-10. Guide review + other guide's version / arbitrary unrelated revision → rejected.
+    for (const invalidRevision of [
+      { type: "guide_version" as const, id: guideB.guideVersionId },
+      { type: "quest" as const, id: newQuestARevision.revisionId },
+      { type: "item" as const, id: itemFixture.revisionId },
+    ]) {
+      const reviewItemId = await insertReviewItem({ guideId: guideA.guideId });
+      await expect(
+        resolveReviewItem(client, {
+          reviewItemId,
+          resolutionNote: "Should not attach foreign revision",
+          resolutionRevision: invalidRevision,
+        }),
+      ).rejects.toMatchObject({ code: "invalid_resolution_revision" });
+      await expectOpen(reviewItemId);
+    }
+
+    // Claim subject pointing to an item revision also accepts only that item entity.
+    const itemClaim = await q1<{ id: string }>(
+      `insert into claims (claim_key, value, confidence, item_revision_id, created_at, updated_at)
+       values ($1, '{"fixture":true}'::jsonb, 'unconfirmed', $2, now(), now()) returning id`,
+      [`t703.item.claim.${Date.now()}`, itemFixture.revisionId],
+    );
+    const itemClaimReview = await insertReviewItem({ claimId: itemClaim.id });
+    const resolvedItemClaim = await resolveReviewItem(client, {
+      reviewItemId: itemClaimReview,
+      resolutionNote: "Item claim revision confirmed",
+      resolutionRevision: { type: "item", id: itemFixture.revisionId },
+    });
+    expect(resolvedItemClaim).toMatchObject({
+      status: "resolved",
+      resolutionRevision: { type: "item", id: itemFixture.revisionId },
+    });
+  });
+
+  it("verifies guide draft content_hash against content_snapshot and never stores a mismatched hash", async () => {
+    const guide = await createGuide({ noteOnly: true });
+    const publishedBefore = await q1<{
+      content_snapshot: Record<string, unknown>;
+      content_hash: string;
+      status: string;
+    }>("select content_snapshot, content_hash, status from guide_versions where id = $1", [
+      guide.guideVersionId,
+    ]);
+
+    const snapshot = { title: "Hash-checked guide", items: [{ position: 0, note: "x" }] };
+    const expectedHash = computeGuideContentHash(snapshot);
+    const withHash = await createGuideDraftVersion(client, {
+      guideId: guide.guideId,
+      sourceId: seedSourceId,
+      changeSummary: "Draft with explicit matching hash",
+      contentSnapshot: snapshot,
+      contentHash: expectedHash,
+    });
+    expect(withHash.contentHash).toBe(expectedHash);
+    expect(withHash.versionNo).toBe(2);
+    const stored = await q1<{ content_hash: string; content_snapshot: Record<string, unknown> }>(
+      "select content_hash, content_snapshot from guide_versions where id = $1",
+      [withHash.guideVersionId],
+    );
+    expect(stored).toEqual({ content_hash: expectedHash, content_snapshot: snapshot });
+
+    const mismatchSnapshot = { title: "Must not be stored" };
+    await expect(
+      createGuideDraftVersion(client, {
+        guideId: guide.guideId,
+        sourceId: seedSourceId,
+        changeSummary: "Draft with wrong hash",
+        contentSnapshot: mismatchSnapshot,
+        contentHash: "0".repeat(64),
+      }),
+    ).rejects.toMatchObject({ code: "content_hash_mismatch" });
+    const afterReject = await q<{ id: string; version_no: number; content_hash: string }>(
+      "select id, version_no, content_hash from guide_versions where guide_id = $1 order by version_no",
+      [guide.guideId],
+    );
+    expect(afterReject).toEqual([
+      { id: guide.guideVersionId, version_no: 1, content_hash: guide.contentHash },
+      { id: withHash.guideVersionId, version_no: 2, content_hash: expectedHash },
+    ]);
+    const publishedAfter = await q1<{
+      content_snapshot: Record<string, unknown>;
+      content_hash: string;
+      status: string;
+    }>("select content_snapshot, content_hash, status from guide_versions where id = $1", [
+      guide.guideVersionId,
+    ]);
+    expect(publishedAfter).toEqual(publishedBefore);
+
+    // Next version number is not consumed by the rejected attempt.
+    const withoutHash = await createGuideDraftVersion(client, {
+      guideId: guide.guideId,
+      sourceId: seedSourceId,
+      changeSummary: "Draft with computed hash",
+      contentSnapshot: mismatchSnapshot,
+    });
+    expect(withoutHash.versionNo).toBe(3);
+    expect(withoutHash.contentHash).toBe(computeGuideContentHash(mismatchSnapshot));
   });
 });

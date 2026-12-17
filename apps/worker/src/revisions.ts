@@ -559,7 +559,13 @@ export async function createGuideDraftVersion(
   }
   assertConfirmedRevisionContent(input.contentSnapshot);
   const contentSnapshot = input.contentSnapshot;
-  const contentHash = input.contentHash ?? computeGuideContentHash(contentSnapshot);
+  const contentHash = computeGuideContentHash(contentSnapshot);
+  if (input.contentHash !== undefined && input.contentHash !== contentHash) {
+    throw new RevisionValidationError(
+      "content_hash_mismatch",
+      "Provided contentHash does not match the canonical SHA-256 of contentSnapshot.",
+    );
+  }
   const now = input.now ?? new Date();
 
   return client.db.transaction(async (tx) => {

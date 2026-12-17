@@ -1,6 +1,7 @@
 import type { DbClient } from "@stalcraft/db/client";
 import {
   changeEvents,
+  claims,
   impactItemReviewItems,
   impactItems,
   reviewItems,
@@ -260,6 +261,98 @@ async function loadReviewItem(
   };
 }
 
+async function loadRevisionEntityId(
+  tx: DbTransaction,
+  type: ReviewRevisionKind,
+  revisionId: string,
+): Promise<string | null> {
+  const descriptor = REVISION_TABLES[type];
+  const result = await tx.execute<{ entity_id: string }>(
+    sql`select ${sql.identifier(descriptor.entityColumnName)}::text as entity_id from ${sql.identifier(descriptor.tableName)} where "id" = ${revisionId} limit 1`,
+  );
+  return result.rows[0]?.entity_id ?? null;
+}
+
+type ClaimRow = typeof claims.$inferSelect;
+
+const CLAIM_REVISION_LINKS = [
+  { column: "questRevisionId", type: "quest" },
+  { column: "questStepRevisionId", type: "quest_step" },
+  { column: "dialogueOptionRevisionId", type: "dialogue_option" },
+  { column: "choiceConsequenceRevisionId", type: "choice_consequence" },
+  { column: "stepRewardRevisionId", type: "step_reward" },
+  { column: "questEdgeRevisionId", type: "quest_edge" },
+  { column: "stepConditionRevisionId", type: "step_condition" },
+  { column: "mapMarkerRevisionId", type: "map_marker" },
+  { column: "collectibleRevisionId", type: "collectible" },
+  { column: "itemRevisionId", type: "item" },
+  { column: "factionRevisionId", type: "faction" },
+  { column: "rewardCampaignRevisionId", type: "reward_campaign" },
+] as const satisfies ReadonlyArray<{
+  readonly column: keyof ClaimRow;
+  readonly type: ReviewRevisionKind;
+}>;
+
+/**
+ * A resolution revision must belong to the exact review subject:
+ * - concrete entity subject: same revision kind and same stable entity id;
+ * - claim subject: same revision kind and same logical entity as the claim's
+ *   single typed revision reference;
+ * - guide subject: only a `guide_version` of the same guide.
+ * Any other existing revision is rejected with `invalid_resolution_revision`.
+ */
+async function assertResolutionRevisionMatchesSubject(
+  tx: DbTransaction,
+  subject: ReviewItemSubject,
+  resolutionRevision: ReviewResolutionRevisionInput,
+  revisionEntityId: string,
+): Promise<void> {
+  const reject = (detail: string): never => {
+    throw new ReviewWorkflowError(
+      "invalid_resolution_revision",
+      `Resolution revision ${resolutionRevision.type}:${resolutionRevision.id} ${detail}.`,
+    );
+  };
+
+  if (subject.type === "guide") {
+    if (resolutionRevision.type !== "guide_version" || revisionEntityId !== subject.id) {
+      reject(`does not belong to review subject guide:${subject.id}`);
+    }
+    return;
+  }
+
+  if (subject.type === "claim") {
+    const [claimRow] = await tx.select().from(claims).where(eq(claims.id, subject.id)).limit(1);
+    if (!claimRow) {
+      throw new ReviewWorkflowError(
+        "invalid_review_item",
+        `Review item claim subject ${subject.id} was not found.`,
+      );
+    }
+    const link = CLAIM_REVISION_LINKS.find((candidate) => claimRow[candidate.column] !== null);
+    if (!link) {
+      return reject(`cannot be matched to claim:${subject.id} without a typed revision reference`);
+    }
+    if (resolutionRevision.type !== link.type) {
+      reject(`has type ${resolutionRevision.type}, expected ${link.type} for claim:${subject.id}`);
+    }
+    const claimRevisionId = claimRow[link.column];
+    if (typeof claimRevisionId !== "string") {
+      return reject(`cannot be matched to claim:${subject.id}`);
+    }
+    const claimEntityId = await loadRevisionEntityId(tx, link.type, claimRevisionId);
+    if (claimEntityId === null || claimEntityId !== revisionEntityId) {
+      reject(`does not belong to the logical entity of claim:${subject.id}`);
+    }
+    return;
+  }
+
+  const descriptor = REVISION_TABLES[resolutionRevision.type];
+  if (descriptor.subjectType !== subject.type || revisionEntityId !== subject.id) {
+    reject(`does not belong to review subject ${subject.type}:${subject.id}`);
+  }
+}
+
 /**
  * Returns a review task with its reason, change event, linked impact items
  * (claims/entities/guides) and resolution data. Review tasks are never deleted.
@@ -359,27 +452,23 @@ async function completeReviewItem(
     }
 
     if (resolutionRevision) {
-      const descriptor = REVISION_TABLES[resolutionRevision.type];
-      const result = await tx.execute<{ entity_id: string }>(
-        sql`select ${sql.identifier(descriptor.entityColumnName)}::text as entity_id from ${sql.identifier(descriptor.tableName)} where "id" = ${resolutionRevision.id} limit 1`,
+      const revisionEntityId = await loadRevisionEntityId(
+        tx,
+        resolutionRevision.type,
+        resolutionRevision.id,
       );
-      const revisionRow = result.rows[0];
-      if (!revisionRow) {
+      if (revisionEntityId === null) {
         throw new ReviewWorkflowError(
           "revision_not_found",
           `Resolution revision ${resolutionRevision.type}:${resolutionRevision.id} was not found.`,
         );
       }
-      if (
-        descriptor.subjectType !== null &&
-        current.subject.type === descriptor.subjectType &&
-        revisionRow.entity_id !== current.subject.id
-      ) {
-        throw new ReviewWorkflowError(
-          "invalid_resolution_revision",
-          `Resolution revision ${resolutionRevision.type}:${resolutionRevision.id} does not belong to review subject ${current.subject.type}:${current.subject.id}.`,
-        );
-      }
+      await assertResolutionRevisionMatchesSubject(
+        tx,
+        current.subject,
+        resolutionRevision,
+        revisionEntityId,
+      );
     }
 
     const [updated] = await tx

@@ -77,7 +77,9 @@ ALTER TABLE "review_items" ADD CONSTRAINT "review_items_resolution_revision_chk"
 CREATE OR REPLACE FUNCTION "enforce_guide_version_immutability"() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'DELETE' THEN
-    IF OLD.status = 'published' THEN
+    -- Any version that was ever published keeps immutable history even after
+    -- its status moves to needs_review / outdated / archived.
+    IF OLD.published_at IS NOT NULL OR OLD.status = 'published' THEN
       RAISE EXCEPTION 'published guide version cannot be deleted' USING ERRCODE = 'check_violation';
     END IF;
     RETURN OLD;
