@@ -2,17 +2,17 @@
 
 > Обновляется после каждого этапа. Предназначен для независимой проверки ChatGPT через GitHub и для продолжения работы следующим исполнителем.
 
-**Дата:** 2026-12-17 (этап 1 завершён: T-108 объединена в `main` через PR #9; документация синхронизирована после merge)
-**Этап:** 1 — завершён (T-101…T-109 объединены в `main`); следующая задача — T-701 (этап 7, статус `todo`, не начата)
-**Текущая ветка:** `docs/post-merge-t108-status` — только синхронизация документации после merge PR #9
-**Предыдущий PR:** [#9](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/9) — `feat/step-1-worker-quality-infrastructure` → `main` (closed, merged=true; merge commit `8663309880843bb2f428738bd3c690827a0f73ef`, 2026-12-17 08:27 UTC; итоговый CI run [50008719971](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/50008719971) — все 9 jobs успешны)
-**Следующая задача:** **T-701** — планировщик pg-boss и адаптеры источников (`todo`, не начата; начинать с отдельной ветки от актуального `main`)
+**Дата:** 2026-12-17 (T-701 «Планировщик pg-boss и адаптеры источников» реализована в ветке `feat/t701-pg-boss-scheduler-adapters` от `main` `81c930745a5e9f0968412a05eee803fae0f19770`; PR в `main` открыт, статус `review`)
+**Этап:** 7 — **T-701** (статус `review`, PR в `main` открыт, merge не выполнялся); этап 1 завершён (T-101…T-109 объединены в `main`)
+**Текущая ветка:** `feat/t701-pg-boss-scheduler-adapters` — T-701 (планировщик pg-boss и адаптеры источников)
+**Предыдущий PR:** [#10](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/10) — `docs/post-merge-t108-status` → `main` (closed, merged=true; merge commit `81c930745a5e9f0968412a05eee803fae0f19770`, 2026-12-17 09:10 UTC, только документация после PR #9). Исторический PR [#9](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/9) — T-108 (closed, merged=true; merge commit `8663309880843bb2f428738bd3c690827a0f73ef`, 2026-12-17 08:27 UTC; итоговый CI run [50008719971](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/50008719971) — все 9 jobs успешны)
+**Следующая задача:** после merge T-701 — **T-702** (диффы, `change_events`, `review_items`); до T-206 реальные источники по HTTP не опрашиваются
 
 ## 1. Состояние `main`
 
-- `main` = `8663309880843bb2f428738bd3c690827a0f73ef` (merge PR #9, T-108, 2026-12-17 08:27 UTC). `main` напрямую не изменялся.
-- Объединённые PR этапа 1: #2 (`afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`, T-101/T-109), #3 (`2f0d9c5aa427c4834a75d703a377cfe2d923012d`, T-102), #4 (`9a073b53f4aa9671b19452ca2f8d033eb865a9dc`, T-103), #5 (`781a6d0f7e81f15d9578c38368efa53923dc3d6f`, T-104), #6 (`d8afdf4b2dcb94a1d218557ad0c2c544c4b30872`, T-105), #7 (`63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2`, T-106), #8 (`fe3baead2cc0621e28ad3805c638fc85a0b235ba`, T-107), #9 (`8663309880843bb2f428738bd3c690827a0f73ef`, T-108).
-- T-107 закрыта: PR #8 объединён в `main`; CI run 49917346522 — все 6 jobs успешны.
+- `main` = `81c930745a5e9f0968412a05eee803fae0f19770` (merge PR #10, docs-синхронизация после PR #9, 2026-12-17 09:10 UTC; PR #10 closed, merged=true). `main` напрямую не изменялся; во время работы над T-701 — без изменений.
+- Исторический merge PR #9 (T-108) — `8663309880843bb2f428738bd3c690827a0f73ef` (2026-12-17 08:27 UTC).
+- Объединённые PR этапа 1: #2 (`afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`, T-101/T-109), #3 (`2f0d9c5aa427c4834a75d703a377cfe2d923012d`, T-102), #4 (`9a073b53f4aa9671b19452ca2f8d033eb865a9dc`, T-103), #5 (`781a6d0f7e81f15d9578c38368efa53923dc3d6f`, T-104), #6 (`d8afdf4b2dcb94a1d218557ad0c2c544c4b30872`, T-105), #7 (`63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2`, T-106), #8 (`fe3baead2cc0621e28ad3805c638fc85a0b235ba`, T-107), #9 (`8663309880843bb2f428738bd3c690827a0f73ef`, T-108), #10 (`81c930745a5e9f0968412a05eee803fae0f19770`, docs-синхронизация).
 - T-108 закрыта: PR #9 объединён в `main` (`8663309880843bb2f428738bd3c690827a0f73ef`); PR #9 closed, merged=true; итоговый CI run [50008719971](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/50008719971) — все 9 jobs успешны; замечания ревью исправлены до merge (коммиты `a2b5b85`, `c5a5412`, `1f5360a`, `355d841`, `0857a64`, `7122aa8`).
 
 ## 2. Что сделано в T-108
@@ -138,10 +138,46 @@
 7. **Тесты:** 70 unit (без БД, включая 36 worker), 96 integration (PostgreSQL 18, включая 60 db и 6 worker), 6 E2E; guard `*_test` для integration; тесты T-107 и прежние тесты воркера не ослаблены.
 8. **Документация:** README, TASKS (T-107 `done` с merge commit PR #8, T-108 `done` с merge commit PR #9 `8663309880843bb2f428738bd3c690827a0f73ef`), PROJECT_STATUS, AI_HANDOFF, ARCHITECTURE, DATA_MODEL; после merge синхронизированы в ветке `docs/post-merge-t108-status` (только документация).
 
-## 6. Как продолжить с T-701 (следующая сессия)
+## 6. T-701 — планировщик pg-boss и адаптеры источников (ветка `feat/t701-pg-boss-scheduler-adapters`, статус `review`)
 
-1. **Проверить состояние:** `main` = `8663309880843bb2f428738bd3c690827a0f73ef` (merge PR #9) или позднее — merge docs-синхронизации `docs/post-merge-t108-status`; PR #9 закрыт и объединён. Работать только в отдельной ветке от актуального `main` (например, `feat/t701-pg-boss-scheduler-adapters`), `main` напрямую не изменять, merge самостоятельно не выполнять.
-2. **Статус задачи:** T-701 в `docs/TASKS.md` — `todo` (этап 7, «Мониторинг и автообновление»); перевести в `in_progress` только когда владелец начнёт задачу.
-3. **Прочитать:** `docs/TASKS.md` (T-701), `docs/ARCHITECTURE.md` (потоки мониторинга/очереди), `docs/DATA_MODEL.md` (`monitor_jobs`, `job_runs`), `docs/SOURCES.md` (адаптеры источников, ограничения, robots.txt/лимиты).
-4. **Использовать готовую инфраструктуру T-108 в `main`:** `apps/worker/src/worker.ts` (`createPgBoss`, один экземпляр `PgBoss` в схеме `pgboss`), `queues.ts` (политика ретраев/backoff, `buildWorkOptions`), `job-runs.ts`/`run-job.ts` (журнал `job_runs` на каждую попытку, безопасный `error`), `worker-smoke.ts` (образец задания), `config.ts` (`WORKER_PG_BOSS_SCHEMA` ≤ 50 байт, `WORKER_CONCURRENCY`, `WORKER_SHUTDOWN_TIMEOUT_MS`), `errors.ts` (маскирование секретов), `index.ts` (`startWorkerRuntime`).
-5. **Завершение задачи:** PR в `main`, зелёный CI (все 9 jobs), обновить документацию (`README.md`, `docs/TASKS.md` — T-701 `done` с merge commit, `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md`), затем следующий шаг по плану (T-702).
+> Реализовано в ветке `feat/t701-pg-boss-scheduler-adapters` от `main` `81c930745a5e9f0968412a05eee803fae0f19770`; PR в `main` открыт, merge не выполнялся, `main` не изменялся. Статус T-701 — `review` (не `done` до merge).
+
+### 6.1. Пакет `@stalcraft/sources`
+
+- `src/types.ts`: `AdapterId = "http" | "feed"`, `DEFAULT_SOURCE_HTTP_SETTINGS` (таймаут 15 с, размер 5 МиБ, редиректы 3, `allowPrivateNetwork: false`, rate limit 30/мин, кэш 16 записей/8 МиБ), `AdapterFetchInput`/`AdapterFetchResult`, `AdapterRuntime`.
+- `src/config.ts`: `parseFetchConfig` — строгий разбор `fetch_config` (лимиты, запрет неизвестных ключей и опасных заголовков, `rss`/`atom` → `feed`, `permanentError("invalid_config")`).
+- `src/errors.ts`: `SourceAdapterError` с кодами и `transient`/`permanent`, `isTransientSourceError`, `redactUrlForMessage`, `transientError`/`permanentError`.
+- `src/ssrf.ts`: блокировка localhost/служебных имён, IPv4/IPv6 private/loopback/link-local/reserved (включая IPv4-mapped `::ffff:0:0/96`), `assertAllowedHttpUrl`, `resolveValidatedDestination` (резолв всех адресов + проверка), `createPinnedLookup` (пиннинг проверенного IP, защита от DNS rebinding).
+- `src/http-client.ts`: HTTP(S)-клиент с таймаутом, лимитом размера, обработкой редиректов, `ETag`/`Last-Modified`, запретом небезопасных кодировок; `src/rate-limit.ts`, `src/cache.ts`, `src/normalize.ts`, `src/feed.ts` (RSS/Atom, CDATA), `src/adapter.ts` (`performFetch`, `createHttpAdapter`, `createFeedAdapter`), `src/runtime.ts`, `src/registry.ts` (`createSourceAdapterRegistry`; `manual` → `manual_source`, неизвестный → `unsupported_adapter`), `src/index.ts`.
+- `tests/unit/{config,normalize,ssrf,http,registry}.test.ts` + `fixture-server.ts` — 45 unit-тестов на локальных фикстурах (без реальных источников).
+
+### 6.2. Воркер: планировщик, очередь `source_monitor`, S3
+
+- `apps/worker/src/scheduler.ts`: `createMonitorScheduler({ client, boss, logger })` — синхронизация `monitor_jobs` → `pgboss.schedule` в транзакции под `pg_advisory_xact_lock(hashtext('stalcraft'), hashtext('source_monitor_schedules'))`; `key = monitor_job_id`, таймзона из `config.timezone` (по умолчанию `UTC`), `missed: 'skip'`, `precision: 'minute'`; `skipped` для отключённых/неактивных/manual, `invalid` для некорректных cron/таймзоны (`schedule_invalid`), `next_run_at` по `boss.previewSchedule` только при изменении, `unschedule` устаревших, `scheduled`/`updated`/`unchanged`/`unscheduled`; инфраструктурные ошибки pg-boss → rollback и проброс.
+- `apps/worker/src/s3.ts`: SigV4-клиент S3/MinIO на `node:crypto` + `node:http/https` (без новых зависимостей): `createS3SnapshotStorage(config)` (`putObject`, `getObject`), `S3StorageError` (`operation`, `status`), path-style/virtual-hosted, таймаут, сообщения без секретов.
+- `apps/worker/src/config.ts`: `loadS3Config(env)` (`S3_ENDPOINT`, `S3_REGION` по умолчанию `us-east-1`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE` по умолчанию `true`, `S3_TIMEOUT_MS` 1000..60000 по умолчанию 15000; без `S3_*` → `s3: null`).
+- `apps/worker/src/monitor-config.ts`: `DEFAULT_SCHEDULE_TIMEZONE = "UTC"`, `isValidTimeZone`, `extractScheduleTimezone`, `buildMonitorFetchConfig` (слияние `sources.fetch_config` + `monitor_jobs.config`, удаление `timezone`, валидация).
+- `apps/worker/src/source-monitor.ts`: `SOURCE_MONITOR_QUEUE = "source_monitor"`, `SOURCE_MONITOR_QUEUE_OPTIONS` (ретраи 3, задержка 5 с, backoff, max 300 с, expire 120 с, delete 7 дней), `parseSourceMonitorJobData`, `buildSnapshotIdempotencyKey` (`source_monitor:<monitorJobId>:<queueJobId>`), `buildRawObjectKey` (`source-snapshots/<sourceId>/<sha256(key)>.raw`), `shouldRetrySourceMonitorError` (`SourceAdapterError` → `transient`, `PermanentMonitorError` → false, `S3StorageError`/неизвестные → true), `createSourceMonitorDefinition` — чтение `monitor_jobs`+`sources`, `skipped` для not found/disabled/inactive/manual, предпроверка существующего снимка (`duplicate`), адаптер, `storage.putObject`, транзакционная вставка `source_snapshots` (`ON CONFLICT (idempotency_key) DO NOTHING`) + обновление `sources.last_checked_at`/`last_success_at` и `monitor_jobs.last_run_id`/`last_run_at`; при ошибке — фиксация попытки без фиктивного снапшота и проброс.
+- `apps/worker/src/run-job.ts`: `shouldRetry` (permanent-ошибки не ретраятся — строка `job_runs` `error`, ошибка не пробрасывается), `resolveMonitorJobId`, `status: "ok" | "skipped"`.
+- `apps/worker/src/worker.ts`: `createPgBoss` с `schedule: true`; `enqueueSourceMonitorJob(monitorJobId, sourceId)`; регистрация очереди и обработчика `source_monitor`; синхронизация расписаний при старте (`schedules_synced`); `storage` из `config.s3` или инъекция; `scheduler`/`sourceMonitorDefinition`/`adapterRegistry`/`adapterRuntime` инъектируются для тестов.
+- Тесты: `tests/unit/{config,monitor,s3,scheduler}.test.ts` + обновлённые `runtime`/`shutdown` — 54 unit-теста воркера (S3 с независимой проверкой SigV4, планировщик, идемпотентность, ретраи); `tests/integration/{support,source-monitor}.test.ts` — 15 integration-тестов воркера (9 `source-monitor`: синхронизация расписаний/таймзон/рестарт/конкурентность, сквозной опрос + fake S3, идемпотентность/дубли/гонка, `skipped` disabled/manual, 404/503/неверная таймзона, SSRF-блокировка loopback, ошибки S3 и откат транзакции).
+
+### 6.3. БД и миграция `0013_source_snapshot_idempotency`
+
+- `packages/db/src/schema/core.ts`: `source_snapshots.idempotency_key text NOT NULL` + `UNIQUE (idempotency_key)`.
+- `packages/db/drizzle/0013_source_snapshot_idempotency.sql`: аддитивная миграция (nullable-колонка → backfill `'legacy:' || id` при временно отключённом `source_snapshots_append_only_trg` → `SET NOT NULL` → `UNIQUE`); down-SQL `drizzle/down/0013_source_snapshot_idempotency.down.sql`; журнал/снапшот Drizzle обновлены; `db:check` и drift-проверка чистые.
+- `packages/db/tests/{helpers,migrations,integrity}.test.ts`: `EXPECTED_MIGRATION_COUNT = 14`, rollback `0013`/`0012`, `NOT NULL`/`UNIQUE`/дубль 23505; DB-тесты — 62.
+
+### 6.4. Инфраструктура и документация
+
+- `Dockerfile` (deps/worker-deps/worker-stage: `packages/sources`), `compose.yaml` (worker: `S3_*`, зависимость от `minio` healthy), `.env.example` (блок `S3_*`), `package.json` (`test:unit` включает `@stalcraft/sources`), `README.md`, `docs/{TASKS,PROJECT_STATUS,AI_HANDOFF,ARCHITECTURE,DATA_MODEL,SOURCES}.md`.
+- CI workflow не ослаблялся: все 9 jobs сохранены, T-701-тесты вошли в `unit`, `integration`, `migrate-check`.
+
+## 7. Как продолжить с T-702 (следующая сессия)
+
+1. **Проверить состояние:** `main` = `81c930745a5e9f0968412a05eee803fae0f19770` (merge PR #10) или позднее (merge PR T-701 владельцем); PR #10 закрыт и объединён; PR T-701 — на проверке. Работать только в отдельной ветке от актуального `main`, `main` напрямую не изменять, merge самостоятельно не выполнять.
+2. **После merge T-701:** перевести T-701 в `docs/TASKS.md` в `done` с merge commit, синхронизировать `PROJECT_STATUS.md`/`AI_HANDOFF.md`/`README.md`.
+3. **Статус T-702:** `todo` (этап 7, «Мониторинг и автообновление»); переводить в `in_progress` только когда владелец начнёт задачу.
+4. **Прочитать:** `docs/TASKS.md` (T-702), `docs/ARCHITECTURE.md` (§6, включая T-701), `docs/DATA_MODEL.md` (`change_events`, `review_items`, `source_snapshots`, `monitor_jobs`), `docs/SOURCES.md` (§8–§9).
+5. **Использовать готовое:** `apps/worker/src/source-monitor.ts` (снапшоты, идемпотентность, ретраи), `scheduler.ts` (расписания pg-boss), `s3.ts`, `run-job.ts` (`job_runs`), `packages/sources` (адаптеры), `packages/db` (миграция `0014` для `change_events`/`review_items` с down-SQL).
+6. **Завершение задачи:** PR в `main`, зелёный CI (все 9 jobs), обновить документацию (`README.md`, `docs/TASKS.md` — статус `review` до merge, `docs/PROJECT_STATUS.md`, `docs/AI_HANDOFF.md`), затем следующий шаг по плану (T-703).
