@@ -8,6 +8,8 @@ import {
 } from "@stalcraft/db/schema";
 import { computeSnapshotDiff } from "@stalcraft/sources";
 import { and, desc, eq, lt, or, sql } from "drizzle-orm";
+import type { PgBoss } from "pg-boss";
+import { enqueueImpactAnalyzeInTx, type EnqueueImpactAnalyzeResult } from "./impact-analyze.ts";
 import type { Logger } from "./logger.ts";
 import { CHANGE_DETECT_QUEUE } from "./queues.ts";
 import type { TrackedJobDefinition } from "./run-job.ts";
@@ -67,6 +69,12 @@ export interface ChangeDetectDeps {
   readonly client: DbClient;
   readonly logger?: Logger;
   readonly now?: () => Date;
+  /**
+   * Optional pg-boss instance. When provided, `impact_analyze` is enqueued in
+   * the same transaction that stores the change event (T-703). Tests that run
+   * detection directly without a queue omit it.
+   */
+  readonly boss?: PgBoss;
 }
 
 export interface ChangeDetectStats {
@@ -86,6 +94,21 @@ export interface ChangeDetectStats {
   readonly linkedClaims?: number;
   readonly reviewItemsCreated?: number;
   readonly reviewItemsExisting?: number;
+  readonly impactAnalyzeQueueJobId?: string;
+  readonly impactAnalyzeJobState?: string;
+  readonly impactAnalyzeJobRequeued?: boolean;
+}
+
+function impactEnqueueStats(enqueue: EnqueueImpactAnalyzeResult): {
+  readonly impactAnalyzeQueueJobId?: string;
+  readonly impactAnalyzeJobState?: string;
+  readonly impactAnalyzeJobRequeued?: boolean;
+} {
+  return {
+    ...(enqueue.queueJobId ? { impactAnalyzeQueueJobId: enqueue.queueJobId } : {}),
+    ...(enqueue.existingState ? { impactAnalyzeJobState: enqueue.existingState } : {}),
+    ...(enqueue.requeued ? { impactAnalyzeJobRequeued: true } : {}),
+  };
 }
 
 /**
@@ -119,7 +142,7 @@ export interface ChangeDetectStats {
 export function createChangeDetectDefinition(
   deps: ChangeDetectDeps,
 ): TrackedJobDefinition<ChangeDetectJobData> {
-  const { client, logger } = deps;
+  const { client, logger, boss } = deps;
   const now = deps.now ?? (() => new Date());
 
   return {
@@ -190,6 +213,18 @@ export function createChangeDetectDefinition(
           .where(eq(changeEvents.snapshotId, snapshot.id))
           .limit(1);
         if (existingEvent) {
+          const impactEnqueue = boss
+            ? await enqueueImpactAnalyzeInTx(
+                tx,
+                boss,
+                {
+                  changeEventId: existingEvent.id,
+                  sourceId: snapshot.sourceId,
+                  snapshotId: snapshot.id,
+                },
+                logger,
+              )
+            : {};
           logger?.info("change_detect_duplicate", {
             sourceId: snapshot.sourceId,
             snapshotId: snapshot.id,
@@ -204,6 +239,7 @@ export function createChangeDetectDefinition(
               changed: true,
               changeEventId: existingEvent.id,
               severity: existingEvent.severity,
+              ...impactEnqueueStats(impactEnqueue),
             } satisfies ChangeDetectStats,
           };
         }
@@ -316,6 +352,18 @@ export function createChangeDetectDefinition(
           if (!winner) {
             throw new Error("change_detect change_events conflict winner was not found.");
           }
+          const impactEnqueue = boss
+            ? await enqueueImpactAnalyzeInTx(
+                tx,
+                boss,
+                {
+                  changeEventId: winner.id,
+                  sourceId: snapshot.sourceId,
+                  snapshotId: snapshot.id,
+                },
+                logger,
+              )
+            : {};
           return {
             stats: {
               sourceId: snapshot.sourceId,
@@ -324,6 +372,7 @@ export function createChangeDetectDefinition(
               changed: true,
               changeEventId: winner.id,
               severity: winner.severity,
+              ...impactEnqueueStats(impactEnqueue),
             } satisfies ChangeDetectStats,
           };
         }
@@ -356,6 +405,21 @@ export function createChangeDetectDefinition(
         }
 
         const reviewItemsExisting = linkedClaims.length - reviewItemsCreated;
+        // Enqueue impact analysis in the same transaction: a stored change
+        // event always has a queued analysis job, and a failed enqueue rolls
+        // the event and review items back instead of leaving them unanalyzed.
+        const impactEnqueue = boss
+          ? await enqueueImpactAnalyzeInTx(
+              tx,
+              boss,
+              {
+                changeEventId: insertedEvent.id,
+                sourceId: snapshot.sourceId,
+                snapshotId: snapshot.id,
+              },
+              logger,
+            )
+          : {};
         logger?.info("change_detected", {
           sourceId: snapshot.sourceId,
           snapshotId: snapshot.id,
@@ -385,6 +449,7 @@ export function createChangeDetectDefinition(
             linkedClaims: linkedClaims.length,
             reviewItemsCreated,
             reviewItemsExisting,
+            ...impactEnqueueStats(impactEnqueue),
           } satisfies ChangeDetectStats,
         };
       });

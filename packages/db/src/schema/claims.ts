@@ -1,5 +1,14 @@
 import { sql } from "drizzle-orm";
-import { foreignKey, index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import {
+  boolean,
+  foreignKey,
+  index,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { accounts, changeEvents, gameVersions, sourceSnapshots, sources } from "./core.ts";
 import {
   choiceConsequenceRevisions,
@@ -81,8 +90,19 @@ export const claims = pgTable(
     ),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
+    needsReview: boolean("needs_review").notNull().default(false),
+    needsReviewReason: text("needs_review_reason"),
+    needsReviewChangeEventId: uuid("needs_review_change_event_id").references(
+      () => changeEvents.id,
+      {
+        onDelete: "set null",
+      },
+    ),
+    needsReviewAt: timestamp("needs_review_at", { withTimezone: true }),
   },
   (t) => [
+    index("claims_needs_review_idx").on(t.needsReview),
+    index("claims_needs_review_change_event_idx").on(t.needsReviewChangeEventId),
     index("claims_quest_revision_idx").on(t.questRevisionId),
     index("claims_quest_step_revision_idx").on(t.questStepRevisionId),
     index("claims_dialogue_option_revision_idx").on(t.dialogueOptionRevisionId),

@@ -10,3 +10,4 @@ export * from "./claims.ts";
 export * from "./auth.ts";
 export * from "./jobs.ts";
 export * from "./review.ts";
+export * from "./impact.ts";

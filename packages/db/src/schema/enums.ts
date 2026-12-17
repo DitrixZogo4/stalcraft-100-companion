@@ -229,3 +229,39 @@ export const reviewItemStatusEnum = pgEnum("review_item_status", [
   "resolved",
   "rejected",
 ]);
+
+export const impactSubjectTypeEnum = pgEnum("impact_subject_type", [
+  "claim",
+  "guide",
+  "quest",
+  "quest_step",
+  "quest_edge",
+  "step_condition",
+  "step_reward",
+  "dialogue_option",
+  "choice_consequence",
+  "map_marker",
+  "collectible",
+  "item",
+  "faction",
+  "reward_campaign",
+]);
+
+export const impactOutcomeEnum = pgEnum("impact_outcome", ["needs_review", "recorded"]);
+
+export const revisionKindEnum = pgEnum("revision_kind", [
+  "faction",
+  "item",
+  "quest",
+  "quest_step",
+  "quest_edge",
+  "step_condition",
+  "step_reward",
+  "dialogue_node",
+  "dialogue_option",
+  "choice_consequence",
+  "map_marker",
+  "collectible",
+  "reward_campaign",
+  "guide_version",
+]);
