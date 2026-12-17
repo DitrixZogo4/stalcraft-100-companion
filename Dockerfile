@@ -6,6 +6,7 @@ FROM node:26.15.0-bookworm-slim AS base
 ENV PNPM_HOME="/pnpm" \
     PATH="/pnpm:$PATH" \
     CI=true \
+    HUSKY=0 \
     NEXT_TELEMETRY_DISABLED=1
 RUN npm install --global pnpm@12.29.0
 WORKDIR /app
@@ -49,13 +50,24 @@ USER node
 EXPOSE 3000
 CMD ["node", "apps/web/server.js"]
 
-# Worker runtime: Node.js 26 runs apps/worker/src/index.ts natively (no build step).
-# The worker currently has no runtime dependencies; when pg-boss/workspace deps are
-# added in T-108, this stage must copy/install them as well.
+# Worker production dependencies: only @stalcraft/worker and its workspace
+# dependencies (@stalcraft/db, @stalcraft/shared) plus runtime packages (pg-boss, pg, drizzle-orm).
+FROM base AS worker-deps
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/worker/package.json apps/worker/package.json
+COPY packages/db/package.json packages/db/package.json
+COPY packages/shared/package.json packages/shared/package.json
+RUN pnpm install --frozen-lockfile --prod --filter @stalcraft/worker...
+
+# Worker runtime: Node.js 26 runs TypeScript natively (no build step).
+# Sources of the worker and its workspace dependencies are added on top of the
+# production dependency tree; the process runs as the unprivileged `node` user.
 FROM node:26.15.0-bookworm-slim AS worker
 ENV NODE_ENV=production
 WORKDIR /app
-COPY --chown=node:node apps/worker/package.json ./apps/worker/package.json
+COPY --from=worker-deps --chown=node:node /app ./
 COPY --chown=node:node apps/worker/src ./apps/worker/src
+COPY --chown=node:node packages/db/src ./packages/db/src
+COPY --chown=node:node packages/shared/src ./packages/shared/src
 USER node
 CMD ["node", "apps/worker/src/index.ts"]
