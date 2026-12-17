@@ -14,13 +14,12 @@ import {
 } from "drizzle-orm/pg-core";
 import { accounts, changeEvents, gameVersions, sources } from "./core.ts";
 import { questSteps, quests } from "./content.ts";
-import {
-  confidenceEnum,
-  layerTypeEnum,
-  markerTypeEnum,
-} from "./enums.ts";
+import { confidenceEnum, layerTypeEnum, markerTypeEnum } from "./enums.ts";
 
-const id = () => uuid("id").primaryKey().default(sql`uuidv7()`);
+const id = () =>
+  uuid("id")
+    .primaryKey()
+    .default(sql`uuidv7()`);
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull();
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).notNull();
 const archivedAt = () => timestamp("archived_at", { withTimezone: true });
@@ -93,7 +92,9 @@ export const collectibleRevisions = pgTable(
       .notNull()
       .references(() => collectibles.id, { onDelete: "restrict" }),
     revisionNo: integer("revision_no").notNull(),
-    gameVersionId: uuid("game_version_id").references(() => gameVersions.id, { onDelete: "restrict" }),
+    gameVersionId: uuid("game_version_id").references(() => gameVersions.id, {
+      onDelete: "restrict",
+    }),
     confidence: confidenceEnum("confidence").notNull().default("unconfirmed"),
     sourceId: uuid("source_id")
       .notNull()
@@ -101,7 +102,9 @@ export const collectibleRevisions = pgTable(
     verifiedAt: timestamp("verified_at", { withTimezone: true }),
     verifiedBy: uuid("verified_by").references(() => accounts.id, { onDelete: "set null" }),
     changeSummary: text("change_summary"),
-    changeEventId: uuid("change_event_id").references(() => changeEvents.id, { onDelete: "set null" }),
+    changeEventId: uuid("change_event_id").references(() => changeEvents.id, {
+      onDelete: "set null",
+    }),
     createdBy: uuid("created_by").references(() => accounts.id, { onDelete: "set null" }),
     isCurrent: boolean("is_current").notNull().default(true),
     createdAt: createdAt(),
@@ -126,7 +129,9 @@ export const mapMarkerRevisions = pgTable(
       .notNull()
       .references(() => mapMarkers.id, { onDelete: "restrict" }),
     revisionNo: integer("revision_no").notNull(),
-    gameVersionId: uuid("game_version_id").references(() => gameVersions.id, { onDelete: "restrict" }),
+    gameVersionId: uuid("game_version_id").references(() => gameVersions.id, {
+      onDelete: "restrict",
+    }),
     confidence: confidenceEnum("confidence").notNull().default("unconfirmed"),
     sourceId: uuid("source_id")
       .notNull()
@@ -134,7 +139,9 @@ export const mapMarkerRevisions = pgTable(
     verifiedAt: timestamp("verified_at", { withTimezone: true }),
     verifiedBy: uuid("verified_by").references(() => accounts.id, { onDelete: "set null" }),
     changeSummary: text("change_summary"),
-    changeEventId: uuid("change_event_id").references(() => changeEvents.id, { onDelete: "set null" }),
+    changeEventId: uuid("change_event_id").references(() => changeEvents.id, {
+      onDelete: "set null",
+    }),
     createdBy: uuid("created_by").references(() => accounts.id, { onDelete: "set null" }),
     isCurrent: boolean("is_current").notNull().default(true),
     createdAt: createdAt(),
@@ -146,7 +153,9 @@ export const mapMarkerRevisions = pgTable(
     regionCode: text("region_code"),
     questId: uuid("quest_id").references(() => quests.id, { onDelete: "restrict" }),
     questStepId: uuid("quest_step_id").references(() => questSteps.id, { onDelete: "restrict" }),
-    collectibleId: uuid("collectible_id").references(() => collectibles.id, { onDelete: "restrict" }),
+    collectibleId: uuid("collectible_id").references(() => collectibles.id, {
+      onDelete: "restrict",
+    }),
   },
   (t) => [
     unique("map_marker_revisions_marker_revision_uq").on(t.markerId, t.revisionNo),

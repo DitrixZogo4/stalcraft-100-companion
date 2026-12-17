@@ -209,3 +209,16 @@ export const changeEventStatusEnum = pgEnum("change_event_status", [
   "processed",
   "ignored",
 ]);
+
+export const jobTypeEnum = pgEnum("job_type", [
+  "source_monitor",
+  "change_detect",
+  "impact_analyze",
+  "backup",
+  "export",
+  "link_check",
+  "promo_expiry",
+  "other",
+]);
+
+export const jobRunStatusEnum = pgEnum("job_run_status", ["running", "ok", "error", "skipped"]);

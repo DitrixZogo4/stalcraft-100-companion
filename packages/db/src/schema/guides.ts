@@ -1,32 +1,17 @@
 import { sql } from "drizzle-orm";
-import {
-  index,
-  integer,
-  jsonb,
-  pgTable,
-  text,
-  timestamp,
-  unique,
-  uuid,
-} from "drizzle-orm/pg-core";
+import { index, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core";
 import { accounts, gameVersions } from "./core.ts";
 import { factions } from "./content.ts";
 import { collectibleRevisions } from "./map.ts";
 import { rewardCampaignRevisions } from "./rewards.ts";
-import {
-  dialogueOptionRevisions,
-  questRevisions,
-  questStepRevisions,
-} from "./content.ts";
+import { dialogueOptionRevisions, questRevisions, questStepRevisions } from "./content.ts";
 import { mapMarkerRevisions } from "./map.ts";
-import {
-  guideItemTypeEnum,
-  guideStatusEnum,
-  guideTypeEnum,
-  sideScopeEnum,
-} from "./enums.ts";
+import { guideItemTypeEnum, guideStatusEnum, guideTypeEnum, sideScopeEnum } from "./enums.ts";
 
-const id = () => uuid("id").primaryKey().default(sql`uuidv7()`);
+const id = () =>
+  uuid("id")
+    .primaryKey()
+    .default(sql`uuidv7()`);
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull();
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).notNull();
 const archivedAt = () => timestamp("archived_at", { withTimezone: true });
@@ -51,7 +36,9 @@ export const guideVersions = pgTable(
       .notNull()
       .references(() => guides.id, { onDelete: "restrict" }),
     versionNo: integer("version_no").notNull(),
-    gameVersionId: uuid("game_version_id").references(() => gameVersions.id, { onDelete: "restrict" }),
+    gameVersionId: uuid("game_version_id").references(() => gameVersions.id, {
+      onDelete: "restrict",
+    }),
     status: guideStatusEnum("status").notNull(),
     changeSummary: text("change_summary"),
     contentSnapshot: jsonb("content_snapshot").notNull(),
@@ -89,9 +76,12 @@ export const guideVersionItems = pgTable(
     mapMarkerRevisionId: uuid("map_marker_revision_id").references(() => mapMarkerRevisions.id, {
       onDelete: "restrict",
     }),
-    collectibleRevisionId: uuid("collectible_revision_id").references(() => collectibleRevisions.id, {
-      onDelete: "restrict",
-    }),
+    collectibleRevisionId: uuid("collectible_revision_id").references(
+      () => collectibleRevisions.id,
+      {
+        onDelete: "restrict",
+      },
+    ),
     rewardCampaignRevisionId: uuid("reward_campaign_revision_id").references(
       () => rewardCampaignRevisions.id,
       { onDelete: "restrict" },

@@ -173,10 +173,9 @@ export async function rollbackMigrations(
       await connection.query("begin");
       try {
         await connection.query(downSql);
-        await connection.query(
-          "delete from drizzle.__drizzle_migrations where created_at = $1",
-          [entry.when],
-        );
+        await connection.query("delete from drizzle.__drizzle_migrations where created_at = $1", [
+          entry.when,
+        ]);
         if (options.onBeforeCommit) {
           await options.onBeforeCommit(connection, entry);
         }

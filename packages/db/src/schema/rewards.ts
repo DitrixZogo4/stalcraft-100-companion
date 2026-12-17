@@ -24,7 +24,10 @@ import {
   rewardTypeEnum,
 } from "./enums.ts";
 
-const id = () => uuid("id").primaryKey().default(sql`uuidv7()`);
+const id = () =>
+  uuid("id")
+    .primaryKey()
+    .default(sql`uuidv7()`);
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull();
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).notNull();
 
@@ -44,7 +47,9 @@ export const rewardCampaignRevisions = pgTable(
       .notNull()
       .references(() => rewardCampaigns.id, { onDelete: "restrict" }),
     revisionNo: integer("revision_no").notNull(),
-    gameVersionId: uuid("game_version_id").references(() => gameVersions.id, { onDelete: "restrict" }),
+    gameVersionId: uuid("game_version_id").references(() => gameVersions.id, {
+      onDelete: "restrict",
+    }),
     title: text("title").notNull(),
     description: text("description"),
     startsAt: timestamp("starts_at", { withTimezone: true }),
@@ -56,7 +61,9 @@ export const rewardCampaignRevisions = pgTable(
     verifiedAt: timestamp("verified_at", { withTimezone: true }),
     verifiedBy: uuid("verified_by").references(() => accounts.id, { onDelete: "set null" }),
     changeSummary: text("change_summary"),
-    changeEventId: uuid("change_event_id").references(() => changeEvents.id, { onDelete: "set null" }),
+    changeEventId: uuid("change_event_id").references(() => changeEvents.id, {
+      onDelete: "set null",
+    }),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     isCurrent: boolean("is_current").notNull().default(true),
     createdBy: uuid("created_by").references(() => accounts.id, { onDelete: "set null" }),

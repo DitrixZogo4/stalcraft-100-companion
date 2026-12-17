@@ -32,7 +32,10 @@ import {
   stepProgressStatusEnum,
 } from "./enums.ts";
 
-const id = () => uuid("id").primaryKey().default(sql`uuidv7()`);
+const id = () =>
+  uuid("id")
+    .primaryKey()
+    .default(sql`uuidv7()`);
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull();
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).notNull();
 
@@ -234,10 +237,7 @@ export const characterCollectibles = pgTable(
     completedAt: timestamp("completed_at", { withTimezone: true }),
   },
   (t) => [
-    unique("character_collectibles_character_collectible_uq").on(
-      t.characterId,
-      t.collectibleId,
-    ),
+    unique("character_collectibles_character_collectible_uq").on(t.characterId, t.collectibleId),
   ],
 );
 

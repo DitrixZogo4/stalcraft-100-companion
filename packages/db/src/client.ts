@@ -112,9 +112,7 @@ export interface DatabaseHealthCheckOptions {
  * client errors are swallowed via a no-op `error` listener and never become
  * unhandled events.
  */
-export async function checkDatabaseHealth(
-  options: DatabaseHealthCheckOptions = {},
-): Promise<void> {
+export async function checkDatabaseHealth(options: DatabaseHealthCheckOptions = {}): Promise<void> {
   const timeoutMs = options.timeoutMs ?? HEALTH_CHECK_TIMEOUT_MS;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new Error("timeoutMs must be a positive number.");
@@ -132,20 +130,17 @@ export async function checkDatabaseHealth(
   // A destroyed/hung socket must never surface as an unhandled 'error' event.
   client.on("error", () => {});
 
-  let overallTimer: ReturnType<typeof setTimeout> | undefined;
   const forceClose = () => {
     // end() destroys the socket when a query/connect is still active.
     void client.end().catch(() => {});
   };
-  overallTimer = setTimeout(forceClose, timeout);
+  const overallTimer = setTimeout(forceClose, timeout);
 
   try {
     await client.connect();
     await client.query("select 1");
   } finally {
-    if (overallTimer !== undefined) {
-      clearTimeout(overallTimer);
-    }
+    clearTimeout(overallTimer);
     try {
       await client.end();
     } catch {
