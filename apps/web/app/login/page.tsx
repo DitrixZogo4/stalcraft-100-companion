@@ -1,18 +1,8 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import {
-  APP_NAME,
-  CSRF_FIELD_NAME,
-  LOGIN_PATH,
-  SESSION_COOKIE_NAME,
-} from "@stalcraft/shared";
+import { APP_NAME, CSRF_FIELD_NAME, LOGIN_PATH, SESSION_COOKIE_NAME } from "@stalcraft/shared";
 import { hasOwnerAccount } from "@stalcraft/core";
-import {
-  getCsrfToken,
-  getDb,
-  sanitizeNextPath,
-  validateSessionToken,
-} from "@/lib/auth";
+import { getCsrfToken, getDb, sanitizeNextPath, validateSessionToken } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -82,14 +72,14 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
       ) : (
         <div className="auth-bootstrap-hint">
           <p>
-            Аккаунт владельца ещё не создан. Регистрация через интерфейс отключена —
-            выполните одноразовую настройку локально в терминале:
+            Аккаунт владельца ещё не создан. Регистрация через интерфейс отключена — выполните
+            одноразовую настройку локально в терминале:
           </p>
           <pre>pnpm auth:bootstrap</pre>
           <p>
-            Скрипт запросит email и пароль (или возьмёт их из переменных{" "}
-            <code>OWNER_EMAIL</code> и <code>OWNER_PASSWORD</code>) и создаст единственного
-            владельца. Повторный запуск после создания аккаунта заблокирован.
+            Скрипт запросит email и пароль (или возьмёт их из переменных <code>OWNER_EMAIL</code> и{" "}
+            <code>OWNER_PASSWORD</code>) и создаст единственного владельца. Повторный запуск после
+            создания аккаунта заблокирован.
           </p>
         </div>
       )}

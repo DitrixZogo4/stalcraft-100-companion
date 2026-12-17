@@ -80,13 +80,15 @@ describe("auth validation schemas (unit)", () => {
       expect(bootstrapOwnerInputSchema.safeParse({ ...base, displayName: "   " }).success).toBe(
         false,
       );
-      expect(bootstrapOwnerInputSchema.safeParse({ ...base, displayName: "x".repeat(101) }).success).toBe(
+      expect(
+        bootstrapOwnerInputSchema.safeParse({ ...base, displayName: "x".repeat(101) }).success,
+      ).toBe(false);
+      expect(
+        bootstrapOwnerInputSchema.safeParse({ ...base, displayName: "x".repeat(100) }).success,
+      ).toBe(true);
+      expect(bootstrapOwnerInputSchema.safeParse({ ...base, password: "short" }).success).toBe(
         false,
       );
-      expect(bootstrapOwnerInputSchema.safeParse({ ...base, displayName: "x".repeat(100) }).success).toBe(
-        true,
-      );
-      expect(bootstrapOwnerInputSchema.safeParse({ ...base, password: "short" }).success).toBe(false);
       expect(bootstrapOwnerInputSchema.safeParse({ ...base, email: "bad" }).success).toBe(false);
       expect(bootstrapOwnerInputSchema.safeParse({ email: base.email }).success).toBe(false);
     });

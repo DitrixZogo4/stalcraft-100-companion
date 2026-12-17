@@ -143,18 +143,18 @@ describe("web auth helpers (unit)", () => {
 
     it("extracts a single IP literal from the configured trusted header", () => {
       process.env[TRUSTED_PROXY_IP_HEADER_ENV] = "x-real-ip";
-      expect(
-        getClientIp(request("http://example.test/", { "x-real-ip": "203.0.113.10" })),
-      ).toBe("203.0.113.10");
-      expect(
-        getClientIp(request("http://example.test/", { "x-real-ip": " 203.0.113.10 " })),
-      ).toBe("203.0.113.10");
-      expect(
-        getClientIp(request("http://example.test/", { "x-real-ip": "2001:DB8::1" })),
-      ).toBe("2001:db8::1");
-      expect(
-        getClientIp(request("http://example.test/", { "x-real-ip": "[2001:db8::1]" })),
-      ).toBe("2001:db8::1");
+      expect(getClientIp(request("http://example.test/", { "x-real-ip": "203.0.113.10" }))).toBe(
+        "203.0.113.10",
+      );
+      expect(getClientIp(request("http://example.test/", { "x-real-ip": " 203.0.113.10 " }))).toBe(
+        "203.0.113.10",
+      );
+      expect(getClientIp(request("http://example.test/", { "x-real-ip": "2001:DB8::1" }))).toBe(
+        "2001:db8::1",
+      );
+      expect(getClientIp(request("http://example.test/", { "x-real-ip": "[2001:db8::1]" }))).toBe(
+        "2001:db8::1",
+      );
     });
 
     it("rejects lists, ports, invalid values and oversized headers", () => {
@@ -182,7 +182,9 @@ describe("web auth helpers (unit)", () => {
           }),
         ),
       ).toBe("203.0.113.20");
-      expect(getClientIp(request("http://example.test/", { "x-real-ip": "203.0.113.21" }))).toBeNull();
+      expect(
+        getClientIp(request("http://example.test/", { "x-real-ip": "203.0.113.21" })),
+      ).toBeNull();
     });
   });
 

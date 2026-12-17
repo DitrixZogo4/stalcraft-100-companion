@@ -146,21 +146,17 @@ describe("owner authentication (T-103) on real PostgreSQL 18", () => {
       let cliOutput = "";
       let exitCode = 0;
       try {
-        execFileSync(
-          process.execPath,
-          [tsxCli, script],
-          {
-            cwd: coreDir,
-            env: {
-              ...process.env,
-              DATABASE_URL: process.env.TEST_DATABASE_URL,
-              OWNER_EMAIL: "cli-second@example.invalid",
-              OWNER_PASSWORD: "Cli-Second-Owner-Password-3",
-            },
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "pipe"],
+        execFileSync(process.execPath, [tsxCli, script], {
+          cwd: coreDir,
+          env: {
+            ...process.env,
+            DATABASE_URL: process.env.TEST_DATABASE_URL,
+            OWNER_EMAIL: "cli-second@example.invalid",
+            OWNER_PASSWORD: "Cli-Second-Owner-Password-3",
           },
-        );
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
       } catch (error) {
         const failure = error as { status?: number; stdout?: string; stderr?: string };
         exitCode = failure.status ?? 1;
