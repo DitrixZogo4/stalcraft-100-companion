@@ -2,6 +2,7 @@ import type { Queue, WorkOptions } from "pg-boss";
 
 export const WORKER_SMOKE_QUEUE = "worker_smoke";
 export const SOURCE_MONITOR_QUEUE = "source_monitor";
+export const CHANGE_DETECT_QUEUE = "change_detect";
 
 /**
  * Queue policy for the smoke test job:
@@ -29,6 +30,27 @@ export const WORKER_SMOKE_QUEUE_OPTIONS = {
  * - deleteAfterSeconds 7 days keeps completed jobs inspectable.
  */
 export const SOURCE_MONITOR_QUEUE_OPTIONS = {
+  retryLimit: 3,
+  retryDelay: 5,
+  retryBackoff: true,
+  retryDelayMax: 300,
+  expireInSeconds: 120,
+  deleteAfterSeconds: 7 * 24 * 60 * 60,
+} satisfies Omit<Queue, "name">;
+
+/**
+ * Queue policy for snapshot change detection (T-702):
+ * - the job is enqueued in the same PostgreSQL transaction that inserts the
+ *   snapshot, with a deterministic job id equal to the snapshot id, so there is
+ *   at most one detection job per snapshot and a repeated source_monitor poll
+ *   cannot skip detection;
+ * - transient database errors are retried up to three times with exponential
+ *   backoff capped at 5 minutes; permanent payload errors are recorded as
+ *   `error` without retry;
+ * - expireInSeconds 120 recovers a stuck attempt; completed jobs stay
+ *   inspectable for 7 days.
+ */
+export const CHANGE_DETECT_QUEUE_OPTIONS = {
   retryLimit: 3,
   retryDelay: 5,
   retryBackoff: true,

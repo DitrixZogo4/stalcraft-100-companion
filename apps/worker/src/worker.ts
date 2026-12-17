@@ -7,10 +7,13 @@ import {
 import type { AdapterRuntime, SourceAdapterRegistry } from "@stalcraft/sources";
 import { PgBoss, type Job, type Queue, type Warning, type WorkOptions } from "pg-boss";
 import type { WorkerConfig } from "./config.ts";
+import { createChangeDetectDefinition, type ChangeDetectJobData } from "./change-detect.ts";
 import { sanitizeErrorMessage } from "./errors.ts";
 import { createLogger, type Logger } from "./logger.ts";
 import {
   buildWorkOptions,
+  CHANGE_DETECT_QUEUE,
+  CHANGE_DETECT_QUEUE_OPTIONS,
   SOURCE_MONITOR_QUEUE,
   SOURCE_MONITOR_QUEUE_OPTIONS,
   WORKER_SMOKE_QUEUE,
@@ -43,6 +46,8 @@ export interface CreateWorkerOptions {
   readonly scheduler?: WorkerScheduler;
   /** Optional injected source_monitor definition (tests). */
   readonly sourceMonitorDefinition?: TrackedJobDefinition<SourceMonitorJobData>;
+  /** Optional injected change_detect definition (tests). */
+  readonly changeDetectDefinition?: TrackedJobDefinition<ChangeDetectJobData>;
   readonly adapterRegistry?: SourceAdapterRegistry;
   readonly adapterRuntime?: AdapterRuntime;
 }
@@ -191,6 +196,7 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
     await activeBoss.start({ attempts: 2 });
     await activeBoss.createQueue(WORKER_SMOKE_QUEUE, queueOptions);
     await activeBoss.createQueue(SOURCE_MONITOR_QUEUE, SOURCE_MONITOR_QUEUE_OPTIONS);
+    await activeBoss.createQueue(CHANGE_DETECT_QUEUE, CHANGE_DETECT_QUEUE_OPTIONS);
     await activeBoss.work<unknown>(
       WORKER_SMOKE_QUEUE,
       workOptions,
@@ -206,6 +212,7 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
       createSourceMonitorDefinition({
         client: activeClient,
         storage,
+        boss: activeBoss,
         logger,
         ...(options.adapterRegistry ? { registry: options.adapterRegistry } : {}),
         ...(options.adapterRuntime ? { runtime: options.adapterRuntime } : {}),
@@ -220,6 +227,22 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
       },
     );
 
+    const changeDetectDefinition =
+      options.changeDetectDefinition ??
+      createChangeDetectDefinition({
+        client: activeClient,
+        logger,
+      });
+    await activeBoss.work<unknown>(
+      CHANGE_DETECT_QUEUE,
+      workOptions,
+      async (jobs: Job<unknown>[]) => {
+        for (const job of jobs) {
+          await processTrackedJob(activeClient, logger, changeDetectDefinition, job as JobLike);
+        }
+      },
+    );
+
     const scheduler =
       options.scheduler ??
       createMonitorScheduler({ client: activeClient, boss: activeBoss, logger });
@@ -230,7 +253,7 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
     logger.info("startup", {
       database: redactDatabaseUrl(config.databaseUrl),
       pgBossSchema: config.pgBossSchema,
-      queues: [WORKER_SMOKE_QUEUE, SOURCE_MONITOR_QUEUE],
+      queues: [WORKER_SMOKE_QUEUE, SOURCE_MONITOR_QUEUE, CHANGE_DETECT_QUEUE],
       concurrency: config.concurrency,
       smokeJobEnabled: config.smokeJobEnabled,
       s3Configured: config.s3 !== null,

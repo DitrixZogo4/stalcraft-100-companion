@@ -222,3 +222,10 @@ export const jobTypeEnum = pgEnum("job_type", [
 ]);
 
 export const jobRunStatusEnum = pgEnum("job_run_status", ["running", "ok", "error", "skipped"]);
+
+export const reviewItemStatusEnum = pgEnum("review_item_status", [
+  "open",
+  "in_progress",
+  "resolved",
+  "rejected",
+]);
