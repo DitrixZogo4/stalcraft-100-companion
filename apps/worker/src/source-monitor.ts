@@ -10,11 +10,12 @@ import {
   type AdapterRuntime,
   type SourceAdapterRegistry,
 } from "@stalcraft/sources";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
+import { fromDrizzle, type DrizzleTransactionLike, type PgBoss } from "pg-boss";
 import { sanitizeErrorMessage } from "./errors.ts";
 import type { Logger } from "./logger.ts";
 import { buildMonitorFetchConfig } from "./monitor-config.ts";
-import { SOURCE_MONITOR_QUEUE } from "./queues.ts";
+import { CHANGE_DETECT_QUEUE, SOURCE_MONITOR_QUEUE } from "./queues.ts";
 import type { TrackedJobDefinition } from "./run-job.ts";
 import { S3StorageError, type SnapshotStorage } from "./s3.ts";
 
@@ -108,6 +109,12 @@ export interface SourceMonitorDeps {
   readonly runtime?: AdapterRuntime;
   readonly logger?: Logger;
   readonly now?: () => Date;
+  /**
+   * pg-boss instance used to enqueue `change_detect` inside the snapshot
+   * transaction. Optional so snapshot-only callers (and legacy tests) keep
+   * working without a queue; the worker always provides it.
+   */
+  readonly boss?: PgBoss | null;
 }
 
 export interface SourceMonitorStats {
@@ -123,6 +130,7 @@ export interface SourceMonitorStats {
   readonly rawObjectKey?: string;
   readonly bytes?: number;
   readonly notModified?: boolean;
+  readonly changeDetectQueueJobId?: string;
 }
 
 export function createSourceMonitorDefinition(
@@ -132,6 +140,37 @@ export function createSourceMonitorDefinition(
   const registry = deps.registry ?? defaultSourceAdapterRegistry;
   const runtime = deps.runtime ?? createAdapterRuntime();
   const logger = deps.logger;
+  const boss = deps.boss ?? null;
+
+  /**
+   * Enqueues change detection for a snapshot inside the caller's transaction.
+   * The job id equals the snapshot id: there is at most one detection job per
+   * snapshot, and a repeated poll for an already stored snapshot cannot create
+   * duplicates nor skip detection. If the send fails, the whole transaction
+   * (including the snapshot insert) rolls back so the poll is retried.
+   */
+  async function enqueueChangeDetectInTx(
+    tx: DrizzleTransactionLike,
+    snapshotId: string,
+    sourceId: string,
+  ): Promise<string | undefined> {
+    if (!boss) {
+      return undefined;
+    }
+    const jobId = await boss.send(
+      CHANGE_DETECT_QUEUE,
+      { snapshotId, sourceId },
+      { db: fromDrizzle(tx, sql), id: snapshotId },
+    );
+    if (jobId) {
+      logger?.info("change_detect_job_enqueued", {
+        sourceId,
+        snapshotId,
+        queueJobId: jobId,
+      });
+    }
+    return jobId ?? undefined;
+  }
 
   async function recordAttemptWithoutSnapshot(input: {
     monitorJobId: string;
@@ -245,10 +284,15 @@ export function createSourceMonitorDefinition(
         .limit(1);
       if (existing) {
         const at = runtime.now();
-        await client.db
-          .update(monitorJobs)
-          .set({ lastRunId: context.jobRunId, lastRunAt: at, updatedAt: at })
-          .where(eq(monitorJobs.id, row.monitorJobId));
+        const changeDetectQueueJobId = await client.db.transaction(async (tx) => {
+          await tx
+            .update(monitorJobs)
+            .set({ lastRunId: context.jobRunId, lastRunAt: at, updatedAt: at })
+            .where(eq(monitorJobs.id, row.monitorJobId));
+          // Re-assert detection for an already stored snapshot (no-op when the
+          // deterministic job id already exists in pg-boss).
+          return enqueueChangeDetectInTx(tx, existing.id, row.sourceId);
+        });
         return {
           stats: {
             sourceId: row.sourceId,
@@ -256,6 +300,7 @@ export function createSourceMonitorDefinition(
             duplicate: true,
             snapshotId: existing.id,
             rawObjectKey: existing.rawObjectKey,
+            ...(changeDetectQueueJobId ? { changeDetectQueueJobId } : {}),
           } satisfies SourceMonitorStats,
         };
       }
@@ -342,10 +387,16 @@ export function createSourceMonitorDefinition(
             // deleting it could remove an object referenced by another
             // concurrent snapshot with identical bytes. Such orphans are
             // immutable and harmless; stats always report the winner's key.
+            const changeDetectQueueJobId = await enqueueChangeDetectInTx(
+              tx,
+              winner.id,
+              row.sourceId,
+            );
             return {
               duplicate: true,
               snapshotId: winner.id,
               rawObjectKey: winner.rawObjectKey,
+              changeDetectQueueJobId,
             };
           }
 
@@ -365,7 +416,20 @@ export function createSourceMonitorDefinition(
               updatedAt: result.fetchedAt,
             })
             .where(eq(monitorJobs.id, row.monitorJobId));
-          return { duplicate: false, snapshotId: insertedRow.id, rawObjectKey };
+          // Snapshot and its change_detect job commit atomically: a stored
+          // snapshot always has a queued detection job, and a failed enqueue
+          // rolls the snapshot back instead of leaving it unprocessed forever.
+          const changeDetectQueueJobId = await enqueueChangeDetectInTx(
+            tx,
+            insertedRow.id,
+            row.sourceId,
+          );
+          return {
+            duplicate: false,
+            snapshotId: insertedRow.id,
+            rawObjectKey,
+            changeDetectQueueJobId,
+          };
         });
 
         if (persisted.duplicate) {
@@ -376,6 +440,9 @@ export function createSourceMonitorDefinition(
               duplicate: true,
               snapshotId: persisted.snapshotId,
               rawObjectKey: persisted.rawObjectKey,
+              ...(persisted.changeDetectQueueJobId
+                ? { changeDetectQueueJobId: persisted.changeDetectQueueJobId }
+                : {}),
             } satisfies SourceMonitorStats,
           };
         }
@@ -391,6 +458,9 @@ export function createSourceMonitorDefinition(
             rawObjectKey: persisted.rawObjectKey,
             bytes: result.rawBody.byteLength,
             notModified: result.notModified,
+            ...(persisted.changeDetectQueueJobId
+              ? { changeDetectQueueJobId: persisted.changeDetectQueueJobId }
+              : {}),
           } satisfies SourceMonitorStats,
         };
       } catch (error) {

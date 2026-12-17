@@ -146,6 +146,7 @@ export const changeEvents = pgTable(
     status: changeEventStatusEnum("status").notNull().default("new"),
   },
   (t) => [
+    uniqueIndex("change_events_snapshot_id_uq").on(t.snapshotId),
     index("change_events_source_detected_idx").on(t.sourceId, t.detectedAt.desc()),
     index("change_events_status_idx").on(t.status),
   ],

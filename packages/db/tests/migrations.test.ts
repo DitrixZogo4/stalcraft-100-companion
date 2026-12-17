@@ -79,11 +79,156 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tables).toContain("character_reward_claims");
     expect(tables).toContain("job_runs");
     expect(tables).toContain("monitor_jobs");
+    expect(tables).toContain("review_items");
 
     const enumCount = await client.pool.query<{ count: string }>(
       "select count(*)::text as count from pg_type t join pg_namespace n on n.oid = t.typnamespace where n.nspname = 'public' and t.typtype = 'e'",
     );
-    expect(Number(enumCount.rows[0]?.count)).toBe(29);
+    expect(Number(enumCount.rows[0]?.count)).toBe(30);
+  });
+
+  it("creates review_items with typed FKs, exactly-one CHECK, partial unique indexes and the change_events snapshot unique index", async () => {
+    const columns = await client.pool.query<{
+      column_name: string;
+      is_nullable: string;
+      data_type: string;
+    }>(
+      `select column_name, is_nullable, data_type
+         from information_schema.columns
+        where table_schema = 'public' and table_name = 'review_items'
+        order by ordinal_position`,
+    );
+    expect(columns.rows.map((row) => row.column_name)).toEqual([
+      "id",
+      "change_event_id",
+      "reason",
+      "status",
+      "assigned_to",
+      "resolution_note",
+      "created_at",
+      "resolved_at",
+      "claim_id",
+      "quest_id",
+      "quest_step_id",
+      "quest_edge_id",
+      "step_condition_id",
+      "dialogue_option_id",
+      "guide_id",
+      "map_marker_id",
+      "reward_campaign_id",
+    ]);
+    const nullable = new Map(columns.rows.map((row) => [row.column_name, row.is_nullable]));
+    expect(nullable.get("reason")).toBe("NO");
+    expect(nullable.get("status")).toBe("NO");
+    expect(nullable.get("created_at")).toBe("NO");
+    expect(nullable.get("change_event_id")).toBe("YES");
+    expect(nullable.get("assigned_to")).toBe("YES");
+    expect(nullable.get("resolution_note")).toBe("YES");
+    expect(nullable.get("resolved_at")).toBe("YES");
+    for (const entityColumn of [
+      "claim_id",
+      "quest_id",
+      "quest_step_id",
+      "quest_edge_id",
+      "step_condition_id",
+      "dialogue_option_id",
+      "guide_id",
+      "map_marker_id",
+      "reward_campaign_id",
+    ]) {
+      expect(nullable.get(entityColumn), `${entityColumn} nullable`).toBe("YES");
+    }
+
+    const enumValues = await client.pool.query<{ enumlabel: string }>(
+      `select e.enumlabel
+         from pg_enum e
+         join pg_type t on t.oid = e.enumtypid
+         join pg_namespace n on n.oid = t.typnamespace
+        where n.nspname = 'public' and t.typname = 'review_item_status'
+        order by e.enumsortorder`,
+    );
+    expect(enumValues.rows.map((row) => row.enumlabel)).toEqual([
+      "open",
+      "in_progress",
+      "resolved",
+      "rejected",
+    ]);
+
+    const fkRows = await client.pool.query<{
+      conname: string;
+      confrelid: string;
+      confdeltype: string;
+    }>(
+      `select con.conname,
+              confrel.relname as confrelid,
+              con.confdeltype::text as confdeltype
+         from pg_constraint con
+         join pg_class rel on rel.oid = con.conrelid
+         join pg_class confrel on confrel.oid = con.confrelid
+         join pg_namespace n on n.oid = rel.relnamespace
+        where n.nspname = 'public' and rel.relname = 'review_items' and con.contype = 'f'
+        order by con.conname`,
+    );
+    const fkMap = new Map(
+      fkRows.rows.map((row) => [`${row.confrelid}:${row.confdeltype}`, row.conname]),
+    );
+    expect(fkMap.get("change_events:n")).toBe("review_items_change_event_id_change_events_id_fk");
+    expect(fkMap.get("accounts:n")).toBe("review_items_assigned_to_accounts_id_fk");
+    for (const entityTable of [
+      "claims",
+      "quests",
+      "quest_steps",
+      "quest_edges",
+      "step_conditions",
+      "dialogue_options",
+      "guides",
+      "map_markers",
+      "reward_campaigns",
+    ]) {
+      expect(
+        [...fkMap.keys()].some((key) => key.startsWith(`${entityTable}:c`)),
+        entityTable,
+      ).toBe(true);
+    }
+
+    const checkRow = await client.pool.query<{ conname: string; pg_get_constraintdef: string }>(
+      `select con.conname, pg_get_constraintdef(con.oid) as pg_get_constraintdef
+         from pg_constraint con
+         join pg_class rel on rel.oid = con.conrelid
+         join pg_namespace n on n.oid = rel.relnamespace
+        where n.nspname = 'public' and rel.relname = 'review_items' and con.contype = 'c'`,
+    );
+    expect(checkRow.rows).toHaveLength(1);
+    expect(checkRow.rows[0]?.conname).toBe("review_items_exactly_one_subject_chk");
+    expect(checkRow.rows[0]?.pg_get_constraintdef).toMatch(/num_nonnulls\(/);
+
+    const indexNames = await client.pool.query<{ indexname: string }>(
+      "select indexname from pg_indexes where schemaname = 'public' and tablename = 'review_items'",
+    );
+    expect(indexNames.rows.map((row) => row.indexname).sort()).toEqual(
+      [
+        "review_items_pkey",
+        "review_items_change_event_idx",
+        "review_items_assigned_to_idx",
+        "review_items_status_idx",
+        "review_items_claim_event_uq",
+        "review_items_quest_event_uq",
+        "review_items_quest_step_event_uq",
+        "review_items_quest_edge_event_uq",
+        "review_items_step_condition_event_uq",
+        "review_items_dialogue_option_event_uq",
+        "review_items_guide_event_uq",
+        "review_items_map_marker_event_uq",
+        "review_items_reward_campaign_event_uq",
+      ].sort(),
+    );
+
+    const snapshotIndex = await client.pool.query<{ indexdef: string }>(
+      "select indexdef from pg_indexes where schemaname = 'public' and indexname = 'change_events_snapshot_id_uq'",
+    );
+    expect(snapshotIndex.rows).toHaveLength(1);
+    expect(snapshotIndex.rows[0]?.indexdef).toMatch(/CREATE UNIQUE INDEX/);
+    expect(snapshotIndex.rows[0]?.indexdef).toMatch(/\(snapshot_id\)/);
   });
 
   it("stores a NOT NULL unique idempotency key on source_snapshots", async () => {
@@ -212,26 +357,33 @@ describe("migrations against real PostgreSQL 18", () => {
 
   it("rolls back the last two migrations and re-applies them", async () => {
     const partial = await rollbackMigrations(client, { steps: 2 });
-    expect(partial.rolledBack).toEqual([
-      "0013_source_snapshot_idempotency",
-      "0012_job_runs_monitor_jobs",
-    ]);
+    expect(partial.rolledBack).toEqual(["0014_review_items", "0013_source_snapshot_idempotency"]);
     expect(partial.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 2);
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 2);
     expect(await countRows(client, "sources")).toBe(1);
-    // 0009 (triggers) and 0010 (seed row) are still applied; only 0013 and 0012 were rolled back.
+    // 0009 (triggers) and 0010 (seed row) are still applied; only 0014 and 0013 were rolled back.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
-    // 0012 dropped job_runs and monitor_jobs; 0013 only dropped the idempotency_key column.
+    // 0014 dropped review_items and the change_events snapshot unique index;
+    // 0013 only dropped the idempotency_key column.
     const tablesAfterPartial = await getPublicTableNames(client);
-    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 2);
+    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 1);
     expect(tablesAfterPartial).toContain("auth_login_attempts");
-    expect(tablesAfterPartial).not.toContain("job_runs");
-    expect(tablesAfterPartial).not.toContain("monitor_jobs");
+    expect(tablesAfterPartial).toContain("job_runs");
+    expect(tablesAfterPartial).toContain("monitor_jobs");
+    expect(tablesAfterPartial).not.toContain("review_items");
     const columnsAfterPartial = await client.pool.query<{ column_name: string }>(
       `select column_name from information_schema.columns
         where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
     );
     expect(columnsAfterPartial.rows).toHaveLength(0);
+    const snapshotIndexAfterPartial = await client.pool.query<{ indexname: string }>(
+      "select indexname from pg_indexes where schemaname = 'public' and indexname = 'change_events_snapshot_id_uq'",
+    );
+    expect(snapshotIndexAfterPartial.rows).toHaveLength(0);
+    const enumAfterPartial = await client.pool.query<{ typname: string }>(
+      "select typname from pg_type where typname = 'review_item_status'",
+    );
+    expect(enumAfterPartial.rows).toHaveLength(0);
 
     await applyMigrations(client);
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
@@ -241,20 +393,26 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tablesReapplied).toContain("auth_login_attempts");
     expect(tablesReapplied).toContain("job_runs");
     expect(tablesReapplied).toContain("monitor_jobs");
+    expect(tablesReapplied).toContain("review_items");
     const columnsReapplied = await client.pool.query<{ column_name: string }>(
       `select column_name from information_schema.columns
         where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
     );
     expect(columnsReapplied.rows).toEqual([{ column_name: "idempotency_key" }]);
+    const snapshotIndexReapplied = await client.pool.query<{ indexname: string }>(
+      "select indexname from pg_indexes where schemaname = 'public' and indexname = 'change_events_snapshot_id_uq'",
+    );
+    expect(snapshotIndexReapplied.rows).toEqual([{ indexname: "change_events_snapshot_id_uq" }]);
   });
 
   it("fully rolls back all migrations, removes all objects, and re-applies cleanly", async () => {
     const full = await rollbackMigrations(client);
     expect(full.rolledBack).toHaveLength(EXPECTED_MIGRATION_COUNT);
-    expect(full.rolledBack[0]).toBe("0013_source_snapshot_idempotency");
-    expect(full.rolledBack[1]).toBe("0012_job_runs_monitor_jobs");
-    expect(full.rolledBack[2]).toBe("0011_auth_rate_limits");
-    expect(full.rolledBack[3]).toBe("0010_seed_manual_owner_observation");
+    expect(full.rolledBack[0]).toBe("0014_review_items");
+    expect(full.rolledBack[1]).toBe("0013_source_snapshot_idempotency");
+    expect(full.rolledBack[2]).toBe("0012_job_runs_monitor_jobs");
+    expect(full.rolledBack[3]).toBe("0011_auth_rate_limits");
+    expect(full.rolledBack[4]).toBe("0010_seed_manual_owner_observation");
     expect(full.rolledBack.at(-1)).toBe("0000_extensions_and_enums");
     expect(full.remainingApplied).toBe(0);
     expect(await countAppliedMigrations(client)).toBe(0);
@@ -281,7 +439,7 @@ describe("migrations against real PostgreSQL 18", () => {
       const tempFolder = createTempMigrationsFolder();
       try {
         await client.pool.query("create table public._rollback_probe (pid int not null)");
-        const downPath = join(tempFolder, "down", "0013_source_snapshot_idempotency.down.sql");
+        const downPath = join(tempFolder, "down", "0014_review_items.down.sql");
         writeFileSync(
           downPath,
           readFileSync(downPath, "utf8") +
@@ -330,11 +488,16 @@ describe("migrations against real PostgreSQL 18", () => {
         });
 
         expect(hookPid).toBeGreaterThan(0);
-        expect(result.rolledBack).toEqual(["0013_source_snapshot_idempotency"]);
+        expect(result.rolledBack).toEqual(["0014_review_items"]);
         expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
 
-        // After COMMIT both the column and the journal row are gone.
+        // After COMMIT review_items and its enum are gone while 0013 stays applied.
+        // `_rollback_probe` is a test-local table, so the count stays at EXPECTED_TABLE_COUNT:
+        // one application table (review_items) is removed and one probe table is added.
         const tablesAfterSingleRollback = await getPublicTableNames(client);
+        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT);
+        expect(tablesAfterSingleRollback).not.toContain("review_items");
+        expect(tablesAfterSingleRollback).toContain("_rollback_probe");
         expect(tablesAfterSingleRollback).toContain("job_runs");
         expect(tablesAfterSingleRollback).toContain("monitor_jobs");
         expect(tablesAfterSingleRollback).toContain("auth_login_attempts");
@@ -342,7 +505,7 @@ describe("migrations against real PostgreSQL 18", () => {
           `select column_name from information_schema.columns
             where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
         );
-        expect(columnsAfterSingleRollback.rows).toHaveLength(0);
+        expect(columnsAfterSingleRollback.rows).toEqual([{ column_name: "idempotency_key" }]);
         expect(await countRows(client, "sources")).toBe(1);
         expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 1);
         const probeAfter = await client.pool.query<{ pid: number }>(
@@ -360,6 +523,7 @@ describe("migrations against real PostgreSQL 18", () => {
         await applyMigrations(client);
         expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
         const tablesAfterReapply = await getPublicTableNames(client);
+        expect(tablesAfterReapply).toContain("review_items");
         expect(tablesAfterReapply).toContain("job_runs");
         expect(tablesAfterReapply).toContain("monitor_jobs");
         expect(tablesAfterReapply).toContain("auth_login_attempts");
@@ -377,7 +541,7 @@ describe("migrations against real PostgreSQL 18", () => {
     it("rolls back DDL, DML and journal changes when the down SQL fails", async () => {
       const tempFolder = createTempMigrationsFolder();
       try {
-        const downPath = join(tempFolder, "down", "0013_source_snapshot_idempotency.down.sql");
+        const downPath = join(tempFolder, "down", "0014_review_items.down.sql");
         writeFileSync(
           downPath,
           [
@@ -421,7 +585,7 @@ describe("migrations against real PostgreSQL 18", () => {
     it("rolls back down SQL and the journal deletion together when an error occurs after DELETE", async () => {
       const tempFolder = createTempMigrationsFolder();
       try {
-        const downPath = join(tempFolder, "down", "0013_source_snapshot_idempotency.down.sql");
+        const downPath = join(tempFolder, "down", "0014_review_items.down.sql");
         writeFileSync(
           downPath,
           [
@@ -464,7 +628,7 @@ describe("migrations against real PostgreSQL 18", () => {
       const tempFolder = createTempMigrationsFolder();
       const singlePool = new pg.Pool({ connectionString: getTestDatabaseUrl(), max: 1 });
       try {
-        const downPath = join(tempFolder, "down", "0013_source_snapshot_idempotency.down.sql");
+        const downPath = join(tempFolder, "down", "0014_review_items.down.sql");
         writeFileSync(
           downPath,
           `DO $$ BEGIN RAISE EXCEPTION 'forced single-connection failure'; END $$;\n`,

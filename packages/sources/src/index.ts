@@ -4,6 +4,21 @@
  */
 export { createFeedAdapter, createHttpAdapter } from "./adapter.ts";
 export { createResponseCache } from "./cache.ts";
+export {
+  computeSnapshotDiff,
+  countCodePoints,
+  MAX_DIFF_FRAGMENT_CHARS,
+  MAX_DIFF_FRAGMENTS,
+  MAX_DIFF_LCS_CELLS,
+  SNAPSHOT_DIFF_ALGORITHM,
+  SNAPSHOT_DIFF_VERSION,
+  type DiffFragment,
+  type DiffTruncationReason,
+  type SnapshotDiff,
+  type SnapshotDiffResult,
+  type SnapshotDiffSummary,
+  type SnapshotDiffTruncation,
+} from "./change-diff.ts";
 export { FETCH_CONFIG_LIMITS, parseFetchConfig } from "./config.ts";
 export {
   isTransientSourceError,
