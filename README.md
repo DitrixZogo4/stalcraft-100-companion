@@ -2,7 +2,7 @@
 
 Веб-приложение — компаньон для полного (100%) прохождения **STALCRAFT: X**: пошаговые гайды по сюжетным и побочным заданиям, ветвления диалогов и последствия выборов, тайники и коллекционные предметы с привязкой к интерактивной карте, центр бесплатных наград и промокодов, мониторинг изменений игры и персональный чек-лист прохождения для каждого персонажа.
 
-> **Статус:** этап 0 завершён — архитектура ревизии 4 утверждена владельцем (ADR-0014…ADR-0028, ADR-0030…ADR-0033 — `accepted`), PR #1 объединён в `main` (merge commit `b31fd4c156`). Этап 1: T-101 и T-109 объединены в `main` (PR #2, merge commit `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`), T-102 объединена в `main` (PR #3, merge commit `2f0d9c5aa427c4834a75d703a377cfe2d923012d`), T-103 объединена в `main` (PR #4, merge commit `9a073b53f4aa9671b19452ca2f8d033eb865a9dc`), T-104 объединена в `main` (PR #5, merge commit `781a6d0f7e81f15d9578c38368efa53923dc3d6f`), T-105 объединена в `main` (PR #6, merge commit `d8afdf4b2dcb94a1d218557ad0c2c544c4b30872`). Задача T-106 (Docker Compose: web, worker, postgres, minio) реализована в ветке `feat/step-1-docker-compose` (PR #7, ожидает ревью). Игровые модули ещё не добавлены; игровых данных нет (кроме служебного seed-источника `manual_owner_observation`).
+> **Статус:** этап 0 завершён — архитектура ревизии 4 утверждена владельцем (ADR-0014…ADR-0028, ADR-0030…ADR-0033 — `accepted`), PR #1 объединён в `main` (merge commit `b31fd4c156`). Этап 1: T-101 и T-109 объединены в `main` (PR #2, merge commit `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`), T-102 объединена в `main` (PR #3, merge commit `2f0d9c5aa427c4834a75d703a377cfe2d923012d`), T-103 объединена в `main` (PR #4, merge commit `9a073b53f4aa9671b19452ca2f8d033eb865a9dc`), T-104 объединена в `main` (PR #5, merge commit `781a6d0f7e81f15d9578c38368efa53923dc3d6f`), T-105 объединена в `main` (PR #6, merge commit `d8afdf4b2dcb94a1d218557ad0c2c544c4b30872`), T-106 объединена в `main` (PR #7, merge commit `63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2`). Задача T-107 (unit/integration/E2E тесты) реализована в ветке `feat/step-1-testing-infrastructure` (PR ожидает ревью). Игровые модули ещё не добавлены; игровых данных нет (кроме служебного seed-источника `manual_owner_observation`).
 
 ## Документация
 
@@ -55,9 +55,12 @@ pnpm db:check           # проверка консистентности миг
 pnpm db:migrate         # применить миграции из packages/db/drizzle
 pnpm db:rollback        # откатить миграции (-- --steps N — последние N; только *_test или ALLOW_DB_ROLLBACK=confirm)
 pnpm test:db            # интеграционные тесты БД на реальном PostgreSQL 18 (TEST_DATABASE_URL, имя БД *_test)
-pnpm test:core          # интеграционные тесты аутентификации (PostgreSQL 18)
-pnpm test:web           # HTTP-интеграционные тесты Next.js + PostgreSQL 18 (сборка и запуск production-сервера)
-pnpm test               # все интеграционные тесты последовательно (db → core → web)
+pnpm test:core          # все тесты @stalcraft/core (unit + интеграционные на PostgreSQL 18)
+pnpm test:web           # все Vitest-тесты @stalcraft/web (unit + HTTP-интеграционные, PostgreSQL 18)
+pnpm test:unit          # быстрые unit-тесты без PostgreSQL (core + web)
+pnpm test:integration   # интеграционные тесты на реальной PostgreSQL 18 (db → core → web HTTP)
+pnpm test:e2e           # браузерные E2E-тесты Playwright (Chromium) на реальной PostgreSQL 18
+pnpm test               # полный набор: unit → integration → e2e
 
 # Аутентификация владельца (T-103)
 pnpm auth:bootstrap     # одноразовое создание единственного владельца (email + пароль; интерактивно или OWNER_EMAIL/OWNER_PASSWORD)
@@ -92,7 +95,7 @@ pnpm auth:bootstrap     # одноразовое создание единств
 - **`GET /api/health`** — публичный endpoint без сессии (разрешён в `apps/web/proxy.ts` через `PUBLIC_HEALTH_PATH`, остальные маршруты не ослаблены). Проверяет реальное подключение к PostgreSQL запросом `SELECT 1` через `checkDatabaseHealth()` (`@stalcraft/db/client`): выделенное короткоживущее соединение `pg.Client` с pg-native таймаутами (`connectionTimeoutMillis`, серверный `statement_timeout`, `query_timeout`) и принудительным `client.end()` по общему дедлайну 3 с; общий пул приложения не используется, поэтому таймаут не оставляет зависших запросов/соединений и не влияет на остальные запросы. При успехе — `200` и `{"status":"ok"}`; при недоступной БД или таймауте — `503` и `{"status":"error"}`. Всегда `Cache-Control: no-store`. Не раскрывает адрес/имя БД, SQL, текст исключения, stack trace, версии сервера, секреты и иные внутренние сведения; в логах — только нейтральное событие `health_check_failed` без деталей.
 - **Базовый layout** (`apps/web/app/layout.tsx`): `lang="ru"`, сохранены metadata и тёмная тема; шапка с названием проекта, область основного содержимого, адаптивные отступы; без фиктивных разделов и неработающих ссылок.
 - **Главная страница** (`apps/web/app/page.tsx`): по-прежнему доступна только после проверки сессии через `validateSessionToken` (без сессии → редирект на `/login`); показывает назначение приложения, статус разработки, сообщение о том, что игровые модули ещё разрабатываются, данные вошедшего владельца и рабочую форму выхода с CSRF. Поведение `/login`, logout, сессий и CSRF не изменялось.
-- **Тесты:** `pnpm test:web` — 18 HTTP-тестов на production-сборке Next.js, включая health-check (200/`no-store`/публичность без cookie и с невалидной cookie), отказ БД (`503`, нейтральный JSON, отсутствие утечек в теле и логах на отдельном сервере с недоступной БД), таймаут зависшего подключения (fake PostgreSQL: зависший `SELECT 1` и молчащий startup — `503` в пределах времени, сокеты закрыты, повторы не накапливают соединения), layout/заглушку и сохранность logout/CSRF. Всего **86** интеграционных тестов на PostgreSQL 18.7 (57 db + 11 core + 18 web).
+- **Тесты:** `pnpm test:web` — 28 Vitest-тестов (10 unit-тестов чистых helper'ов и 18 HTTP-интеграционных тестов на production-сборке Next.js, включая health-check (200/`no-store`/публичность без cookie и с невалидной cookie), отказ БД (`503`, нейтральный JSON, отсутствие утечек в теле и логах на отдельном сервере с недоступной БД), таймаут зависшего подключения (fake PostgreSQL: зависший `SELECT 1` и молчащий startup — `503` в пределах времени, сокеты закрыты, повторы не накапливают соединения), layout/заглушку и сохранность logout/CSRF. Интеграционные наборы на PostgreSQL 18.7: **87** тестов (57 db + 12 core + 18 web), unit-наборы без БД: **34** теста, E2E Playwright: **8** сценариев (подробнее — раздел «Тестирование»).
 
 ## Docker Compose (локальный запуск, этап 1, T-106)
 
@@ -120,18 +123,36 @@ docker compose down -v            # остановить и УДАЛИТЬ ло�
 - **`next.config.ts`:** добавлен `output: "standalone"` — Docker-образ web содержит только standalone-сервер Next.js (`node apps/web/server.js`); обычные `pnpm build` / `pnpm start` / тесты продолжают работать.
 - **CI:** в job `typecheck-build` добавлена проверка `docker compose config --quiet` (без сборки образов).
 
-## CI (этап 1, T-105)
+## Тестирование (этап 1, T-107)
+
+Тесты разделены на три независимых набора; каждый можно запускать отдельно и в любом порядке — тесты не зависят от остатков предыдущих запусков (интеграционные наборы и E2E каждый раз пересоздают схему в одноразовой БД `*_test`).
+
+| Набор | Команда | Что входит | Нужна PostgreSQL 18 |
+|---|---|---|---|
+| Unit | `pnpm test:unit` | `packages/core/tests/unit` (24 теста: Argon2id, CSRF, Zod-валидация, логирование без секретов, helpers сессионных токенов) и `apps/web/tests/unit` (10 тестов: `sanitizeNextPath`, `isSameOrigin`, доверенный IP-заголовок, cookie options) | Нет |
+| Integration | `pnpm test:integration` | `pnpm test:db` (57 тестов БД: миграции, откат, ограничения, неизменяемость), `packages/core/tests/integration` (12 тестов: bootstrap владельца и CLI, вход и rate limit, сессии, деактивация аккаунта, защита тестовой БД), `apps/web/tests/integration` (18 HTTP-тестов на production-сборке Next.js) | Да (`TEST_DATABASE_URL`, имя БД заканчивается на `_test`) |
+| E2E | `pnpm test:e2e` | Playwright 1.66.0 + Chromium, `apps/web/e2e/auth.spec.ts` (6 тестов, 8 сценариев: редирект неавторизованного с `/`, поля `/login`, неверные учётные данные, успешный вход и доступ к защищённой главной, выход и потеря доступа, публичный `/api/health`) | Да (`TEST_DATABASE_URL` или `DATABASE_URL`, имя БД `*_test`) |
+| Полный | `pnpm test` | `test:unit` → `test:integration` → `test:e2e` | Да |
+
+- **Совместимость команд:** `pnpm test:db`, `pnpm test:core` (unit + integration пакета `@stalcraft/core`) и `pnpm test:web` (unit + integration `@stalcraft/web`) сохранены.
+- **Unit-набор изолирован от БД:** тесты не импортируют `pg`/подключение к PostgreSQL и проходят без переменных `DATABASE_URL`/`TEST_DATABASE_URL` (в CI job `unit` они явно сбрасываются).
+- **E2E:** перед запуском `apps/web/e2e/prepare-database.ts` (Node.js 26, нативный TypeScript) проверяет, что имя БД заканчивается на `_test`, очищает схему, применяет все 12 миграций и создаёт одноразового тестового владельца (`e2e-owner@example.invalid`, пароль-заглушка только для тестов — не реальный секрет). Затем Playwright поднимает production-сервер `next start` на `http://localhost:3107` с тестовой БД и фиксированным тестовым `AUTH_SECRET`, выполняет сценарии в Chromium и останавливает сервер. Требуется предварительная сборка `pnpm build` (или запуск после `pnpm test:integration`). В CI браузер ставится командой `pnpm --filter @stalcraft/web exec playwright install --with-deps chromium`.
+- **Локальный запуск E2E:** `pnpm build && pnpm test:e2e` при заполненном `.env` (`TEST_DATABASE_URL` на PostgreSQL 18, имя `*_test`).
+
+## CI (этап 1, T-105, обновлён в T-107)
 
 Workflow: [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Триггеры — `pull_request` в `main` и `push` в `main`; права `contents: read`; параллельные запуски одной ветки отменяются (`concurrency`). Секреты не используются: PostgreSQL-сервис эфемерный, внутри CI включена `trust`-аутентификация только для localhost-контейнера; в репозитории нет реальных паролей/токенов.
 
 | Job | Что проверяет |
 |---|---|
 | `typecheck-build` | `docker compose config --quiet`; `pnpm install --frozen-lockfile`; проверка версий (Node.js 26.15.x из `.nvmrc`, pnpm 12.29.0, Next.js 16.5.2); `pnpm typecheck`; `pnpm build` |
+| `unit` | `pnpm install --frozen-lockfile`; `unset DATABASE_URL TEST_DATABASE_URL`; `pnpm test:unit` — быстрые unit-тесты без PostgreSQL (24 core + 10 web) |
 | `migrate-check` (PostgreSQL 18) | сервис-контейнер `postgres:18` с health-check; ожидание готовности и проверка `postgresMajor = 18` через `pnpm db:verify`; `pnpm db:check`; проверка дрейфа схемы (`drizzle-kit generate` не должен менять `packages/db/drizzle`); `pnpm db:migrate` на чистой БД; сверка `appliedMigrations` с числом записей `_journal.json` |
-| `tests` (PostgreSQL 18) | сервис-контейнер `postgres:18`; готовность и версия PG; `pnpm test` — наборы `test:db` (57), `test:core` (11), `test:web` (18, production `next build` + `next start`) на реальной PostgreSQL 18 |
+| `integration` (PostgreSQL 18) | сервис-контейнер `postgres:18`; готовность и версия PG; `pnpm test:integration` — наборы `test:db` (57), core integration (12), `test:web` integration (18, production `next build` + `next start`) на реальной PostgreSQL 18 |
+| `e2e` (Playwright + PostgreSQL 18) | сервис-контейнер `postgres:18` (БД `stalcraft_e2e_test`); готовность и версия PG; `playwright install --with-deps chromium`; `pnpm build`; `pnpm test:e2e` — подготовка тестовой БД (12 миграций + одноразовый владелец) и 8 браузерных сценариев; при падении — загрузка `playwright-report`/`test-results` как artifact |
 | `docker-smoke` (Docker Compose, PostgreSQL 18, MinIO) | `docker compose config --quiet`; `docker compose up --build -d`; ожидание успешного завершения одноразового сервиса `migrate` (exit 0), проверка наличия таблицы `accounts` и что число применённых миграций в `drizzle.__drizzle_migrations` равно числу записей `_journal.json`; ожидание `healthy` для PostgreSQL, MinIO и web; `GET /api/health` → `200 {"status":"ok"}` и `GET /login` → `200`; worker запущен и залогировал `startup`; запись в PostgreSQL (`ci_smoke_persistence`) и объект в MinIO через реальный S3 API (`curl --aws-sigv4`, bucket/object PUT + GET); `docker compose down` без `-v` + `docker compose up -d`, повторное ожидание успешного `migrate` (идемпотентность: число миграций не изменилось, `accounts` на месте), `healthy` и проверка сохранности записи PostgreSQL и S3-объекта; при ошибке — логи `docker compose logs`; всегда — `docker compose down -v --remove-orphans` |
 
-**Lint:** ESLint/Prettier в проекте ещё не настроены (задача T-108), поэтому фиктивной lint-проверки в CI нет. Для подключения потребуется: ESLint 9 + `@eslint/js` + `typescript-eslint` (и правила для Next/React), конфигурация `eslint.config.*`, скрипт `pnpm lint` и отдельный шаг/джоб в workflow. **Unit-тесты:** отдельного unit-only набора/скрипта пока нет (задача T-107); текущие наборы `pnpm test` включают unit-level проверки (Argon2id, CSRF и др.) и интеграционные тесты на PostgreSQL 18 и запускаются в job `tests`.
+**Lint:** ESLint/Prettier в проекте ещё не настроены (задача T-108), поэтому фиктивной lint-проверки в CI нет. Для подключения потребуется: ESLint 9 + `@eslint/js` + `typescript-eslint` (и правила для Next/React), конфигурация `eslint.config.*`, скрипт `pnpm lint` и отдельный шаг/джоб в workflow. **Тестовые jobs:** `unit` (без БД), `integration` (PostgreSQL 18, бывший `tests`), `e2e` (Playwright + PostgreSQL 18) — падение любого обязательного набора валит CI.
 
 Локальный эквивалент CI (нужна PostgreSQL 18 и заполненный `.env`):
 
@@ -143,7 +164,9 @@ pnpm db:check
 pnpm --filter @stalcraft/db generate   # не должен менять packages/db/drizzle
 pnpm db:migrate                        # на чистой БД (DATABASE_URL)
 pnpm db:verify                         # postgresMajor: 18, appliedMigrations = числу миграций
-pnpm test                              # db + core + web на TEST_DATABASE_URL (*_test)
+pnpm test:unit                         # без PostgreSQL
+pnpm test:integration                  # db + core + web HTTP на TEST_DATABASE_URL (*_test)
+pnpm test:e2e                          # Playwright + Chromium на TEST_DATABASE_URL (*_test)
 ```
 
 ## Стек (проверено 2026-12-16)

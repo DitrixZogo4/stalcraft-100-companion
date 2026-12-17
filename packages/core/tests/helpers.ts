@@ -6,9 +6,9 @@ import {
   type DbClient,
 } from "@stalcraft/db/client";
 
-export function getTestDatabaseUrl(): string {
+export function getTestDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
   loadLocalEnv();
-  const raw = process.env.TEST_DATABASE_URL?.trim();
+  const raw = env.TEST_DATABASE_URL?.trim();
   if (!raw) {
     throw new Error(
       "TEST_DATABASE_URL is not set. Point it to a disposable PostgreSQL 18 database whose name ends with _test.",

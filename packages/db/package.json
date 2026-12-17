@@ -16,7 +16,8 @@
     "migrate": "tsx src/scripts/migrate.ts",
     "rollback": "tsx src/scripts/rollback.ts",
     "verify": "tsx src/scripts/verify-connection.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:integration": "vitest run"
   },
   "dependencies": {
     "drizzle-orm": "0.45.4",

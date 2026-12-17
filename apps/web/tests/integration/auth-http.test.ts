@@ -21,7 +21,7 @@ const OWNER_DISPLAY_NAME = "Владелец HTTP";
 const TEST_AUTH_SECRET = "http-test-auth-secret-0123456789-abcdefghijklmnop";
 const CSRF_TOKEN_PATTERN = new RegExp(`name="${CSRF_FIELD_NAME}" value="([^"]+)"`);
 
-const webDir = fileURLToPath(new URL("..", import.meta.url));
+const webDir = fileURLToPath(new URL("../..", import.meta.url));
 
 let db: DbClient;
 let ownerId: string;

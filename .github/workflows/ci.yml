@@ -51,6 +51,30 @@ jobs:
       - name: Build
         run: pnpm build
 
+  unit:
+    name: Unit tests (no database)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ${{ env.NODE_VERSION_FILE }}
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run unit tests without PostgreSQL
+        run: |
+          unset DATABASE_URL TEST_DATABASE_URL
+          pnpm test:unit
+
   migrate-check:
     name: Migrations check (PostgreSQL 18)
     runs-on: ubuntu-latest
@@ -120,8 +144,8 @@ jobs:
           echo "$OUTPUT" | grep -q "\"appliedMigrations\":${EXPECTED}"
           echo "Applied migrations match journal (${EXPECTED})"
 
-  tests:
-    name: Tests (PostgreSQL 18)
+  integration:
+    name: Integration tests (PostgreSQL 18)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -168,8 +192,73 @@ jobs:
           done
           echo "PostgreSQL did not become ready in time" >&2
           exit 1
-      - name: Run test suites (db, core, web on PostgreSQL 18)
-        run: pnpm test
+      - name: Run integration suites (DB, core, web HTTP on PostgreSQL 18)
+        run: pnpm test:integration
+
+  e2e:
+    name: E2E tests (Playwright + PostgreSQL 18)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: stalcraft_e2e_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d stalcraft_e2e_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres@127.0.0.1:5432/stalcraft_e2e_test
+      TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/stalcraft_e2e_test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+          run_install: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ${{ env.NODE_VERSION_FILE }}
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Wait for PostgreSQL 18 and verify version
+        run: |
+          for attempt in $(seq 1 30); do
+            if OUTPUT=$(pnpm db:verify 2>/dev/null | tail -n 1); then
+              echo "$OUTPUT"
+              echo "$OUTPUT" | grep -q '"postgresMajor":18'
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready in time" >&2
+          exit 1
+      - name: Install Playwright Chromium with system dependencies
+        run: pnpm --filter @stalcraft/web exec playwright install --with-deps chromium
+      - name: Build web app
+        run: pnpm build
+      - name: Run Playwright E2E tests
+        run: pnpm test:e2e
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
 
   docker-smoke:
     name: Docker Compose smoke test
