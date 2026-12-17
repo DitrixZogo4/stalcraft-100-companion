@@ -1534,4 +1534,45 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
     expect(withoutHash.versionNo).toBe(3);
     expect(withoutHash.contentHash).toBe(computeGuideContentHash(mismatchSnapshot));
   });
+
+  it("enforces impact_analyses, impact_items and impact_item_review_items uniqueness with SQLSTATE 23505", async () => {
+    const source = await createSource();
+    const claim = await createQuestClaim();
+    await linkClaimToSource(claim.claimId, source.sourceId);
+    const event = await createChangeEvent(source.sourceId);
+    await analyze(event, source.sourceId);
+
+    await expect(
+      q(
+        `insert into impact_analyses (change_event_id, source_id, snapshot_id, analyzed_at)
+         values ($1, $2, $3, now())`,
+        [event.eventId, source.sourceId, event.snapshotId],
+      ),
+    ).rejects.toMatchObject({ code: "23505" });
+
+    const item = await q1<{ id: string }>(
+      "select id from impact_items where change_event_id = $1 limit 1",
+      [event.eventId],
+    );
+    await expect(
+      q(
+        `insert into impact_items
+           (analysis_id, change_event_id, subject_type, subject_id, reason, result, analyzed_at)
+         select analysis_id, change_event_id, subject_type, subject_id, reason, result, analyzed_at
+           from impact_items where id = $1`,
+        [item.id],
+      ),
+    ).rejects.toMatchObject({ code: "23505" });
+
+    const link = await q1<{ impact_item_id: string; review_item_id: string }>(
+      "select impact_item_id, review_item_id from impact_item_review_items limit 1",
+    );
+    await expect(
+      q(
+        `insert into impact_item_review_items (impact_item_id, review_item_id)
+         values ($1, $2)`,
+        [link.impact_item_id, link.review_item_id],
+      ),
+    ).rejects.toMatchObject({ code: "23505" });
+  });
 });

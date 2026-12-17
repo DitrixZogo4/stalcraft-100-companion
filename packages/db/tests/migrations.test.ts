@@ -262,6 +262,37 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(constraint.rows).toEqual([{ contype: "u" }]);
   });
 
+  it("creates the bidirectional reward_items CHECK constraint from migration 0016", async () => {
+    const constraints = await client.pool.query<{
+      conname: string;
+      pg_get_constraintdef: string;
+    }>(
+      `select con.conname, pg_get_constraintdef(con.oid) as pg_get_constraintdef
+         from pg_constraint con
+         join pg_class rel on rel.oid = con.conrelid
+         join pg_namespace n on n.oid = rel.relnamespace
+        where n.nspname = 'public'
+          and rel.relname = 'reward_items'
+          and con.contype = 'c'
+          and con.conname in (
+            'reward_items_reward_type_item_chk',
+            'reward_items_reward_type_non_item_chk'
+          )
+        order by con.conname`,
+    );
+    expect(constraints.rows.map((row) => row.conname)).toEqual([
+      "reward_items_reward_type_item_chk",
+      "reward_items_reward_type_non_item_chk",
+    ]);
+    const byName = new Map(constraints.rows.map((row) => [row.conname, row.pg_get_constraintdef]));
+    expect(byName.get("reward_items_reward_type_item_chk")).toMatch(
+      /reward_type.*item.*item_revision_id IS NOT NULL/i,
+    );
+    expect(byName.get("reward_items_reward_type_non_item_chk")).toMatch(
+      /reward_type.*item.*item_revision_id IS NULL/i,
+    );
+  });
+
   it("creates every table with a single-column uuid primary key `id`", async () => {
     const result = await client.pool.query<{
       table_name: string;
@@ -368,21 +399,22 @@ describe("migrations against real PostgreSQL 18", () => {
 
   it("rolls back the last two migrations and re-applies them", async () => {
     const partial = await rollbackMigrations(client, { steps: 2 });
-    expect(partial.rolledBack).toEqual(["0015_impact_analysis", "0014_review_items"]);
+    expect(partial.rolledBack).toEqual([
+      "0016_reward_items_type_revision_check",
+      "0015_impact_analysis",
+    ]);
     expect(partial.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 2);
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 2);
     expect(await countRows(client, "sources")).toBe(1);
     // 0009 (triggers), 0010 (seed row) and 0013 (idempotency_key) are still
-    // applied; only 0015 and 0014 were rolled back.
+    // applied; only 0016 (CHECK) and 0015 (impact tables) were rolled back.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
-    // 0015 dropped the three impact tables and the new columns; 0014 dropped
-    // review_items and the change_events snapshot unique index.
     const tablesAfterPartial = await getPublicTableNames(client);
-    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 4);
+    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 3);
     expect(tablesAfterPartial).toContain("auth_login_attempts");
     expect(tablesAfterPartial).toContain("job_runs");
     expect(tablesAfterPartial).toContain("monitor_jobs");
-    expect(tablesAfterPartial).not.toContain("review_items");
+    expect(tablesAfterPartial).toContain("review_items");
     expect(tablesAfterPartial).not.toContain("impact_analyses");
     expect(tablesAfterPartial).not.toContain("impact_items");
     expect(tablesAfterPartial).not.toContain("impact_item_review_items");
@@ -399,15 +431,24 @@ describe("migrations against real PostgreSQL 18", () => {
     const snapshotIndexAfterPartial = await client.pool.query<{ indexname: string }>(
       "select indexname from pg_indexes where schemaname = 'public' and indexname = 'change_events_snapshot_id_uq'",
     );
-    expect(snapshotIndexAfterPartial.rows).toHaveLength(0);
+    expect(snapshotIndexAfterPartial.rows).toEqual([{ indexname: "change_events_snapshot_id_uq" }]);
     const enumAfterPartial = await client.pool.query<{ typname: string }>(
       "select typname from pg_type where typname = 'review_item_status'",
     );
-    expect(enumAfterPartial.rows).toHaveLength(0);
+    expect(enumAfterPartial.rows).toEqual([{ typname: "review_item_status" }]);
     const newEnumsAfterPartial = await client.pool.query<{ typname: string }>(
       "select typname from pg_type where typname in ('impact_subject_type', 'impact_outcome', 'revision_kind')",
     );
     expect(newEnumsAfterPartial.rows).toHaveLength(0);
+    const nonItemCheckAfterPartial = await client.pool.query<{ conname: string }>(
+      `select con.conname
+         from pg_constraint con
+         join pg_class rel on rel.oid = con.conrelid
+         join pg_namespace n on n.oid = rel.relnamespace
+        where n.nspname = 'public' and rel.relname = 'reward_items'
+          and con.conname = 'reward_items_reward_type_non_item_chk'`,
+    );
+    expect(nonItemCheckAfterPartial.rows).toHaveLength(0);
 
     await applyMigrations(client);
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
@@ -419,6 +460,8 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tablesReapplied).toContain("monitor_jobs");
     expect(tablesReapplied).toContain("review_items");
     expect(tablesReapplied).toContain("impact_analyses");
+    expect(tablesReapplied).toContain("impact_items");
+    expect(tablesReapplied).toContain("impact_item_review_items");
     const columnsReapplied = await client.pool.query<{ column_name: string }>(
       `select column_name from information_schema.columns
         where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
@@ -428,17 +471,29 @@ describe("migrations against real PostgreSQL 18", () => {
       "select indexname from pg_indexes where schemaname = 'public' and indexname = 'change_events_snapshot_id_uq'",
     );
     expect(snapshotIndexReapplied.rows).toEqual([{ indexname: "change_events_snapshot_id_uq" }]);
+    const nonItemCheckReapplied = await client.pool.query<{ conname: string }>(
+      `select con.conname
+         from pg_constraint con
+         join pg_class rel on rel.oid = con.conrelid
+         join pg_namespace n on n.oid = rel.relnamespace
+        where n.nspname = 'public' and rel.relname = 'reward_items'
+          and con.conname = 'reward_items_reward_type_non_item_chk'`,
+    );
+    expect(nonItemCheckReapplied.rows).toEqual([
+      { conname: "reward_items_reward_type_non_item_chk" },
+    ]);
   });
 
   it("fully rolls back all migrations, removes all objects, and re-applies cleanly", async () => {
     const full = await rollbackMigrations(client);
     expect(full.rolledBack).toHaveLength(EXPECTED_MIGRATION_COUNT);
-    expect(full.rolledBack[0]).toBe("0015_impact_analysis");
-    expect(full.rolledBack[1]).toBe("0014_review_items");
-    expect(full.rolledBack[2]).toBe("0013_source_snapshot_idempotency");
-    expect(full.rolledBack[3]).toBe("0012_job_runs_monitor_jobs");
-    expect(full.rolledBack[4]).toBe("0011_auth_rate_limits");
-    expect(full.rolledBack[5]).toBe("0010_seed_manual_owner_observation");
+    expect(full.rolledBack[0]).toBe("0016_reward_items_type_revision_check");
+    expect(full.rolledBack[1]).toBe("0015_impact_analysis");
+    expect(full.rolledBack[2]).toBe("0014_review_items");
+    expect(full.rolledBack[3]).toBe("0013_source_snapshot_idempotency");
+    expect(full.rolledBack[4]).toBe("0012_job_runs_monitor_jobs");
+    expect(full.rolledBack[5]).toBe("0011_auth_rate_limits");
+    expect(full.rolledBack[6]).toBe("0010_seed_manual_owner_observation");
     expect(full.rolledBack.at(-1)).toBe("0000_extensions_and_enums");
     expect(full.remainingApplied).toBe(0);
     expect(await countAppliedMigrations(client)).toBe(0);
@@ -465,7 +520,8 @@ describe("migrations against real PostgreSQL 18", () => {
       const tempFolder = createTempMigrationsFolder();
       try {
         await client.pool.query("create table public._rollback_probe (pid int not null)");
-        const downPath = join(tempFolder, "down", "0015_impact_analysis.down.sql");
+        const latestTag = readJournal().entries.at(-1)!.tag;
+        const downPath = join(tempFolder, "down", `${latestTag}.down.sql`);
         writeFileSync(
           downPath,
           readFileSync(downPath, "utf8") +
@@ -514,17 +570,17 @@ describe("migrations against real PostgreSQL 18", () => {
         });
 
         expect(hookPid).toBeGreaterThan(0);
-        expect(result.rolledBack).toEqual(["0015_impact_analysis"]);
+        expect(result.rolledBack).toEqual([latestTag]);
         expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
 
-        // After COMMIT the three impact tables and new enums are gone while
-        // 0014 (review_items) stays applied. `_rollback_probe` is a test-local
-        // table: three application tables are removed and one probe is added.
+        // After COMMIT only the 0016 CHECK constraint is gone while 0015
+        // (impact tables) and 0014 (review_items) stay applied. `_rollback_probe`
+        // is a test-local table, so the table count grows by one.
         const tablesAfterSingleRollback = await getPublicTableNames(client);
-        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT - 2);
-        expect(tablesAfterSingleRollback).not.toContain("impact_analyses");
-        expect(tablesAfterSingleRollback).not.toContain("impact_items");
-        expect(tablesAfterSingleRollback).not.toContain("impact_item_review_items");
+        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT + 1);
+        expect(tablesAfterSingleRollback).toContain("impact_analyses");
+        expect(tablesAfterSingleRollback).toContain("impact_items");
+        expect(tablesAfterSingleRollback).toContain("impact_item_review_items");
         expect(tablesAfterSingleRollback).toContain("review_items");
         expect(tablesAfterSingleRollback).toContain("_rollback_probe");
         expect(tablesAfterSingleRollback).toContain("job_runs");
@@ -536,7 +592,18 @@ describe("migrations against real PostgreSQL 18", () => {
           `select column_name from information_schema.columns
             where table_schema = 'public' and table_name = 'claims' and column_name = 'needs_review'`,
         );
-        expect(claimsNeedsReviewAfterSingleRollback.rows).toHaveLength(0);
+        expect(claimsNeedsReviewAfterSingleRollback.rows).toEqual([
+          { column_name: "needs_review" },
+        ]);
+        const nonItemCheckAfterSingleRollback = await client.pool.query<{ conname: string }>(
+          `select con.conname
+             from pg_constraint con
+             join pg_class rel on rel.oid = con.conrelid
+             join pg_namespace n on n.oid = rel.relnamespace
+            where n.nspname = 'public' and rel.relname = 'reward_items'
+              and con.conname = 'reward_items_reward_type_non_item_chk'`,
+        );
+        expect(nonItemCheckAfterSingleRollback.rows).toHaveLength(0);
         const columnsAfterSingleRollback = await client.pool.query<{ column_name: string }>(
           `select column_name from information_schema.columns
             where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
@@ -559,6 +626,7 @@ describe("migrations against real PostgreSQL 18", () => {
         await applyMigrations(client);
         expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
         const tablesAfterReapply = await getPublicTableNames(client);
+        expect(tablesAfterReapply).toHaveLength(EXPECTED_TABLE_COUNT);
         expect(tablesAfterReapply).toContain("review_items");
         expect(tablesAfterReapply).toContain("impact_analyses");
         expect(tablesAfterReapply).toContain("impact_items");
@@ -570,6 +638,17 @@ describe("migrations against real PostgreSQL 18", () => {
             where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
         );
         expect(columnsAfterReapply.rows).toEqual([{ column_name: "idempotency_key" }]);
+        const nonItemCheckAfterReapply = await client.pool.query<{ conname: string }>(
+          `select con.conname
+             from pg_constraint con
+             join pg_class rel on rel.oid = con.conrelid
+             join pg_namespace n on n.oid = rel.relnamespace
+            where n.nspname = 'public' and rel.relname = 'reward_items'
+              and con.conname = 'reward_items_reward_type_non_item_chk'`,
+        );
+        expect(nonItemCheckAfterReapply.rows).toEqual([
+          { conname: "reward_items_reward_type_non_item_chk" },
+        ]);
         expect(await countRows(client, "sources")).toBe(1);
       } finally {
         rmSync(tempFolder, { recursive: true, force: true });
@@ -579,7 +658,8 @@ describe("migrations against real PostgreSQL 18", () => {
     it("rolls back DDL, DML and journal changes when the down SQL fails", async () => {
       const tempFolder = createTempMigrationsFolder();
       try {
-        const downPath = join(tempFolder, "down", "0015_impact_analysis.down.sql");
+        const latestTag = readJournal().entries.at(-1)!.tag;
+        const downPath = join(tempFolder, "down", `${latestTag}.down.sql`);
         writeFileSync(
           downPath,
           [
@@ -623,7 +703,8 @@ describe("migrations against real PostgreSQL 18", () => {
     it("rolls back down SQL and the journal deletion together when an error occurs after DELETE", async () => {
       const tempFolder = createTempMigrationsFolder();
       try {
-        const downPath = join(tempFolder, "down", "0015_impact_analysis.down.sql");
+        const latestTag = readJournal().entries.at(-1)!.tag;
+        const downPath = join(tempFolder, "down", `${latestTag}.down.sql`);
         writeFileSync(
           downPath,
           [
@@ -666,7 +747,8 @@ describe("migrations against real PostgreSQL 18", () => {
       const tempFolder = createTempMigrationsFolder();
       const singlePool = new pg.Pool({ connectionString: getTestDatabaseUrl(), max: 1 });
       try {
-        const downPath = join(tempFolder, "down", "0015_impact_analysis.down.sql");
+        const latestTag = readJournal().entries.at(-1)!.tag;
+        const downPath = join(tempFolder, "down", `${latestTag}.down.sql`);
         writeFileSync(
           downPath,
           `DO $$ BEGIN RAISE EXCEPTION 'forced single-connection failure'; END $$;\n`,
