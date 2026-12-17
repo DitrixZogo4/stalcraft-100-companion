@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { APP_NAME, CSRF_FIELD_NAME, SESSION_COOKIE_NAME } from "@stalcraft/shared";
@@ -36,6 +37,19 @@ export default async function HomePage() {
         <p>
           Игровые модули ещё разрабатываются: гайдов, заданий, карты и наград в приложении пока нет.
           Они появятся в следующих этапах.
+        </p>
+      </section>
+
+      <section className="info-card">
+        <h2>Мониторинг источников</h2>
+        <p>
+          Приватный дашборд владельца: источники, расписания мониторинга и история фоновых заданий
+          из <code>job_runs</code>. Только просмотр и диагностика.
+        </p>
+        <p>
+          <Link className="button-link" href="/monitoring">
+            Открыть мониторинг источников
+          </Link>
         </p>
       </section>
 
