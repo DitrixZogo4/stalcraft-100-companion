@@ -1,0 +1,381 @@
+import type { DbClient } from "@stalcraft/db/client";
+import { monitorJobs, sourceSnapshots, sources } from "@stalcraft/db/schema";
+import {
+  createAdapterRuntime,
+  defaultSourceAdapterRegistry,
+  isTransientSourceError,
+  sha256Hex,
+  SourceAdapterError,
+  type AdapterFetchResult,
+  type AdapterRuntime,
+  type SourceAdapterRegistry,
+} from "@stalcraft/sources";
+import { eq } from "drizzle-orm";
+import { sanitizeErrorMessage } from "./errors.ts";
+import type { Logger } from "./logger.ts";
+import { buildMonitorFetchConfig } from "./monitor-config.ts";
+import { SOURCE_MONITOR_QUEUE } from "./queues.ts";
+import type { TrackedJobDefinition } from "./run-job.ts";
+import { S3StorageError, type SnapshotStorage } from "./s3.ts";
+
+export interface SourceMonitorJobData {
+  readonly monitorJobId: string;
+  readonly sourceId: string;
+}
+
+/** A configuration/state error that retrying cannot fix. */
+export class PermanentMonitorError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "PermanentMonitorError";
+    this.code = code;
+  }
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function parseSourceMonitorJobData(data: unknown): SourceMonitorJobData {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    throw new PermanentMonitorError("invalid_payload", "source_monitor payload must be an object.");
+  }
+  const record = data as Record<string, unknown>;
+  const monitorJobId = record.monitorJobId;
+  const sourceId = record.sourceId;
+  if (typeof monitorJobId !== "string" || !UUID_PATTERN.test(monitorJobId)) {
+    throw new PermanentMonitorError(
+      "invalid_payload",
+      "source_monitor payload.monitorJobId must be a UUID.",
+    );
+  }
+  if (typeof sourceId !== "string" || !UUID_PATTERN.test(sourceId)) {
+    throw new PermanentMonitorError(
+      "invalid_payload",
+      "source_monitor payload.sourceId must be a UUID.",
+    );
+  }
+  return { monitorJobId, sourceId };
+}
+
+/**
+ * Stable idempotency key of one logical poll: one pg-boss job (including all
+ * of its retries) maps to one snapshot. Two different scheduled polls have
+ * different pg-boss job ids and therefore different keys.
+ */
+export function buildSnapshotIdempotencyKey(monitorJobId: string, queueJobId: string): string {
+  return `source_monitor:${monitorJobId}:${queueJobId}`;
+}
+
+/** Deterministic content-agnostic raw object key for a logical poll. */
+export function buildRawObjectKey(sourceId: string, idempotencyKey: string): string {
+  return `source-snapshots/${sourceId}/${sha256Hex(idempotencyKey)}.raw`;
+}
+
+export function resolveMonitorJobIdFromPayload(rawData: unknown): string | null {
+  if (rawData === null || typeof rawData !== "object" || Array.isArray(rawData)) {
+    return null;
+  }
+  const value = (rawData as Record<string, unknown>).monitorJobId;
+  return typeof value === "string" && UUID_PATTERN.test(value) ? value : null;
+}
+
+export function shouldRetrySourceMonitorError(error: unknown): boolean {
+  if (error instanceof SourceAdapterError) {
+    return isTransientSourceError(error);
+  }
+  if (error instanceof PermanentMonitorError) {
+    return false;
+  }
+  if (error instanceof S3StorageError) {
+    return true;
+  }
+  // Unknown errors (DB connectivity, lock timeouts) are treated as transient.
+  return true;
+}
+
+export interface SourceMonitorDeps {
+  readonly client: DbClient;
+  readonly storage: SnapshotStorage | null;
+  readonly registry?: SourceAdapterRegistry;
+  readonly runtime?: AdapterRuntime;
+  readonly logger?: Logger;
+  readonly now?: () => Date;
+}
+
+export interface SourceMonitorStats {
+  readonly sourceId: string;
+  readonly monitorJobId: string;
+  readonly duplicate?: boolean;
+  readonly skipped?: boolean;
+  readonly reason?: string;
+  readonly snapshotId?: string;
+  readonly adapter?: string;
+  readonly httpStatus?: number;
+  readonly contentHash?: string;
+  readonly rawObjectKey?: string;
+  readonly bytes?: number;
+  readonly notModified?: boolean;
+}
+
+export function createSourceMonitorDefinition(
+  deps: SourceMonitorDeps,
+): TrackedJobDefinition<SourceMonitorJobData> {
+  const { client, storage } = deps;
+  const registry = deps.registry ?? defaultSourceAdapterRegistry;
+  const runtime = deps.runtime ?? createAdapterRuntime();
+  const logger = deps.logger;
+
+  async function recordAttemptWithoutSnapshot(input: {
+    monitorJobId: string;
+    sourceId: string;
+    jobRunId: string;
+    at: Date;
+  }): Promise<void> {
+    try {
+      await client.db.transaction(async (tx) => {
+        await tx
+          .update(sources)
+          .set({ lastCheckedAt: input.at, updatedAt: input.at })
+          .where(eq(sources.id, input.sourceId));
+        await tx
+          .update(monitorJobs)
+          .set({ lastRunId: input.jobRunId, lastRunAt: input.at, updatedAt: input.at })
+          .where(eq(monitorJobs.id, input.monitorJobId));
+      });
+    } catch (error) {
+      // Never mask the original failure with a bookkeeping failure.
+      logger?.warn("source_monitor_bookkeeping_failed", {
+        monitorJobId: input.monitorJobId,
+        error: sanitizeErrorMessage(error),
+      });
+    }
+  }
+
+  return {
+    queueName: SOURCE_MONITOR_QUEUE,
+    jobType: "source_monitor",
+    parse: parseSourceMonitorJobData,
+    resolveMonitorJobId: resolveMonitorJobIdFromPayload,
+    shouldRetry: shouldRetrySourceMonitorError,
+    async execute(data, context) {
+      const [row] = await client.db
+        .select({
+          monitorJobId: monitorJobs.id,
+          sourceId: monitorJobs.sourceId,
+          isEnabled: monitorJobs.isEnabled,
+          config: monitorJobs.config,
+          sourceUrl: sources.url,
+          sourceFetchConfig: sources.fetchConfig,
+          sourceIsActive: sources.isActive,
+        })
+        .from(monitorJobs)
+        .innerJoin(sources, eq(monitorJobs.sourceId, sources.id))
+        .where(eq(monitorJobs.id, data.monitorJobId))
+        .limit(1);
+
+      if (!row) {
+        return {
+          status: "skipped",
+          stats: {
+            skipped: true,
+            reason: "monitor_job_not_found",
+            monitorJobId: data.monitorJobId,
+            sourceId: data.sourceId,
+          } satisfies SourceMonitorStats,
+        };
+      }
+      if (row.sourceId !== data.sourceId) {
+        throw new PermanentMonitorError(
+          "source_mismatch",
+          "source_monitor payload.sourceId does not match monitor_jobs.source_id.",
+        );
+      }
+      if (!row.isEnabled) {
+        return {
+          status: "skipped",
+          stats: {
+            skipped: true,
+            reason: "monitor_job_disabled",
+            monitorJobId: row.monitorJobId,
+            sourceId: row.sourceId,
+          } satisfies SourceMonitorStats,
+        };
+      }
+      if (!row.sourceIsActive) {
+        return {
+          status: "skipped",
+          stats: {
+            skipped: true,
+            reason: "source_inactive",
+            monitorJobId: row.monitorJobId,
+            sourceId: row.sourceId,
+          } satisfies SourceMonitorStats,
+        };
+      }
+
+      const parsedConfig = buildMonitorFetchConfig(row.sourceFetchConfig, row.config);
+      if (parsedConfig.manual) {
+        // Manual observations are never polled over HTTP and never produce snapshots.
+        return {
+          status: "skipped",
+          stats: {
+            skipped: true,
+            reason: "manual_source",
+            monitorJobId: row.monitorJobId,
+            sourceId: row.sourceId,
+          } satisfies SourceMonitorStats,
+        };
+      }
+
+      const idempotencyKey = buildSnapshotIdempotencyKey(row.monitorJobId, context.queueJobId);
+      const rawObjectKey = buildRawObjectKey(row.sourceId, idempotencyKey);
+
+      // A redelivered attempt of the same logical poll must not fetch or insert again.
+      const [existing] = await client.db
+        .select({ id: sourceSnapshots.id })
+        .from(sourceSnapshots)
+        .where(eq(sourceSnapshots.idempotencyKey, idempotencyKey))
+        .limit(1);
+      if (existing) {
+        const at = runtime.now();
+        await client.db
+          .update(monitorJobs)
+          .set({ lastRunId: context.jobRunId, lastRunAt: at, updatedAt: at })
+          .where(eq(monitorJobs.id, row.monitorJobId));
+        return {
+          stats: {
+            sourceId: row.sourceId,
+            monitorJobId: row.monitorJobId,
+            duplicate: true,
+            snapshotId: existing.id,
+            rawObjectKey,
+          } satisfies SourceMonitorStats,
+        };
+      }
+
+      const adapter = registry.resolve(parsedConfig);
+      let result: AdapterFetchResult;
+      try {
+        result = await adapter.fetch(
+          {
+            sourceId: row.sourceId,
+            url: row.sourceUrl,
+            config: parsedConfig,
+            monitorJobId: row.monitorJobId,
+            queueJobId: context.queueJobId,
+          },
+          runtime,
+        );
+      } catch (error) {
+        await recordAttemptWithoutSnapshot({
+          monitorJobId: row.monitorJobId,
+          sourceId: row.sourceId,
+          jobRunId: context.jobRunId,
+          at: runtime.now(),
+        });
+        throw error;
+      }
+
+      try {
+        if (!storage) {
+          throw new PermanentMonitorError(
+            "storage_not_configured",
+            "Snapshot storage (S3) is not configured; refusing to record a snapshot.",
+          );
+        }
+        // Raw bytes are persisted BEFORE any database row is written. If the
+        // upload fails, no snapshot row and no last_success_at update happen.
+        await storage.putObject(rawObjectKey, result.rawBody, result.contentType);
+
+        const persisted = await client.db.transaction(async (tx) => {
+          const inserted = await tx
+            .insert(sourceSnapshots)
+            .values({
+              sourceId: row.sourceId,
+              fetchedAt: result.fetchedAt,
+              url: result.finalUrl,
+              httpStatus: result.httpStatus,
+              contentHash: result.contentHash,
+              rawObjectKey,
+              normalizedText: result.normalizedText,
+              idempotencyKey,
+              createdAt: result.fetchedAt,
+            })
+            .onConflictDoNothing({ target: sourceSnapshots.idempotencyKey })
+            .returning({ id: sourceSnapshots.id });
+
+          const insertedRow = inserted[0];
+          if (!insertedRow) {
+            const [winner] = await tx
+              .select({ id: sourceSnapshots.id })
+              .from(sourceSnapshots)
+              .where(eq(sourceSnapshots.idempotencyKey, idempotencyKey))
+              .limit(1);
+            await tx
+              .update(monitorJobs)
+              .set({
+                lastRunId: context.jobRunId,
+                lastRunAt: result.fetchedAt,
+                updatedAt: result.fetchedAt,
+              })
+              .where(eq(monitorJobs.id, row.monitorJobId));
+            return { duplicate: true, snapshotId: winner?.id ?? null };
+          }
+
+          await tx
+            .update(sources)
+            .set({
+              lastCheckedAt: result.fetchedAt,
+              lastSuccessAt: result.fetchedAt,
+              updatedAt: result.fetchedAt,
+            })
+            .where(eq(sources.id, row.sourceId));
+          await tx
+            .update(monitorJobs)
+            .set({
+              lastRunId: context.jobRunId,
+              lastRunAt: result.fetchedAt,
+              updatedAt: result.fetchedAt,
+            })
+            .where(eq(monitorJobs.id, row.monitorJobId));
+          return { duplicate: false, snapshotId: insertedRow.id };
+        });
+
+        if (persisted.duplicate) {
+          return {
+            stats: {
+              sourceId: row.sourceId,
+              monitorJobId: row.monitorJobId,
+              duplicate: true,
+              ...(persisted.snapshotId ? { snapshotId: persisted.snapshotId } : {}),
+              rawObjectKey,
+            } satisfies SourceMonitorStats,
+          };
+        }
+        return {
+          stats: {
+            sourceId: row.sourceId,
+            monitorJobId: row.monitorJobId,
+            duplicate: false,
+            ...(persisted.snapshotId ? { snapshotId: persisted.snapshotId } : {}),
+            adapter: result.adapter,
+            httpStatus: result.httpStatus,
+            contentHash: result.contentHash,
+            rawObjectKey,
+            bytes: result.rawBody.byteLength,
+            notModified: result.notModified,
+          } satisfies SourceMonitorStats,
+        };
+      } catch (error) {
+        await recordAttemptWithoutSnapshot({
+          monitorJobId: row.monitorJobId,
+          sourceId: row.sourceId,
+          jobRunId: context.jobRunId,
+          at: runtime.now(),
+        });
+        throw error;
+      }
+    },
+  };
+}

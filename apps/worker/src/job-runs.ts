@@ -21,6 +21,7 @@ export interface StartedJobRun {
 export interface CompleteJobRunInput {
   readonly id: string;
   readonly stats: Record<string, unknown>;
+  readonly status?: "ok" | "skipped";
   readonly finishedAt?: Date;
 }
 
@@ -65,7 +66,7 @@ export async function completeJobRun(client: DbClient, input: CompleteJobRunInpu
   await client.db
     .update(jobRuns)
     .set({
-      status: "ok",
+      status: input.status ?? "ok",
       finishedAt,
       stats: input.stats,
       error: null,

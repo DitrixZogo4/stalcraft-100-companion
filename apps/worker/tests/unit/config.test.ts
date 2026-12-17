@@ -3,6 +3,7 @@ import {
   DEFAULT_PG_BOSS_SCHEMA,
   DEFAULT_SHUTDOWN_TIMEOUT_MS,
   DEFAULT_WORKER_CONCURRENCY,
+  loadS3Config,
   loadWorkerConfig,
   MAX_PG_BOSS_SCHEMA_BYTES,
 } from "../../src/config.ts";
@@ -32,6 +33,7 @@ describe("loadWorkerConfig", () => {
       smokeJobEnabled: false,
       concurrency: DEFAULT_WORKER_CONCURRENCY,
       shutdownTimeoutMs: DEFAULT_SHUTDOWN_TIMEOUT_MS,
+      s3: null,
     });
 
     const explicit = loadWorkerConfig({
@@ -47,6 +49,7 @@ describe("loadWorkerConfig", () => {
       smokeJobEnabled: true,
       concurrency: 3,
       shutdownTimeoutMs: 2500,
+      s3: null,
     });
 
     expect(
@@ -118,6 +121,77 @@ describe("loadWorkerConfig", () => {
       } catch (error) {
         expect(String(error)).toMatch(/WORKER_PG_BOSS_SCHEMA/);
         expect(String(error)).not.toContain("super-secret");
+      }
+    }
+  });
+
+  it("returns null S3 config when S3_* variables are absent", () => {
+    expect(loadS3Config({})).toBeNull();
+    expect(loadWorkerConfig({ DATABASE_URL: VALID_URL }).s3).toBeNull();
+  });
+
+  it("parses S3/MinIO settings with defaults and explicit flags", () => {
+    const defaults = loadS3Config({
+      S3_ENDPOINT: "http://minio:9000/",
+      S3_BUCKET: "stalcraft-snapshots",
+      S3_ACCESS_KEY_ID: "access-key",
+      S3_SECRET_ACCESS_KEY: "very-secret-s3-key",
+    });
+    expect(defaults).toEqual({
+      endpoint: "http://minio:9000",
+      region: "us-east-1",
+      bucket: "stalcraft-snapshots",
+      accessKeyId: "access-key",
+      secretAccessKey: "very-secret-s3-key",
+      forcePathStyle: true,
+      timeoutMs: 15_000,
+    });
+
+    const explicit = loadS3Config({
+      S3_ENDPOINT: "https://s3.example.test/base/",
+      S3_REGION: "eu-central-1",
+      S3_BUCKET: "snapshots-bucket",
+      S3_ACCESS_KEY_ID: "access-key",
+      S3_SECRET_ACCESS_KEY: "very-secret-s3-key",
+      S3_FORCE_PATH_STYLE: "false",
+      S3_TIMEOUT_MS: "2500",
+    });
+    expect(explicit).toMatchObject({
+      endpoint: "https://s3.example.test/base",
+      region: "eu-central-1",
+      forcePathStyle: false,
+      timeoutMs: 2500,
+    });
+  });
+
+  it("rejects partial or invalid S3 settings without echoing secrets", () => {
+    const secret = "very-secret-s3-key";
+    const base = {
+      S3_ENDPOINT: "http://minio:9000",
+      S3_BUCKET: "stalcraft-snapshots",
+      S3_ACCESS_KEY_ID: "access-key",
+      S3_SECRET_ACCESS_KEY: secret,
+    };
+    const cases: Array<[Record<string, string>, RegExp]> = [
+      [{ S3_ENDPOINT: base.S3_ENDPOINT }, /S3_BUCKET/],
+      [{ S3_BUCKET: base.S3_BUCKET }, /S3_ENDPOINT/],
+      [{ ...base, S3_ENDPOINT: "ftp://minio:9000" }, /S3_ENDPOINT/],
+      [{ ...base, S3_ENDPOINT: "http://user:pass@minio:9000" }, /credentials/],
+      [{ ...base, S3_ENDPOINT: "not a url" }, /S3_ENDPOINT/],
+      [{ ...base, S3_BUCKET: "Bad_Bucket" }, /S3_BUCKET/],
+      [{ ...base, S3_REGION: "Bad Region!" }, /S3_REGION/],
+      [{ ...base, S3_FORCE_PATH_STYLE: "maybe" }, /S3_FORCE_PATH_STYLE/],
+      [{ ...base, S3_TIMEOUT_MS: "100" }, /S3_TIMEOUT_MS/],
+      [{ ...base, S3_ACCESS_KEY_ID: "" }, /S3_ACCESS_KEY_ID/],
+      [{ ...base, S3_SECRET_ACCESS_KEY: "" }, /S3_SECRET_ACCESS_KEY/],
+    ];
+    for (const [env, pattern] of cases) {
+      try {
+        loadS3Config(env);
+        throw new Error("expected failure");
+      } catch (error) {
+        expect(String(error)).toMatch(pattern);
+        expect(String(error)).not.toContain(secret);
       }
     }
   });
