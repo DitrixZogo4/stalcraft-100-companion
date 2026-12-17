@@ -172,6 +172,132 @@ describe("sanitizeMonitoringError (unit)", () => {
     expect(result?.length).toBe(MAX_MONITORING_ERROR_LENGTH);
     expect(result?.endsWith("…")).toBe(true);
   });
+
+  it("masks non-standard Authorization and Proxy-Authorization header values entirely", () => {
+    const raw = [
+      "Authorization: Token token_secret_111",
+      "authorization: ApiKey apikey_secret_222",
+      'AUTHORIZATION = Digest username="digest_secret_333", nonce="digest_nonce_444"',
+      "Proxy-Authorization: CustomScheme proxy_secret_555",
+      "Authorization : Token spaced_secret_666",
+      'Authorization="Token equals_secret_777"',
+      'Authorization: "Token quoted_secret_888"',
+      "Authorization: 'Bearer bearer_secret_999'",
+      "Authorization: Basic basic_secret_000",
+      "Proxy-Authorization: Basic proxy_basic_secret_001",
+      '{"Authorization":"Token json_secret_aaa","Proxy-Authorization":"ApiKey json_secret_bbb"}',
+    ].join("\n");
+    const result = sanitizeMonitoringError(raw);
+    expect(result).not.toBeNull();
+    if (!result) return;
+    for (const forbidden of [
+      "token_secret_111",
+      "apikey_secret_222",
+      "digest_secret_333",
+      "digest_nonce_444",
+      "proxy_secret_555",
+      "spaced_secret_666",
+      "equals_secret_777",
+      "quoted_secret_888",
+      "bearer_secret_999",
+      "basic_secret_000",
+      "proxy_basic_secret_001",
+      "json_secret_aaa",
+      "json_secret_bbb",
+      "Token token_secret_111",
+      "ApiKey apikey_secret_222",
+    ]) {
+      expect(result).not.toContain(forbidden);
+    }
+    expect(result).toContain("Authorization: ***");
+    expect(result).toContain("authorization: ***");
+    expect(result).toContain("AUTHORIZATION = ***");
+    expect(result).toContain("Proxy-Authorization: ***");
+    expect(result).toContain("Authorization : ***");
+    expect(result).toContain('Authorization="***"');
+    expect(result).toContain("Bearer ***");
+    expect(result).toContain("Basic ***");
+  });
+
+  it("masks credentials in URLs of any scheme while keeping safe URL parts", () => {
+    const raw = [
+      "https://url_user:url_pass@example.invalid/feed?page=2",
+      "http://plain_user:plain_pass@example.invalid/feed",
+      "redis://redis_user:redis_pass@cache.internal:6379/0",
+      "postgresql://pg_user:pg_pass@db.internal:5432/prod",
+      "https://only_user@example.invalid/profile",
+      "https://:only_pass@example.invalid/profile",
+      "https://user_only:@example.invalid/profile",
+      "email user@example.invalid and https://example.invalid/feed?email=user@example.invalid",
+    ].join(" | ");
+    const result = sanitizeMonitoringError(raw);
+    expect(result).not.toBeNull();
+    if (!result) return;
+    for (const forbidden of [
+      "url_user",
+      "url_pass",
+      "plain_user",
+      "plain_pass",
+      "redis_user",
+      "redis_pass",
+      "pg_user",
+      "pg_pass",
+      "db.internal",
+      "only_user",
+      "only_pass",
+      "user_only",
+    ]) {
+      expect(result).not.toContain(forbidden);
+    }
+    expect(result).toContain("https://***@example.invalid/feed?page=2");
+    expect(result).toContain("http://***@example.invalid/feed");
+    expect(result).toContain("redis://***@cache.internal:6379/0");
+    expect(result).toContain("postgresql://***");
+    expect(result).toContain("https://***@example.invalid/profile");
+    expect(result).toContain(
+      "email user@example.invalid and https://example.invalid/feed?email=user@example.invalid",
+    );
+  });
+
+  it("keeps masking Bearer, Basic, query secrets and JSON stack fields", () => {
+    const raw = [
+      "Authorization: Bearer bearer.secret.value",
+      "Authorization: Basic dXNlcjpwYXNz",
+      "GET https://example.invalid/feed?token=query_secret_123&page=2",
+      '{"stack":"Error: boom\\n    at leak (file:///app/x.ts:1:1)","message":"ok"}',
+    ].join(" | ");
+    const result = sanitizeMonitoringError(raw);
+    expect(result).not.toBeNull();
+    if (!result) return;
+    for (const forbidden of [
+      "bearer.secret.value",
+      "dXNlcjpwYXNz",
+      "query_secret_123",
+      "at leak",
+      "file:///app/x.ts",
+    ]) {
+      expect(result).not.toContain(forbidden);
+    }
+    expect(result).toContain("Bearer ***");
+    expect(result).toContain("Basic ***");
+    expect(result).toContain("token=***");
+    expect(result).toContain("page=2");
+    expect(result).toContain('"stack":"***"');
+  });
+
+  it("bounds long sanitized errors that contain auth headers and URL credentials", () => {
+    const token = `tok_${"a".repeat(40)}`;
+    const raw = `https://long_user:long_pass@example.invalid/path | Authorization: Token ${token} | ${"x".repeat(800)}`;
+    const result = sanitizeMonitoringError(raw);
+    expect(result).not.toBeNull();
+    if (!result) return;
+    expect(result.length).toBeLessThanOrEqual(MAX_MONITORING_ERROR_LENGTH);
+    expect(result.endsWith("…")).toBe(true);
+    expect(result).not.toContain("long_user");
+    expect(result).not.toContain("long_pass");
+    expect(result).not.toContain(token);
+    expect(result).toContain("https://***@example.invalid/path");
+  });
 });
 
 describe("sanitizeQueueJobId (unit)", () => {

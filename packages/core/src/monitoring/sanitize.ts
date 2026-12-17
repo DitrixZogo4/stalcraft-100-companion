@@ -30,8 +30,23 @@ const UNQUOTED_SECRET_PATTERN = new RegExp(
 const QUERY_SECRET_PATTERN = new RegExp(`([?&]${SENSITIVE_KEY_PATTERN}=)[^&\\s#]+`, "gi");
 
 const CONNECTION_STRING_PATTERN = /(postgres(?:ql)?:\/\/)[^\s"'<>]+/gi;
+const URL_USERINFO_PATTERN = /\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/?#@"'<>]+)@/g;
+const AUTH_HEADER_PATTERN =
+  /\b((?:[A-Za-z0-9]+-)*Authorization)([ \t]*[:=][ \t]*)((?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\r\n|;}\]]+))/gi;
 const AUTH_SCHEME_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=%-]+/gi;
 const JSON_STACK_PATTERN = /"stack"\s*:\s*"(?:\\.|[^"\\])*"/gi;
+
+function maskAuthorizationHeaderValue(rawValue: string): string {
+  const trimmed = rawValue.trim();
+  const quoted = /^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/.exec(trimmed);
+  const quote = quoted ? quoted[0][0] : "";
+  const inner = quoted ? trimmed.slice(1, -1) : trimmed;
+  const scheme = /^(Bearer|Basic)\b/i.exec(inner);
+  if (scheme) {
+    return `${quote}${scheme[1]} ***${quote}`;
+  }
+  return `${quote}***${quote}`;
+}
 
 function stripStackFrames(raw: string): string {
   const lines = raw.replace(/\r\n?/g, "\n").split("\n");
@@ -57,7 +72,8 @@ function stripStackFrames(raw: string): string {
 /**
  * Returns a bounded, single-line, secret-free description of a job error, or
  * `null` when there is no usable message left. Stack frames, connection
- * strings, bearer/basic tokens and secret-like key/value pairs are removed.
+ * strings, URL credentials, authorization header values and secret-like
+ * key/value pairs are removed.
  */
 export function sanitizeMonitoringError(error: unknown): string | null {
   if (typeof error !== "string") {
@@ -66,7 +82,13 @@ export function sanitizeMonitoringError(error: unknown): string | null {
   const normalized = error.replace(/\r\n?/g, "\n").replace(JSON_STACK_PATTERN, '"stack":"***"');
   const raw = stripStackFrames(normalized).slice(0, MAX_RAW_ERROR_LENGTH);
   const sanitized = raw
+    .replace(URL_USERINFO_PATTERN, "$1***@")
     .replace(CONNECTION_STRING_PATTERN, "$1***")
+    .replace(
+      AUTH_HEADER_PATTERN,
+      (_match, header: string, separator: string, value: string) =>
+        `${header}${separator}${maskAuthorizationHeaderValue(value)}`,
+    )
     .replace(AUTH_SCHEME_PATTERN, "$1 ***")
     .replace(
       QUOTED_SECRET_PATTERN,
