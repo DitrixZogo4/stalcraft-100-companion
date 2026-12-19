@@ -6,7 +6,13 @@ import {
   SESSION_COOKIE_NAME,
 } from "@stalcraft/shared";
 import { logAuthEvent, revokeSessionByToken } from "@stalcraft/core";
-import { clearSessionCookieOptions, getDb, isCsrfTokenValid, isSameOrigin } from "@/lib/auth";
+import {
+  AUTH_NO_STORE_HEADERS,
+  clearSessionCookieOptions,
+  getDb,
+  isCsrfTokenValid,
+  isSameOrigin,
+} from "@/lib/auth";
 
 async function parseLogoutBody(
   request: NextRequest,
@@ -47,21 +53,30 @@ async function parseLogoutBody(
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const body = await parseLogoutBody(request);
   if (!body) {
-    return NextResponse.json({ error: "invalid_request" }, { status: 400 });
+    return NextResponse.json(
+      { error: "invalid_request" },
+      { status: 400, headers: AUTH_NO_STORE_HEADERS },
+    );
   }
   if (!isSameOrigin(request) || !isCsrfTokenValid(body.csrfToken)) {
     if (body.isJson) {
-      return NextResponse.json({ error: "csrf" }, { status: 403 });
+      return NextResponse.json({ error: "csrf" }, { status: 403, headers: AUTH_NO_STORE_HEADERS });
     }
-    return new NextResponse("Forbidden", { status: 403 });
+    return new NextResponse("Forbidden", { status: 403, headers: AUTH_NO_STORE_HEADERS });
   }
 
   const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
   if (!token) {
     if (body.isJson) {
-      return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+      return NextResponse.json(
+        { error: "unauthorized" },
+        { status: 401, headers: AUTH_NO_STORE_HEADERS },
+      );
     }
-    return NextResponse.redirect(new URL(LOGIN_PATH, request.url), 303);
+    return NextResponse.redirect(new URL(LOGIN_PATH, request.url), {
+      status: 303,
+      headers: AUTH_NO_STORE_HEADERS,
+    });
   }
 
   try {
@@ -71,12 +86,18 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
   } catch {
     console.error(JSON.stringify({ service: "stalcraft-web", event: "logout_route_error" }));
-    return NextResponse.json({ error: "internal" }, { status: 500 });
+    return NextResponse.json(
+      { error: "internal" },
+      { status: 500, headers: AUTH_NO_STORE_HEADERS },
+    );
   }
 
   const response = body.isJson
-    ? NextResponse.json({ ok: true }, { status: 200 })
-    : NextResponse.redirect(new URL(LOGIN_PATH, request.url), 303);
+    ? NextResponse.json({ ok: true }, { status: 200, headers: AUTH_NO_STORE_HEADERS })
+    : NextResponse.redirect(new URL(LOGIN_PATH, request.url), {
+        status: 303,
+        headers: AUTH_NO_STORE_HEADERS,
+      });
   response.cookies.set(SESSION_COOKIE_NAME, "", clearSessionCookieOptions());
   return response;
 }
