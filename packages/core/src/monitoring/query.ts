@@ -167,7 +167,31 @@ export function defaultMonitoringJobRunsQuery(): MonitoringJobRunsQuery {
 type TimestampValue = Date | string;
 
 function toIso(value: TimestampValue): string {
-  return new Date(value).toISOString();
+  // `pg` already returns `Date` for timestamptz; avoid re-wrapping it.
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+const TIME_ZONE_CACHE_LIMIT = 256;
+const timeZoneValidityCache = new Map<string, boolean>();
+
+function isValidTimeZone(value: string): boolean {
+  const cached = timeZoneValidityCache.get(value);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let valid: boolean;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value }).format(new Date(0));
+    valid = true;
+  } catch {
+    valid = false;
+  }
+  // Bounded cache: only a handful of distinct valid timezones is expected, and
+  // building an Intl.DateTimeFormat is expensive relative to the whole mapping.
+  if (timeZoneValidityCache.size < TIME_ZONE_CACHE_LIMIT) {
+    timeZoneValidityCache.set(value, valid);
+  }
+  return valid;
 }
 
 function sanitizeTimeZone(value: unknown): string | null {
@@ -178,12 +202,7 @@ function sanitizeTimeZone(value: unknown): string | null {
   if (trimmed.length === 0 || trimmed.length > 64) {
     return null;
   }
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: trimmed }).format(new Date(0));
-    return trimmed;
-  } catch {
-    return null;
-  }
+  return isValidTimeZone(trimmed) ? trimmed : null;
 }
 
 interface RunFieldsRow {
@@ -289,15 +308,8 @@ interface MonitorJobRow {
   readonly last_run_stats: unknown;
 }
 
-interface SourceRunRow {
+interface SourceErrorRow {
   readonly source_id: string;
-  readonly lr_id: string | null;
-  readonly lr_job_type: JobType | null;
-  readonly lr_status: JobRunStatus | null;
-  readonly lr_started_at: TimestampValue | null;
-  readonly lr_finished_at: TimestampValue | null;
-  readonly lr_error: string | null;
-  readonly lr_stats: unknown;
   readonly le_id: string | null;
   readonly le_job_type: JobType | null;
   readonly le_started_at: TimestampValue | null;
@@ -306,102 +318,103 @@ interface SourceRunRow {
   readonly le_monitor_job_id: string | null;
 }
 
+function isNewerRun(candidate: MonitoringRunSummary, current: MonitoringRunSummary): boolean {
+  if (candidate.startedAt !== current.startedAt) {
+    return candidate.startedAt > current.startedAt;
+  }
+  return candidate.id > current.id;
+}
+
 /**
  * Read-only overview of all sources, their monitor schedules and latest runs.
  * Uses a constant number of SQL queries (no N+1); raw `fetch_config`,
  * source URLs, monitor `config` and raw `stats`/`error` are never returned.
+ * The independent queries run concurrently; a source's latest run is the
+ * newest `lastRun` among its monitor jobs (each job's latest run is selected
+ * by `started_at DESC, id DESC`), and the latest error per source is selected
+ * in PostgreSQL with `DISTINCT ON (source_id)`.
  */
 export async function getMonitoringOverview(
   client: DbClient,
   options: MonitoringQueryOptions = {},
 ): Promise<MonitoringOverview> {
   const now = options.now ?? new Date();
-  const summary = await getMonitoringSummary(client, { now });
-
-  const sourceResult = await client.pool.query<SourceRow>(
-    `select s.id,
-            s.code,
-            s.title,
-            s.source_type,
-            s.tier,
-            s.is_active,
-            (s.source_type = 'owner_observation'
-              or lower(coalesce(s.fetch_config->>'manual', 'false')) = 'true') as is_manual,
-            s.last_checked_at,
-            s.last_success_at
-       from sources s
-      order by lower(s.title) asc, s.id asc`,
-  );
-
-  const jobResult = await client.pool.query<MonitorJobRow>(
-    `select mj.id,
-            mj.source_id,
-            mj.schedule_cron,
-            mj.is_enabled,
-            case
-              when jsonb_typeof(mj.config->'timezone') = 'string'
-                then left(mj.config->>'timezone', 64)
-              else null
-            end as timezone,
-            (s.source_type = 'owner_observation'
-              or lower(coalesce(s.fetch_config->>'manual', 'false')) = 'true'
-              or lower(coalesce(mj.config->>'manual', 'false')) = 'true') as is_manual,
-            mj.last_run_at,
-            mj.next_run_at,
-            lr.id as last_run_id,
-            lr.job_type as last_run_job_type,
-            lr.status as last_run_status,
-            lr.started_at as last_run_started_at,
-            lr.finished_at as last_run_finished_at,
-            lr.error as last_run_error,
-            lr.stats as last_run_stats
-       from monitor_jobs mj
-       join sources s on s.id = mj.source_id
-       left join lateral (
-         select jr.id, jr.job_type, jr.status, jr.started_at, jr.finished_at, jr.error, jr.stats
-           from job_runs jr
-          where jr.monitor_job_id = mj.id
-          order by jr.started_at desc, jr.id desc
-          limit 1
-       ) lr on true
-      order by mj.source_id asc, mj.created_at asc, mj.id asc`,
-  );
-
-  const runResult = await client.pool.query<SourceRunRow>(
-    `select s.id as source_id,
-            lr.id as lr_id,
-            lr.job_type as lr_job_type,
-            lr.status as lr_status,
-            lr.started_at as lr_started_at,
-            lr.finished_at as lr_finished_at,
-            lr.error as lr_error,
-            lr.stats as lr_stats,
-            le.id as le_id,
-            le.job_type as le_job_type,
-            le.started_at as le_started_at,
-            le.finished_at as le_finished_at,
-            le.error as le_error,
-            le.monitor_job_id as le_monitor_job_id
-       from sources s
-       left join lateral (
-         select jr.id, jr.job_type, jr.status, jr.started_at, jr.finished_at, jr.error, jr.stats
-           from job_runs jr
-           join monitor_jobs mj on mj.id = jr.monitor_job_id
-          where mj.source_id = s.id
-          order by jr.started_at desc, jr.id desc
-          limit 1
-       ) lr on true
-       left join lateral (
-         select jr.id, jr.job_type, jr.started_at, jr.finished_at, jr.error, jr.monitor_job_id
-           from job_runs jr
-           join monitor_jobs mj on mj.id = jr.monitor_job_id
-          where mj.source_id = s.id and jr.status = 'error'
-          order by jr.started_at desc, jr.id desc
-          limit 1
-       ) le on true`,
-  );
+  const [summary, sourceResult, jobResult, errorResult] = await Promise.all([
+    getMonitoringSummary(client, { now }),
+    client.pool.query<SourceRow>(
+      `select s.id,
+              s.code,
+              s.title,
+              s.source_type,
+              s.tier,
+              s.is_active,
+              (s.source_type = 'owner_observation'
+                or lower(coalesce(s.fetch_config->>'manual', 'false')) = 'true') as is_manual,
+              s.last_checked_at,
+              s.last_success_at
+         from sources s
+        order by lower(s.title) asc, s.id asc`,
+    ),
+    client.pool.query<MonitorJobRow>(
+      `select mj.id,
+              mj.source_id,
+              mj.schedule_cron,
+              mj.is_enabled,
+              case
+                when jsonb_typeof(mj.config->'timezone') = 'string'
+                  then left(mj.config->>'timezone', 64)
+                else null
+              end as timezone,
+              (s.source_type = 'owner_observation'
+                or lower(coalesce(s.fetch_config->>'manual', 'false')) = 'true'
+                or lower(coalesce(mj.config->>'manual', 'false')) = 'true') as is_manual,
+              mj.last_run_at,
+              mj.next_run_at,
+              lr.id as last_run_id,
+              lr.job_type as last_run_job_type,
+              lr.status as last_run_status,
+              lr.started_at as last_run_started_at,
+              lr.finished_at as last_run_finished_at,
+              lr.error as last_run_error,
+              lr.stats as last_run_stats
+         from monitor_jobs mj
+         join sources s on s.id = mj.source_id
+         left join lateral (
+           select jr.id, jr.job_type, jr.status, jr.started_at, jr.finished_at, jr.error, jr.stats
+             from job_runs jr
+            where jr.monitor_job_id = mj.id
+            order by jr.started_at desc nulls last, jr.id desc nulls last
+            limit 1
+         ) lr on true
+        order by mj.source_id asc, mj.created_at asc, mj.id asc`,
+    ),
+    client.pool.query<SourceErrorRow>(
+      `select e.source_id,
+              e.id as le_id,
+              e.job_type as le_job_type,
+              e.started_at as le_started_at,
+              e.finished_at as le_finished_at,
+              e.error as le_error,
+              e.monitor_job_id as le_monitor_job_id
+         from (
+           select distinct on (mj.source_id)
+                  mj.source_id,
+                  jr.id,
+                  jr.job_type,
+                  jr.started_at,
+                  jr.finished_at,
+                  jr.error,
+                  jr.monitor_job_id
+             from job_runs jr
+             join monitor_jobs mj on mj.id = jr.monitor_job_id
+            where jr.status = 'error'
+            order by mj.source_id asc, jr.started_at desc nulls last, jr.id desc nulls last
+         ) e`,
+    ),
+  ]);
 
   const jobsBySource = new Map<string, MonitoringMonitorJob[]>();
+  const latestRunBySource = new Map<string, MonitoringRunSummary>();
   for (const row of jobResult.rows) {
     let lastRun: MonitoringRunSummary | null = null;
     if (
@@ -419,6 +432,10 @@ export async function getMonitoringOverview(
         error: row.last_run_error,
         stats: row.last_run_stats,
       });
+      const currentLatest = latestRunBySource.get(row.source_id);
+      if (currentLatest === undefined || isNewerRun(lastRun, currentLatest)) {
+        latestRunBySource.set(row.source_id, lastRun);
+      }
     }
     const job: MonitoringMonitorJob = {
       id: row.id,
@@ -439,59 +456,34 @@ export async function getMonitoringOverview(
     }
   }
 
-  const latestBySource = new Map<
-    string,
-    { lastRun: MonitoringRunSummary | null; lastError: MonitoringSourceLastError | null }
-  >();
-  for (const row of runResult.rows) {
-    let lastRun: MonitoringRunSummary | null = null;
-    if (
-      row.lr_id !== null &&
-      row.lr_job_type !== null &&
-      row.lr_status !== null &&
-      row.lr_started_at !== null
-    ) {
-      lastRun = mapRunSummary({
-        id: row.lr_id,
-        job_type: row.lr_job_type,
-        status: row.lr_status,
-        started_at: row.lr_started_at,
-        finished_at: row.lr_finished_at,
-        error: row.lr_error,
-        stats: row.lr_stats,
-      });
-    }
-    let lastError: MonitoringSourceLastError | null = null;
+  const lastErrorBySource = new Map<string, MonitoringSourceLastError>();
+  for (const row of errorResult.rows) {
     if (row.le_id !== null && row.le_job_type !== null && row.le_started_at !== null) {
-      lastError = {
+      lastErrorBySource.set(row.source_id, {
         id: row.le_id,
         jobType: row.le_job_type,
         startedAt: toIso(row.le_started_at),
         finishedAt: row.le_finished_at === null ? null : toIso(row.le_finished_at),
         monitorJobId: row.le_monitor_job_id,
         error: sanitizeMonitoringError(row.le_error),
-      };
+      });
     }
-    latestBySource.set(row.source_id, { lastRun, lastError });
   }
 
-  const sources: MonitoringSourceOverview[] = sourceResult.rows.map((row) => {
-    const latest = latestBySource.get(row.id);
-    return {
-      id: row.id,
-      code: row.code,
-      title: row.title,
-      sourceType: row.source_type,
-      tier: Number(row.tier),
-      isActive: row.is_active,
-      isManual: row.is_manual,
-      lastCheckedAt: row.last_checked_at === null ? null : toIso(row.last_checked_at),
-      lastSuccessAt: row.last_success_at === null ? null : toIso(row.last_success_at),
-      lastRun: latest?.lastRun ?? null,
-      lastError: latest?.lastError ?? null,
-      monitorJobs: jobsBySource.get(row.id) ?? [],
-    };
-  });
+  const sources: MonitoringSourceOverview[] = sourceResult.rows.map((row) => ({
+    id: row.id,
+    code: row.code,
+    title: row.title,
+    sourceType: row.source_type,
+    tier: Number(row.tier),
+    isActive: row.is_active,
+    isManual: row.is_manual,
+    lastCheckedAt: row.last_checked_at === null ? null : toIso(row.last_checked_at),
+    lastSuccessAt: row.last_success_at === null ? null : toIso(row.last_success_at),
+    lastRun: latestRunBySource.get(row.id) ?? null,
+    lastError: lastErrorBySource.get(row.id) ?? null,
+    monitorJobs: jobsBySource.get(row.id) ?? [],
+  }));
 
   return { generatedAt: now.toISOString(), summary, sources };
 }
@@ -544,11 +536,14 @@ export async function getMonitoringJobRuns(
     conditions.push(`jr.started_at < $${params.length}`);
   }
   const where = conditions.length > 0 ? `where ${conditions.join(" and ")}` : "";
+  // Only the source filter needs `monitor_jobs`; `count(*)` over a left join
+  // on the `monitor_jobs` primary key returns the same total as over `job_runs`.
+  const hasSourceFilter = query.sourceId !== null;
 
   const countResult = await client.pool.query<{ total: number }>(
     `select count(*)::int as total
        from job_runs jr
-       left join monitor_jobs mj on mj.id = jr.monitor_job_id
+       ${hasSourceFilter ? "left join monitor_jobs mj on mj.id = jr.monitor_job_id" : ""}
        ${where}`,
     params,
   );
@@ -558,6 +553,9 @@ export async function getMonitoringJobRuns(
   const rowParams = [...params, query.pageSize, offset];
   const limitPlaceholder = `$${rowParams.length - 1}`;
   const offsetPlaceholder = `$${rowParams.length}`;
+  // Top-N page ids are selected (and ordered) before joining the small
+  // `monitor_jobs`/`sources` lookup tables, so deep OFFSET does not join or
+  // sort the whole history.
   const rowsResult = await client.pool.query<JobRunRow>(
     `select jr.id,
             jr.job_type,
@@ -571,12 +569,25 @@ export async function getMonitoringJobRuns(
             mj.source_id,
             s.code as source_code,
             s.title as source_title
-       from job_runs jr
+       from (
+         select jr.id,
+                jr.job_type,
+                jr.status,
+                jr.monitor_job_id,
+                jr.queue_job_id,
+                jr.started_at,
+                jr.finished_at,
+                jr.stats,
+                jr.error
+           from job_runs jr
+           ${hasSourceFilter ? "join monitor_jobs mj on mj.id = jr.monitor_job_id" : ""}
+           ${where}
+          order by jr.started_at desc nulls last, jr.id desc nulls last
+          limit ${limitPlaceholder} offset ${offsetPlaceholder}
+       ) jr
        left join monitor_jobs mj on mj.id = jr.monitor_job_id
        left join sources s on s.id = mj.source_id
-       ${where}
-      order by jr.started_at desc, jr.id desc
-      limit ${limitPlaceholder} offset ${offsetPlaceholder}`,
+      order by jr.started_at desc nulls last, jr.id desc nulls last`,
     rowParams,
   );
 

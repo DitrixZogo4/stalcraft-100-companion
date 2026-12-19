@@ -68,5 +68,6 @@ export const jobRuns = pgTable(
     index("job_runs_job_type_started_at_idx").on(t.jobType, t.startedAt.desc()),
     index("job_runs_monitor_job_id_started_at_idx").on(t.monitorJobId, t.startedAt.desc()),
     index("job_runs_status_idx").on(t.status),
+    index("job_runs_started_at_id_idx").on(t.startedAt.desc(), t.id.desc()),
   ],
 );

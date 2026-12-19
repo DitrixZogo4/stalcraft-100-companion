@@ -1467,9 +1467,11 @@ describe("database integrity on real PostgreSQL 18", () => {
       expect(names).toContain("job_runs_job_type_started_at_idx");
       expect(names).toContain("job_runs_monitor_job_id_started_at_idx");
       expect(names).toContain("job_runs_status_idx");
+      expect(names).toContain("job_runs_started_at_id_idx");
       const byName = new Map(indexes.map((row) => [row.indexname, row.indexdef]));
       expect(byName.get("job_runs_job_type_started_at_idx")).toMatch(/started_at.*DESC/);
       expect(byName.get("job_runs_monitor_job_id_started_at_idx")).toMatch(/started_at.*DESC/);
+      expect(byName.get("job_runs_started_at_id_idx")).toMatch(/started_at.*DESC.*id.*DESC/);
 
       const enumLabels = await q<{ typname: string; labels: string[] }>(
         `select t.typname, array_agg(e.enumlabel::text order by e.enumsortorder) as labels
