@@ -54,6 +54,19 @@ export default async function HomePage() {
       </section>
 
       <section className="info-card">
+        <h2>Реестр источников</h2>
+        <p>
+          Приватный CRUD источников владельца: карточки, редактирование, деактивация и история
+          снимков. Источники не удаляются физически, а снимки остаются неизменяемыми (append-only).
+        </p>
+        <p>
+          <Link className="button-link" href="/sources">
+            Открыть реестр источников
+          </Link>
+        </p>
+      </section>
+
+      <section className="info-card">
         <h2>Владелец</h2>
         <p>
           Вы вошли как {session.account.displayName} ({session.account.email}).

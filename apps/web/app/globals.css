@@ -755,3 +755,311 @@ body {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Sources registry (/sources) */
+.sources-toolbar {
+  margin-top: 1rem !important;
+}
+
+.sources-table {
+  min-width: 62rem;
+}
+
+.sources-table td {
+  overflow-wrap: anywhere;
+}
+
+.source-url {
+  font-size: 0.82rem;
+  color: #b6c4d3;
+  overflow-wrap: anywhere;
+}
+
+.protected-cell {
+  margin-top: 0.35rem;
+}
+
+.empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.75rem !important;
+}
+
+.source-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  margin-top: 0.75rem;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+  gap: 0.85rem 1rem;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.form-field-wide {
+  grid-column: 1 / -1;
+}
+
+.form-field label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.form-field input,
+.form-field select,
+.form-field textarea {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid #2a3644;
+  border-radius: 0.45rem;
+  background: #0b0f14;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.form-field input:focus-visible,
+.form-field select:focus-visible,
+.form-field textarea:focus-visible,
+.source-form button:focus-visible,
+.filter-form button:focus-visible,
+.filter-form input:focus-visible,
+.filter-form select:focus-visible,
+.sources-page a:focus-visible,
+.sources-page button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+.form-field textarea {
+  resize: vertical;
+}
+
+.code-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+  font-size: 0.82rem !important;
+  line-height: 1.5;
+}
+
+.form-hint {
+  margin: 0 !important;
+  font-size: 0.78rem;
+  line-height: 1.5 !important;
+  color: #8a9bab !important;
+}
+
+.form-field .form-hint code,
+.form-hint code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  color: #cbd5e1;
+}
+
+.form-error p {
+  margin: 0;
+  color: inherit;
+}
+
+.form-issues {
+  margin: 0.45rem 0 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 0.84rem;
+}
+
+.form-success {
+  margin: 0 !important;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid #14532d;
+  border-radius: 0.5rem;
+  background: #0f291a;
+  color: #86efac !important;
+  font-size: 0.88rem;
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.form-actions button,
+.status-toggle button {
+  padding: 0.55rem 0.9rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: #3b82f6;
+  color: #ffffff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.form-actions button:hover,
+.status-toggle button:hover {
+  background: #2563eb;
+}
+
+.form-actions button:disabled,
+.status-toggle button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.form-actions button.button-danger,
+.status-toggle button.button-danger,
+.button-danger {
+  border: 1px solid #7f1d1d;
+  background: #2a1215;
+  color: #fca5a5;
+}
+
+.form-actions button.button-danger:hover,
+.status-toggle button.button-danger:hover,
+.button-danger:hover {
+  border-color: #ef4444;
+  background: #7f1d1d;
+  color: #ffffff;
+}
+
+.form-actions button.button-secondary,
+.status-toggle button.button-secondary {
+  border: 1px solid #2a3644;
+  background: transparent;
+  color: #cbd5e1;
+}
+
+.form-actions button.button-secondary:hover,
+.status-toggle button.button-secondary:hover {
+  border-color: #3b82f6;
+  background: transparent;
+  color: #ffffff;
+}
+
+.status-toggle {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+
+.inline-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.8rem 0.95rem;
+  border: 1px solid #78350f;
+  border-radius: 0.6rem;
+  background: #1d160b;
+}
+
+.inline-confirm p {
+  margin: 0 !important;
+  font-size: 0.88rem;
+  color: #fcd34d !important;
+}
+
+.source-status-card {
+  margin-top: 1rem;
+}
+
+.protected-note {
+  border-color: #78350f;
+  background: #1a1409;
+}
+
+.protected-note h2 {
+  color: #fcd34d;
+}
+
+.protected-note p {
+  color: #e9d5a1;
+}
+
+.snapshot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.snapshot-card {
+  min-width: 0;
+  padding: 1rem 1.15rem;
+  border: 1px solid #1f2a37;
+  border-radius: 0.75rem;
+  background: #111821;
+}
+
+.snapshot-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding-bottom: 0.65rem;
+  border-bottom: 1px solid #1a2430;
+}
+
+.snapshot-card-header h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.snapshot-preview {
+  margin: 0.7rem 0 0;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid #1f2a37;
+  border-radius: 0.5rem;
+  background: #0b0f14;
+  color: #d7e0ea;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 18rem;
+  overflow: auto;
+}
+
+.snapshot-preview-detail {
+  max-height: 32rem;
+}
+
+.snapshot-note {
+  margin: 0.45rem 0 0 !important;
+  font-size: 0.78rem;
+  color: #8a9bab !important;
+}
+
+.detail-actions {
+  margin-top: 0.9rem !important;
+}
+
+@media (max-width: 640px) {
+  .form-field-wide {
+    grid-column: auto;
+  }
+
+  .sources-table {
+    min-width: 46rem;
+  }
+}
