@@ -272,7 +272,7 @@ function printSummary(options: {
     `Dataset map: map_sources=${options.dataset.map.mapSources}, map_layers=${options.dataset.map.layers} (active ${options.dataset.map.activeLayers}), map_markers=${options.dataset.map.markers}, map_marker_revisions=${options.dataset.map.revisions}`,
   );
   console.log(
-    `Load: concurrency=${load.concurrency}, warmup=${load.warmupRequests}, iterations=${load.iterations}, requests_per_iteration=${load.requestsPerIteration}`,
+    `Load: concurrency=${load.concurrency}, warmup=${load.warmupRequests}, iterations=${load.iterations}, requests_per_iteration=${load.requestsPerIteration} (monitoring-page: 3/3/3x12 in full mode)`,
   );
   console.log("");
   console.log(

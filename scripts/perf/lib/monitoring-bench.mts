@@ -1,5 +1,4 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,9 +39,14 @@ export interface ServerHandle {
   readonly getLogs: () => string;
 }
 
+let webBuildReady = false;
+
+/**
+ * Builds the Next.js app before measuring so the benchmark always exercises the
+ * current sources (a stale `.next` directory is never reused silently).
+ */
 export function ensureWebBuild(): void {
-  const buildId = join(webDir, ".next", "BUILD_ID");
-  if (existsSync(buildId)) {
+  if (webBuildReady) {
     return;
   }
   const nextBin = join(webDir, "node_modules", "next", "dist", "bin", "next");
@@ -58,6 +62,7 @@ export function ensureWebBuild(): void {
     const failure = error as { stdout?: string; stderr?: string };
     throw new Error(`next build failed:\n${failure.stdout ?? ""}\n${failure.stderr ?? ""}`);
   }
+  webBuildReady = true;
 }
 
 function getFreePort(): Promise<number> {
@@ -422,17 +427,31 @@ export async function collectMonitoringPlans(
   client: DbClient,
   baseNow: Date,
 ): Promise<Record<string, string>> {
-  const listSelect = `select jr.id, jr.job_type, jr.status, jr.monitor_job_id, jr.queue_job_id,
+  // Mirrors the SQL actually issued by getMonitoringJobRuns / getMonitoringOverview
+  // (the same subquery + joins, filters, ORDER BY and LIMIT/OFFSET shapes).
+  const pageQuery = (innerWhere: string, limit: number, offset: number): string =>
+    `select jr.id, jr.job_type, jr.status, jr.monitor_job_id, jr.queue_job_id,
             jr.started_at, jr.finished_at, jr.stats, jr.error,
             mj.source_id, s.code as source_code, s.title as source_title
-       from job_runs jr
+       from (
+         select jr.id, jr.job_type, jr.status, jr.monitor_job_id, jr.queue_job_id,
+                jr.started_at, jr.finished_at, jr.stats, jr.error
+           from job_runs jr
+           ${innerWhere}
+          order by jr.started_at desc nulls last, jr.id desc nulls last
+          limit ${limit} offset ${offset}
+       ) jr
        left join monitor_jobs mj on mj.id = jr.monitor_job_id
-       left join sources s on s.id = mj.source_id`;
-  const countSelect = `select count(*)::int as total
+       left join sources s on s.id = mj.source_id
+      order by jr.started_at desc nulls last, jr.id desc nulls last`;
+  const countQuery = (join: boolean, where: string): string =>
+    `select count(*)::int as total
        from job_runs jr
-       left join monitor_jobs mj on mj.id = jr.monitor_job_id`;
+       ${join ? "left join monitor_jobs mj on mj.id = jr.monitor_job_id" : ""}
+       ${where}`;
   const windowStart = new Date(baseNow.getTime() - 24 * 60 * 60 * 1000);
   const rangeStart = new Date(baseNow.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const sampleSourceId = "00000000-0000-7000-8001-000000000001";
   const plans: Record<string, string> = {};
 
   const explain = async (name: string, sql: string, params: unknown[] = []): Promise<void> => {
@@ -443,31 +462,33 @@ export async function collectMonitoringPlans(
     plans[name] = planText(result.rows);
   };
 
-  await explain(
-    "job_runs_default_list",
-    `${listSelect} order by jr.started_at desc, jr.id desc limit 20 offset 0`,
-  );
-  await explain("job_runs_default_count", countSelect);
-  await explain(
-    "job_runs_deep_page_list",
-    `${listSelect} order by jr.started_at desc, jr.id desc limit 100 offset 99900`,
-  );
+  await explain("job_runs_default_list", pageQuery("", 20, 0));
+  await explain("job_runs_default_count", countQuery(false, ""));
+  await explain("job_runs_deep_page_list", pageQuery("", 100, 99900));
   await explain(
     "job_runs_deep_page_count",
-    `${countSelect} where jr.started_at >= $1 and jr.started_at < $2`,
+    countQuery(false, "where jr.started_at >= $1 and jr.started_at < $2"),
     [new Date(baseNow.getTime() - 90 * 24 * 60 * 60 * 1000), baseNow],
   );
   await explain(
     "job_runs_status_error_list",
-    `${listSelect} where jr.status = 'error'::job_run_status order by jr.started_at desc, jr.id desc limit 50 offset 0`,
+    pageQuery("where jr.status = 'error'::job_run_status", 50, 0),
   );
   await explain(
     "job_runs_status_error_count",
-    `${countSelect} where jr.status = 'error'::job_run_status`,
+    countQuery(false, "where jr.status = 'error'::job_run_status"),
   );
   await explain(
+    "job_runs_source_list",
+    pageQuery("join monitor_jobs mj on mj.id = jr.monitor_job_id where mj.source_id = $1", 50, 0),
+    [sampleSourceId],
+  );
+  await explain("job_runs_source_count", countQuery(true, "where mj.source_id = $1"), [
+    sampleSourceId,
+  ]);
+  await explain(
     "job_runs_date_range_count",
-    `${countSelect} where jr.started_at >= $1 and jr.started_at < $2`,
+    countQuery(false, "where jr.started_at >= $1 and jr.started_at < $2"),
     [rangeStart, baseNow],
   );
   await explain(
@@ -477,42 +498,56 @@ export async function collectMonitoringPlans(
     [windowStart, baseNow],
   );
   await explain(
+    "overview_sources",
+    `select s.id, s.code, s.title, s.source_type, s.tier, s.is_active,
+            (s.source_type = 'owner_observation'
+              or lower(coalesce(s.fetch_config->>'manual', 'false')) = 'true') as is_manual,
+            s.last_checked_at, s.last_success_at
+       from sources s
+      order by lower(s.title) asc, s.id asc`,
+  );
+  await explain(
     "overview_jobs_lateral",
     `select mj.id,
-            lr.id as last_run_id
+            mj.source_id,
+            lr.id as last_run_id,
+            lr.started_at as last_run_started_at,
+            lr.error as last_run_error,
+            lr.stats as last_run_stats
        from monitor_jobs mj
        join sources s on s.id = mj.source_id
        left join lateral (
-         select jr.id
+         select jr.id, jr.job_type, jr.status, jr.started_at, jr.finished_at, jr.error, jr.stats
            from job_runs jr
           where jr.monitor_job_id = mj.id
-          order by jr.started_at desc, jr.id desc
+          order by jr.started_at desc nulls last, jr.id desc nulls last
           limit 1
        ) lr on true
       order by mj.source_id asc, mj.created_at asc, mj.id asc`,
   );
   await explain(
-    "overview_source_runs_lateral",
-    `select s.id as source_id,
-            lr.id as lr_id,
-            le.id as le_id
-       from sources s
-       left join lateral (
-         select jr.id
+    "overview_source_errors_distinct",
+    `select e.source_id,
+            e.id as le_id,
+            e.job_type as le_job_type,
+            e.started_at as le_started_at,
+            e.finished_at as le_finished_at,
+            e.error as le_error,
+            e.monitor_job_id as le_monitor_job_id
+       from (
+         select distinct on (mj.source_id)
+                mj.source_id,
+                jr.id,
+                jr.job_type,
+                jr.started_at,
+                jr.finished_at,
+                jr.error,
+                jr.monitor_job_id
            from job_runs jr
            join monitor_jobs mj on mj.id = jr.monitor_job_id
-          where mj.source_id = s.id
-          order by jr.started_at desc, jr.id desc
-          limit 1
-       ) lr on true
-       left join lateral (
-         select jr.id
-           from job_runs jr
-           join monitor_jobs mj on mj.id = jr.monitor_job_id
-          where mj.source_id = s.id and jr.status = 'error'
-          order by jr.started_at desc, jr.id desc
-          limit 1
-       ) le on true`,
+          where jr.status = 'error'
+          order by mj.source_id asc, jr.started_at desc nulls last, jr.id desc nulls last
+       ) e`,
   );
   return plans;
 }

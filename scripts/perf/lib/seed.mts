@@ -54,18 +54,6 @@ function monitorJobId(index: number): string {
   return `00000000-0000-7000-8002-${String(index).padStart(12, "0")}`;
 }
 
-function mapSourceId(index: number): string {
-  return `00000000-0000-7000-8003-${String(index).padStart(12, "0")}`;
-}
-
-function mapLayerId(index: number): string {
-  return `00000000-0000-7000-8004-${String(index).padStart(12, "0")}`;
-}
-
-function mapMarkerId(index: number): string {
-  return `00000000-0000-7000-8005-${String(index).padStart(12, "0")}`;
-}
-
 export async function seedMonitoringData(
   client: DbClient,
   config: MonitoringSeedConfig,
