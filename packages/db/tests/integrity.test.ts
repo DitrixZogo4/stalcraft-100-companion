@@ -28,7 +28,6 @@ async function q1<T extends pg.QueryResultRow = pg.QueryResultRow>(
 
 const CHECK_VIOLATION = { code: "23514" };
 const FK_VIOLATION = { code: "23503" };
-const RESTRICT_VIOLATION = { code: "23001" };
 const NOT_NULL_VIOLATION = { code: "23502" };
 const UNIQUE_VIOLATION = { code: "23505" };
 
@@ -482,9 +481,13 @@ describe("database integrity on real PostgreSQL 18", () => {
         )
       ).id;
 
-      // PostgreSQL reports ON DELETE RESTRICT violations as 23001 (restrict_violation).
+      // Physical deletion of any source is blocked by the BEFORE DELETE trigger
+      // from migration 0019 (check_violation), regardless of FK references.
       await expect(q("delete from sources where id = $1", [tempSourceId])).rejects.toMatchObject(
-        RESTRICT_VIOLATION,
+        CHECK_VIOLATION,
+      );
+      await expect(q("delete from sources where id = $1", [tempSourceId])).rejects.toThrow(
+        /cannot be deleted physically/i,
       );
       const stillThere = await q1<{ count: string }>(
         "select count(*)::text as count from item_revisions where id = $1",
@@ -1443,14 +1446,24 @@ describe("database integrity on real PostgreSQL 18", () => {
       );
       expect(runAfterMonitorDelete.monitor_job_id).toBeNull();
 
-      // Deleting the source cascades to monitor_jobs (ON DELETE CASCADE).
+      // Deleting the source is blocked by the 0019 no-delete trigger, so the
+      // ON DELETE CASCADE FK from monitor_jobs is verified with the trigger
+      // temporarily disabled for this test statement only.
       const monitor2 = await q1<{ id: string }>(
         `insert into monitor_jobs (source_id, schedule_cron, created_at, updated_at)
          values ($1, '0 * * * *', now(), now())
          returning id`,
         [source.id],
       );
-      await q("delete from sources where id = $1", [source.id]);
+      await expect(q("delete from sources where id = $1", [source.id])).rejects.toMatchObject(
+        CHECK_VIOLATION,
+      );
+      await q('ALTER TABLE sources DISABLE TRIGGER "sources_no_delete_trg"');
+      try {
+        await q("delete from sources where id = $1", [source.id]);
+      } finally {
+        await q('ALTER TABLE sources ENABLE TRIGGER "sources_no_delete_trg"');
+      }
       const remaining = await q<{ id: string }>("select id from monitor_jobs where id = $1", [
         monitor2.id,
       ]);

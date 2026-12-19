@@ -465,6 +465,19 @@ describe("migrations against real PostgreSQL 18", () => {
     }
   });
 
+  it("protects sources from physical deletion with a dedicated trigger while keeping the seed trigger", async () => {
+    expect(await countTriggers(client, "sources_no_delete_trg")).toBe(1);
+    expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
+    await expect(
+      client.pool.query("delete from sources where code = 'manual_owner_observation'"),
+    ).rejects.toThrow(/cannot be deleted|check_violation|seed source/i);
+    expect(await countRows(client, "sources")).toBe(1);
+    const seed = await client.pool.query<{ is_active: boolean }>(
+      "select is_active from sources where code = 'manual_owner_observation'",
+    );
+    expect(seed.rows[0]?.is_active).toBe(true);
+  });
+
   it("refuses destructive rollback on non-test databases", () => {
     expect(() =>
       assertRollbackAllowed("postgresql://postgres@localhost:5432/stalcraft", {}),
@@ -479,20 +492,22 @@ describe("migrations against real PostgreSQL 18", () => {
     ).not.toThrow();
   });
 
-  it("rolls back the last three migrations and re-applies them", async () => {
-    const partial = await rollbackMigrations(client, { steps: 3 });
+  it("rolls back the last four migrations and re-applies them", async () => {
+    const partial = await rollbackMigrations(client, { steps: 4 });
     expect(partial.rolledBack).toEqual([
+      "0019_sources_no_physical_delete",
       "0018_job_runs_started_at_id_index",
       "0017_backup_runs",
       "0016_reward_items_type_revision_check",
     ]);
-    expect(partial.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 3);
-    expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 3);
+    expect(partial.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 4);
+    expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 4);
     expect(await countRows(client, "sources")).toBe(1);
     // 0009 (triggers), 0010 (seed row), 0013 (idempotency_key) and 0015
-    // (impact tables) are still applied; 0018 (index), 0017 (backup_runs) and
-    // 0016 (CHECK) were rolled back.
+    // (impact tables) are still applied; 0019 (no-delete trigger), 0018
+    // (index), 0017 (backup_runs) and 0016 (CHECK) were rolled back.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
+    expect(await countTriggers(client, "sources_no_delete_trg")).toBe(0);
     const tablesAfterPartial = await getPublicTableNames(client);
     expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 1);
     expect(tablesAfterPartial).toContain("auth_login_attempts");
@@ -547,6 +562,7 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
     expect(await countRows(client, "sources")).toBe(1);
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
+    expect(await countTriggers(client, "sources_no_delete_trg")).toBe(1);
     const tablesReapplied = await getPublicTableNames(client);
     expect(tablesReapplied).toContain("auth_login_attempts");
     expect(tablesReapplied).toContain("job_runs");
@@ -592,15 +608,16 @@ describe("migrations against real PostgreSQL 18", () => {
   it("fully rolls back all migrations, removes all objects, and re-applies cleanly", async () => {
     const full = await rollbackMigrations(client);
     expect(full.rolledBack).toHaveLength(EXPECTED_MIGRATION_COUNT);
-    expect(full.rolledBack[0]).toBe("0018_job_runs_started_at_id_index");
-    expect(full.rolledBack[1]).toBe("0017_backup_runs");
-    expect(full.rolledBack[2]).toBe("0016_reward_items_type_revision_check");
-    expect(full.rolledBack[3]).toBe("0015_impact_analysis");
-    expect(full.rolledBack[4]).toBe("0014_review_items");
-    expect(full.rolledBack[5]).toBe("0013_source_snapshot_idempotency");
-    expect(full.rolledBack[6]).toBe("0012_job_runs_monitor_jobs");
-    expect(full.rolledBack[7]).toBe("0011_auth_rate_limits");
-    expect(full.rolledBack[8]).toBe("0010_seed_manual_owner_observation");
+    expect(full.rolledBack[0]).toBe("0019_sources_no_physical_delete");
+    expect(full.rolledBack[1]).toBe("0018_job_runs_started_at_id_index");
+    expect(full.rolledBack[2]).toBe("0017_backup_runs");
+    expect(full.rolledBack[3]).toBe("0016_reward_items_type_revision_check");
+    expect(full.rolledBack[4]).toBe("0015_impact_analysis");
+    expect(full.rolledBack[5]).toBe("0014_review_items");
+    expect(full.rolledBack[6]).toBe("0013_source_snapshot_idempotency");
+    expect(full.rolledBack[7]).toBe("0012_job_runs_monitor_jobs");
+    expect(full.rolledBack[8]).toBe("0011_auth_rate_limits");
+    expect(full.rolledBack[9]).toBe("0010_seed_manual_owner_observation");
     expect(full.rolledBack.at(-1)).toBe("0000_extensions_and_enums");
     expect(full.remainingApplied).toBe(0);
     expect(await countAppliedMigrations(client)).toBe(0);
@@ -620,6 +637,7 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(await getPublicTableNames(client)).toHaveLength(EXPECTED_TABLE_COUNT);
     expect(await countRows(client, "sources")).toBe(1);
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
+    expect(await countTriggers(client, "sources_no_delete_trg")).toBe(1);
   });
 
   describe("rollback atomicity, connection handling and journal mapping", () => {
@@ -680,10 +698,11 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(result.rolledBack).toEqual([latestTag]);
         expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
 
-        // After COMMIT only the 0018 index is gone while 0017 (backup_runs),
-        // 0016 (CHECK), 0015 (impact tables) and 0014 (review_items) stay
-        // applied. `_rollback_probe` is a test-local table, so the table count
-        // equals EXPECTED_TABLE_COUNT plus the probe table.
+        // After COMMIT only the 0019 no-delete trigger/function is gone while
+        // 0018 (index), 0017 (backup_runs), 0016 (CHECK), 0015 (impact tables)
+        // and 0014 (review_items) stay applied. `_rollback_probe` is a
+        // test-local table, so the table count equals EXPECTED_TABLE_COUNT plus
+        // the probe table.
         const tablesAfterSingleRollback = await getPublicTableNames(client);
         expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT + 1);
         expect(tablesAfterSingleRollback).toContain("backup_runs");
@@ -695,10 +714,19 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(tablesAfterSingleRollback).toContain("job_runs");
         expect(tablesAfterSingleRollback).toContain("monitor_jobs");
         expect(tablesAfterSingleRollback).toContain("auth_login_attempts");
+        expect(await countTriggers(client, "sources_no_delete_trg")).toBe(0);
+        expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
+        const noDeleteFunctionAfterSingleRollback = await client.pool.query<{ proname: string }>(
+          "select proname from pg_proc where proname = 'prevent_source_delete'",
+        );
+        expect(noDeleteFunctionAfterSingleRollback.rows).toHaveLength(0);
         const indexAfterSingleRollback = await client.pool.query<{ indexname: string }>(
           "select indexname from pg_indexes where schemaname = 'public' and indexname = 'job_runs_started_at_id_idx'",
         );
-        expect(indexAfterSingleRollback.rows).toHaveLength(0);
+        // 0018 is still applied, so the index remains.
+        expect(indexAfterSingleRollback.rows).toEqual([
+          { indexname: "job_runs_started_at_id_idx" },
+        ]);
         const claimsNeedsReviewAfterSingleRollback = await client.pool.query<{
           column_name: string;
         }>(
@@ -758,6 +786,7 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(tablesAfterReapply).toContain("job_runs");
         expect(tablesAfterReapply).toContain("monitor_jobs");
         expect(tablesAfterReapply).toContain("auth_login_attempts");
+        expect(await countTriggers(client, "sources_no_delete_trg")).toBe(1);
         const indexAfterReapply = await client.pool.query<{ indexname: string }>(
           "select indexname from pg_indexes where schemaname = 'public' and indexname = 'job_runs_started_at_id_idx'",
         );
@@ -793,9 +822,11 @@ describe("migrations against real PostgreSQL 18", () => {
           downPath,
           [
             'ALTER TABLE "sources" DISABLE TRIGGER "sources_protect_seed_trg";',
+            'ALTER TABLE "sources" DISABLE TRIGGER "sources_no_delete_trg";',
             `DELETE FROM "sources" WHERE "code" = 'manual_owner_observation';`,
             'DROP TABLE IF EXISTS "checklist_items";',
             "DO $$ BEGIN RAISE EXCEPTION 'forced rollback failure'; END $$;",
+            'ALTER TABLE "sources" ENABLE TRIGGER "sources_no_delete_trg";',
             'ALTER TABLE "sources" ENABLE TRIGGER "sources_protect_seed_trg";',
           ].join("\n") + "\n",
         );
@@ -838,7 +869,9 @@ describe("migrations against real PostgreSQL 18", () => {
           downPath,
           [
             'ALTER TABLE "sources" DISABLE TRIGGER "sources_protect_seed_trg";',
+            'ALTER TABLE "sources" DISABLE TRIGGER "sources_no_delete_trg";',
             `DELETE FROM "sources" WHERE "code" = 'manual_owner_observation';`,
+            'ALTER TABLE "sources" ENABLE TRIGGER "sources_no_delete_trg";',
             'ALTER TABLE "sources" ENABLE TRIGGER "sources_protect_seed_trg";',
             'DROP TABLE IF EXISTS "checklist_items";',
           ].join("\n") + "\n",
