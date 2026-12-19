@@ -6,12 +6,15 @@ import {
 } from "@stalcraft/db/client";
 import type { AdapterRuntime, SourceAdapterRegistry } from "@stalcraft/sources";
 import { PgBoss, type Job, type Queue, type Warning, type WorkOptions } from "pg-boss";
+import { createBackupDefinition, type BackupJobAction, type BackupJobData } from "./backup.ts";
 import type { WorkerConfig } from "./config.ts";
 import { createChangeDetectDefinition, type ChangeDetectJobData } from "./change-detect.ts";
 import { sanitizeErrorMessage } from "./errors.ts";
 import { createImpactAnalyzeDefinition, type ImpactAnalyzeJobData } from "./impact-analyze.ts";
 import { createLogger, type Logger } from "./logger.ts";
 import {
+  BACKUP_QUEUE,
+  BACKUP_QUEUE_OPTIONS,
   buildWorkOptions,
   CHANGE_DETECT_QUEUE,
   CHANGE_DETECT_QUEUE_OPTIONS,
@@ -23,7 +26,12 @@ import {
   WORKER_SMOKE_QUEUE_OPTIONS,
 } from "./queues.ts";
 import { processTrackedJob, type JobLike, type TrackedJobDefinition } from "./run-job.ts";
-import { createS3SnapshotStorage, type SnapshotStorage } from "./s3.ts";
+import {
+  createS3BackupStorage,
+  createS3SnapshotStorage,
+  type BackupStorage,
+  type SnapshotStorage,
+} from "./s3.ts";
 import { createMonitorScheduler, type WorkerScheduler } from "./scheduler.ts";
 import { createSourceMonitorDefinition, type SourceMonitorJobData } from "./source-monitor.ts";
 import { createWorkerSmokeDefinition, type WorkerSmokeJobData } from "./worker-smoke.ts";
@@ -45,6 +53,8 @@ export interface CreateWorkerOptions {
   readonly workOptions?: WorkOptions;
   /** Optional injected snapshot storage (tests); defaults to S3 from `config.s3`, or null. */
   readonly storage?: SnapshotStorage | null;
+  /** Optional injected backup storage (tests); defaults to S3 from `config.s3`, or null. */
+  readonly backupStorage?: BackupStorage | null;
   /** Optional injected scheduler (tests). Defaults to the DB-driven monitor scheduler. */
   readonly scheduler?: WorkerScheduler;
   /** Optional injected source_monitor definition (tests). */
@@ -53,6 +63,8 @@ export interface CreateWorkerOptions {
   readonly changeDetectDefinition?: TrackedJobDefinition<ChangeDetectJobData>;
   /** Optional injected impact_analyze definition (tests). */
   readonly impactAnalyzeDefinition?: TrackedJobDefinition<ImpactAnalyzeJobData>;
+  /** Optional injected backup definition (tests). */
+  readonly backupDefinition?: TrackedJobDefinition<BackupJobData>;
   readonly adapterRegistry?: SourceAdapterRegistry;
   readonly adapterRuntime?: AdapterRuntime;
 }
@@ -62,6 +74,10 @@ export interface WorkerController {
   stop(reason?: string): Promise<void>;
   enqueueSmokeJob(source?: string): Promise<string>;
   enqueueSourceMonitorJob(monitorJobId: string, sourceId: string): Promise<string>;
+  enqueueBackupJob(
+    action: BackupJobAction,
+    options?: { readonly keys?: readonly string[] },
+  ): Promise<string>;
   isStarted(): boolean;
 }
 
@@ -114,6 +130,12 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
       ? options.storage
       : config.s3
         ? createS3SnapshotStorage(config.s3)
+        : null;
+  const backupStorage: BackupStorage | null =
+    options.backupStorage !== undefined
+      ? options.backupStorage
+      : config.s3
+        ? createS3BackupStorage(config.s3)
         : null;
 
   let client: DbClient | null = options.client ?? null;
@@ -178,6 +200,29 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
     return jobId;
   }
 
+  async function enqueueBackupJob(
+    action: BackupJobAction,
+    jobOptions: { readonly keys?: readonly string[] } = {},
+  ): Promise<string> {
+    if (!started || stopped || !boss) {
+      throw new Error("Cannot enqueue backup: worker is not running.");
+    }
+    const payload: BackupJobData = {
+      action,
+      ...(jobOptions.keys ? { keys: jobOptions.keys } : {}),
+    };
+    const jobId = await boss.send(BACKUP_QUEUE, payload);
+    if (!jobId) {
+      throw new Error("pg-boss did not return an id for backup.");
+    }
+    logger.info("backup_job_enqueued", {
+      queue: BACKUP_QUEUE,
+      queueJobId: jobId,
+      action,
+    });
+    return jobId;
+  }
+
   async function start(): Promise<void> {
     if (started) {
       return;
@@ -203,6 +248,7 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
     await activeBoss.createQueue(SOURCE_MONITOR_QUEUE, SOURCE_MONITOR_QUEUE_OPTIONS);
     await activeBoss.createQueue(CHANGE_DETECT_QUEUE, CHANGE_DETECT_QUEUE_OPTIONS);
     await activeBoss.createQueue(IMPACT_ANALYZE_QUEUE, IMPACT_ANALYZE_QUEUE_OPTIONS);
+    await activeBoss.createQueue(BACKUP_QUEUE, BACKUP_QUEUE_OPTIONS);
     await activeBoss.work<unknown>(
       WORKER_SMOKE_QUEUE,
       workOptions,
@@ -266,6 +312,22 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
       },
     );
 
+    const backupDefinition =
+      options.backupDefinition ??
+      createBackupDefinition({
+        client: activeClient,
+        storage: backupStorage,
+        bucket: config.s3?.bucket ?? null,
+        databaseUrl: config.databaseUrl,
+        maintenanceUrl: config.backupRestoreMaintenanceUrl,
+        logger,
+      });
+    await activeBoss.work<unknown>(BACKUP_QUEUE, workOptions, async (jobs: Job<unknown>[]) => {
+      for (const job of jobs) {
+        await processTrackedJob(activeClient, logger, backupDefinition, job as JobLike);
+      }
+    });
+
     const scheduler =
       options.scheduler ??
       createMonitorScheduler({ client: activeClient, boss: activeBoss, logger });
@@ -276,11 +338,18 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
     logger.info("startup", {
       database: redactDatabaseUrl(config.databaseUrl),
       pgBossSchema: config.pgBossSchema,
-      queues: [WORKER_SMOKE_QUEUE, SOURCE_MONITOR_QUEUE, CHANGE_DETECT_QUEUE, IMPACT_ANALYZE_QUEUE],
+      queues: [
+        WORKER_SMOKE_QUEUE,
+        SOURCE_MONITOR_QUEUE,
+        CHANGE_DETECT_QUEUE,
+        IMPACT_ANALYZE_QUEUE,
+        BACKUP_QUEUE,
+      ],
       concurrency: config.concurrency,
       smokeJobEnabled: config.smokeJobEnabled,
       s3Configured: config.s3 !== null,
       s3Bucket: config.s3?.bucket ?? null,
+      backupStorageConfigured: backupStorage !== null,
       schedules: scheduleSummary,
     });
 
@@ -357,6 +426,7 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
     stop,
     enqueueSmokeJob,
     enqueueSourceMonitorJob,
+    enqueueBackupJob,
     isStarted: () => started && !stopped,
   };
 }

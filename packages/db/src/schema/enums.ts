@@ -223,6 +223,16 @@ export const jobTypeEnum = pgEnum("job_type", [
 
 export const jobRunStatusEnum = pgEnum("job_run_status", ["running", "ok", "error", "skipped"]);
 
+export const backupTypeEnum = pgEnum("backup_type", [
+  "db_full",
+  "db_incremental",
+  "storage_manifest",
+  "user_export",
+  "verify_restore",
+]);
+
+export const backupRunStatusEnum = pgEnum("backup_run_status", ["running", "ok", "error"]);
+
 export const reviewItemStatusEnum = pgEnum("review_item_status", [
   "open",
   "in_progress",

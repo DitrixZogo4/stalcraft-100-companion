@@ -13,6 +13,7 @@
     "start": "pnpm --filter @stalcraft/web start",
     "worker:dev": "pnpm --filter @stalcraft/worker dev",
     "worker:start": "pnpm --filter @stalcraft/worker start",
+    "backup:verify": "pnpm --filter @stalcraft/worker backup:verify",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",

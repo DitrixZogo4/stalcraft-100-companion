@@ -168,6 +168,7 @@ describe("worker process runtime", () => {
       stop,
       enqueueSmokeJob: vi.fn(async () => "job-id"),
       enqueueSourceMonitorJob: vi.fn(async () => "monitor-job-id"),
+      enqueueBackupJob: vi.fn(async () => "backup-job-id"),
       isStarted: () => true,
     };
 
@@ -204,6 +205,7 @@ describe("worker process runtime", () => {
       stop,
       enqueueSmokeJob: vi.fn(async () => "job-id"),
       enqueueSourceMonitorJob: vi.fn(async () => "monitor-job-id"),
+      enqueueBackupJob: vi.fn(async () => "backup-job-id"),
       isStarted: () => false,
     };
 
