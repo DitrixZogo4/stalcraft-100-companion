@@ -272,6 +272,10 @@ export function summarizeJobStats(raw: unknown): SafeJobStats {
  * run has not finished yet or the timestamps are inconsistent (finished before
  * started), so the UI never displays a negative or invented duration.
  */
+function toEpochMs(value: Date | string): number {
+  return value instanceof Date ? value.getTime() : new Date(value).getTime();
+}
+
 export function computeRunDurationMs(
   startedAt: Date | string,
   finishedAt: Date | string | null,
@@ -279,10 +283,8 @@ export function computeRunDurationMs(
   if (finishedAt === null) {
     return null;
   }
-  const started = new Date(startedAt);
-  const finished = new Date(finishedAt);
-  const startedMs = started.getTime();
-  const finishedMs = finished.getTime();
+  const startedMs = toEpochMs(startedAt);
+  const finishedMs = toEpochMs(finishedAt);
   if (!Number.isFinite(startedMs) || !Number.isFinite(finishedMs)) {
     return null;
   }
