@@ -14,6 +14,7 @@
     "worker:dev": "pnpm --filter @stalcraft/worker dev",
     "worker:start": "pnpm --filter @stalcraft/worker start",
     "backup:verify": "pnpm --filter @stalcraft/worker backup:verify",
+    "perf:t804": "node scripts/perf/t804-benchmark.mts",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
