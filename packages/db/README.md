@@ -63,8 +63,9 @@
 | `0015_impact_analysis`                  | ENUM `impact_subject_type`/`impact_outcome`/`revision_kind`, таблицы `impact_analyses`, `impact_items`, `impact_item_review_items`, колонки `claims.needs_review*`, `guide_versions.source_id`/`change_event_id`/`created_by` и `review_items.resolution_revision_*`, обновлённая функция `enforce_guide_version_immutability` (T-703); down-SQL восстанавливает прежнюю функцию и удаляет новые объекты |
 | `0016_reward_items_type_revision_check` | CHECK `reward_items_reward_type_non_item_chk` (`reward_type = 'item' OR item_revision_id IS NULL`), дополняющий CHECK `0009` `reward_items_reward_type_item_chk` до двустороннего соответствия `reward_type` ↔ `item_revision_id` (T-608/T-801); down-SQL удаляет ограничение                                                                                                                            |
 | `0017_backup_runs`                      | ENUM `backup_type` (`db_full`, `db_incremental`, `storage_manifest`, `user_export`, `verify_restore`), ENUM `backup_run_status` (`running`, `ok`, `error`), таблица `backup_runs` с FK `job_run_id → job_runs ON DELETE SET NULL` и индексами `(backup_type, started_at DESC)`, `(status)` (T-802); down-SQL удаляет индексы, таблицу и оба типа                                                         |
+| `0018_job_runs_started_at_id_index`     | аддитивный индекс `job_runs_started_at_id_idx` на `job_runs (started_at DESC, id DESC)` для списка `/api/monitoring/job-runs` (сортировка и глубокий `OFFSET` без Seq Scan + внешней сортировки; обоснование — `docs/PERFORMANCE.md`, T-804); down-SQL удаляет индекс                                                                                                                                    |
 
-Всего создаётся **67 таблиц** (18 миграций, 35 ENUM-типов); у каждой `id uuid PRIMARY KEY DEFAULT uuidv7()`, составных первичных ключей нет. Все 13 таблиц ревизий имеют `source_id uuid NOT NULL REFERENCES sources(id) ON DELETE RESTRICT`.
+Всего создаётся **67 таблиц** (19 миграций, 35 ENUM-типов); у каждой `id uuid PRIMARY KEY DEFAULT uuidv7()`, составных первичных ключей нет. Все 13 таблиц ревизий имеют `source_id uuid NOT NULL REFERENCES sources(id) ON DELETE RESTRICT`.
 
 Таблицы из `DATA_MODEL.md`, намеренно **не созданные** (вне объёма T-102, T-108, T-701, T-702, T-703 и T-802): `media_assets`, `marker_media` (этап карты), `audit_log`, `export_jobs` (этап 8). Таблицы `job_runs` и `monitor_jobs` добавлены миграцией `0012_job_runs_monitor_jobs` (T-108); `review_items` — миграцией `0014_review_items` (T-702); таблицы impact-анализа и колонки `claims`/`guide_versions`/`review_items` — миграцией `0015_impact_analysis` (T-703); CHECK `reward_items` — миграцией `0016_reward_items_type_revision_check` (T-608/T-801); `backup_runs` — миграцией `0017_backup_runs` (T-802); служебные таблицы pg-boss создаются самим pg-boss в отдельной схеме `pgboss` и в прикладную схему не входят.
 
@@ -85,7 +86,7 @@ Drizzle Kit **не является системой автоматическо�
 
 **Защита от разрушительного отката:** `assertRollbackAllowed()` разрешает откат только для БД, имя которой заканчивается на `_test`. Для любой другой БД требуется явное `ALLOW_DB_ROLLBACK=confirm` (осознанный ручной откат). Никогда не запускайте откат на рабочей/пользовательской БД без резервной копии.
 
-Проверено интеграционными тестами: частичный откат (`--steps 2`) + повторное применение; полный откат (все 18 миграций, в `public` не остаётся таблиц/ENUM, расширение удалено) + повторное применение; повторный `migrate` идемпотентен.
+Проверено интеграционными тестами: частичный откат (`--steps 2`) + повторное применение; полный откат (все 19 миграций, в `public` не остаётся таблиц/ENUM, расширение удалено) + повторное применение; повторный `migrate` идемпотентен.
 
 Отдельно проверены атомарность и работа с соединениями при откате:
 
@@ -120,5 +121,6 @@ Drizzle Kit **не является системой автоматическо�
 - `guide_versions` (T-801): `source_id NOT NULL`, неизменяемость черновика (`content_snapshot`, `content_hash`, provenance, `published_at`), запрет `published` → `draft` и допустимость `published` → `outdated`, запрет удаления когда-либо опубликованной версии;
 - `reward_items` (T-608/T-801, миграция `0016`): двусторонний CHECK — `item` требует `item_revision_id`, остальные типы запрещают его (SQLSTATE `23514`), откат/повторное применение `0016`;
 - `backup_runs` (T-802, миграция `0017`): колонки и ENUM `backup_type`/`backup_run_status`, FK `job_run_id → job_runs ON DELETE SET NULL`, индексы `(backup_type, started_at DESC)` и `(status)`, откат/повторное применение `0017`;
+- индекс `job_runs_started_at_id_idx` (T-804, миграция `0018`): `(started_at DESC, id DESC)` на `job_runs`, откат/повторное применение `0018`;
 - все 13 таблиц ревизий: append-only (UPDATE/DELETE отклоняются `23514`), неизменяемость `source_id`, `revision_no >= 1`; `claim_history` append-only; append-only `reward_campaign_revocations`/`reward_rules`/`reward_region_rules`;
 - CHECK accounts/sources/контента/карты/гайдов/прогресса (регион, tier, позиции, self-edge, координаты `0..1`, счётчики, `version_no`, `position`), изоляция прогресса персонажа (активное прохождение, текущая фракция, уникальность claim) и каскадное удаление прогресса.
