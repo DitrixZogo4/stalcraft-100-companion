@@ -10,6 +10,9 @@ import {
   type SessionInfo,
 } from "@stalcraft/core";
 
+/** Prevents browsers and shared caches from storing auth API responses. */
+export const AUTH_NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
+
 let envLoaded = false;
 
 /**

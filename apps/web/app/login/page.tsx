@@ -3,15 +3,9 @@ import { redirect } from "next/navigation";
 import { APP_NAME, CSRF_FIELD_NAME, LOGIN_PATH, SESSION_COOKIE_NAME } from "@stalcraft/shared";
 import { hasOwnerAccount } from "@stalcraft/core";
 import { getCsrfToken, getDb, sanitizeNextPath, validateSessionToken } from "@/lib/auth";
+import { resolveLoginErrorMessage } from "@/lib/login-errors";
 
 export const dynamic = "force-dynamic";
-
-const ERROR_MESSAGES: Record<string, string> = {
-  invalid: "Неверный email или пароль.",
-  rate_limited: "Слишком много неудачных попыток входа. Попробуйте позже.",
-  csrf: "Проверка безопасности формы не пройдена. Обновите страницу и попробуйте снова.",
-  internal: "Внутренняя ошибка. Попробуйте ещё раз.",
-};
 
 interface LoginPageProps {
   readonly searchParams: Promise<Record<string, string | string[] | undefined>>;
@@ -28,8 +22,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   }
 
   const params = await searchParams;
-  const errorCode = typeof params.error === "string" ? params.error : undefined;
-  const errorMessage = errorCode ? ERROR_MESSAGES[errorCode] : undefined;
+  const errorMessage = resolveLoginErrorMessage(params.error);
   const nextRaw = typeof params.next === "string" ? params.next : "/";
   const nextPath = sanitizeNextPath(nextRaw);
 

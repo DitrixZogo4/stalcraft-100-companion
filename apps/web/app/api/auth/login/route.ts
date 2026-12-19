@@ -8,6 +8,7 @@ import {
 } from "@stalcraft/shared";
 import { authenticateWithPassword } from "@stalcraft/core";
 import {
+  AUTH_NO_STORE_HEADERS,
   getClientIp,
   getDb,
   getUserAgent,
@@ -81,13 +82,16 @@ function loginErrorResponse(
     if (options.next && options.next !== "/") {
       loginUrl.searchParams.set("next", options.next);
     }
-    const response = NextResponse.redirect(loginUrl, 303);
+    const response = NextResponse.redirect(loginUrl, {
+      status: 303,
+      headers: AUTH_NO_STORE_HEADERS,
+    });
     if (options.retryAfterSeconds !== undefined) {
       response.headers.set("Retry-After", String(options.retryAfterSeconds));
     }
     return response;
   }
-  const response = NextResponse.json({ error }, { status });
+  const response = NextResponse.json({ error }, { status, headers: AUTH_NO_STORE_HEADERS });
   if (options.retryAfterSeconds !== undefined) {
     response.headers.set("Retry-After", String(options.retryAfterSeconds));
   }
@@ -97,7 +101,10 @@ function loginErrorResponse(
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const body = await parseLoginBody(request);
   if (!body) {
-    return NextResponse.json({ error: "invalid_request" }, { status: 400 });
+    return NextResponse.json(
+      { error: "invalid_request" },
+      { status: 400, headers: AUTH_NO_STORE_HEADERS },
+    );
   }
   if (!isSameOrigin(request) || !isCsrfTokenValid(body.csrfToken)) {
     return loginErrorResponse(body.isJson, 403, "csrf", request, { next: body.next });
@@ -122,8 +129,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     const response = body.isJson
-      ? NextResponse.json({ ok: true, account: result.account }, { status: 200 })
-      : NextResponse.redirect(new URL(body.next, request.url), 303);
+      ? NextResponse.json(
+          { ok: true, account: result.account },
+          { status: 200, headers: AUTH_NO_STORE_HEADERS },
+        )
+      : NextResponse.redirect(new URL(body.next, request.url), {
+          status: 303,
+          headers: AUTH_NO_STORE_HEADERS,
+        });
     response.cookies.set(SESSION_COOKIE_NAME, result.token, sessionCookieOptions(result.expiresAt));
     return response;
   } catch (error) {

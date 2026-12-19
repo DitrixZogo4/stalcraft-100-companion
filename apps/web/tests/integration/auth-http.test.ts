@@ -1,4 +1,6 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { request as httpRequest } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +14,7 @@ import {
   type DbClient,
 } from "@stalcraft/db/client";
 import { applyMigrations } from "@stalcraft/db/migrations";
-import { bootstrapOwner, createSession } from "@stalcraft/core";
+import { bootstrapOwner, createCsrfToken, createSession } from "@stalcraft/core";
 import { CSRF_FIELD_NAME, SESSION_COOKIE_NAME } from "@stalcraft/shared";
 
 const OWNER_EMAIL = "owner-http@example.invalid";
@@ -30,6 +32,7 @@ let baseUrl = "";
 let mainServerLogs: () => string = () => "";
 let nextBinPath = "";
 const issuedTokens: string[] = [];
+const issuedCsrfTokens: string[] = [];
 
 function getTestDatabaseUrl(): string {
   loadLocalEnv();
@@ -265,7 +268,70 @@ async function getCsrfToken(): Promise<string> {
   if (!match?.[1]) {
     throw new Error("CSRF token not found in /login HTML");
   }
+  issuedCsrfTokens.push(match[1]);
   return match[1];
+}
+
+interface RawHttpResponse {
+  readonly status: number;
+  readonly headers: Record<string, string | string[] | undefined>;
+  readonly body: string;
+}
+
+/**
+ * Sends a request with the exact raw path (no WHATWG URL dot-segment
+ * normalization) to probe proxy/route matching with unusual paths.
+ */
+function rawRequest(
+  rawPath: string,
+  options: { method?: string; cookieToken?: string; headers?: Record<string, string> } = {},
+): Promise<RawHttpResponse> {
+  const url = new URL(baseUrl);
+  return new Promise((resolve, reject) => {
+    const request = httpRequest(
+      {
+        host: url.hostname,
+        port: Number(url.port),
+        path: rawPath,
+        method: options.method ?? "GET",
+        headers: {
+          ...(options.cookieToken
+            ? { cookie: `${SESSION_COOKIE_NAME}=${options.cookieToken}` }
+            : {}),
+          ...options.headers,
+        },
+      },
+      (response) => {
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => {
+          body += chunk;
+        });
+        response.on("end", () => {
+          resolve({ status: response.statusCode ?? 0, headers: response.headers, body });
+        });
+      },
+    );
+    request.on("error", reject);
+    request.end();
+  });
+}
+
+function expectSecurityHeaders(headers: Headers | RawHttpResponse["headers"]): void {
+  const read = (name: string): string | null => {
+    if (headers instanceof Headers) {
+      return headers.get(name);
+    }
+    const value = headers[name];
+    return Array.isArray(value) ? (value[0] ?? null) : (value ?? null);
+  };
+  expect(read("x-content-type-options")).toBe("nosniff");
+  expect(read("x-frame-options")).toBe("DENY");
+  expect(read("referrer-policy")).toBe("same-origin");
+  const csp = read("content-security-policy") ?? "";
+  expect(csp).toContain("frame-ancestors 'none'");
+  expect(csp).toContain("base-uri 'self'");
+  expect(csp).toContain("form-action 'self'");
 }
 
 async function postJson(
@@ -281,12 +347,16 @@ async function postJson(
   });
 }
 
-async function postForm(path: string, fields: Record<string, string>): Promise<Response> {
+async function postForm(
+  path: string,
+  fields: Record<string, string>,
+  headers: Record<string, string> = {},
+): Promise<Response> {
   const params = new URLSearchParams(fields);
   return fetch(`${baseUrl}${path}`, {
     method: "POST",
     redirect: "manual",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
+    headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
     body: params.toString(),
   });
 }
@@ -929,6 +999,624 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
     }
   });
 
+  it("applies baseline security headers on public pages, redirects and 401 responses", async () => {
+    const loginPage = await fetch(`${baseUrl}/login`, { redirect: "manual" });
+    expect(loginPage.status).toBe(200);
+    expectSecurityHeaders(loginPage.headers);
+
+    const home = await fetch(`${baseUrl}/`, { redirect: "manual" });
+    expect([302, 303, 307, 308]).toContain(home.status);
+    expectSecurityHeaders(home.headers);
+
+    const me = await fetch(`${baseUrl}/api/auth/me`, { redirect: "manual" });
+    expect(me.status).toBe(401);
+    expectSecurityHeaders(me.headers);
+
+    const health = await fetch(`${baseUrl}/api/health`, { redirect: "manual" });
+    expect(health.status).toBe(200);
+    expectSecurityHeaders(health.headers);
+
+    const dotApi = await fetch(`${baseUrl}/api/v1/export.json`, { redirect: "manual" });
+    expect(dotApi.status).toBe(401);
+    expectSecurityHeaders(dotApi.headers);
+
+    const rawLogin = await rawRequest("/login");
+    expect(rawLogin.status).toBe(200);
+    expectSecurityHeaders(rawLogin.headers);
+  });
+
+  it("marks auth API responses as Cache-Control: no-store", async () => {
+    await clearAttempts();
+    const meAnon = await fetch(`${baseUrl}/api/auth/me`, { redirect: "manual" });
+    expect(meAnon.status).toBe(401);
+    expect(meAnon.headers.get("cache-control")).toBe("no-store");
+
+    const noCsrf = await loginJson({ csrfToken: null });
+    expect(noCsrf.status).toBe(403);
+    expect(noCsrf.headers.get("cache-control")).toBe("no-store");
+
+    const badRequest = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/json" },
+      body: "{not-json",
+    });
+    expect(badRequest.status).toBe(400);
+    expect(badRequest.headers.get("cache-control")).toBe("no-store");
+
+    const wrong = await loginJson({ password: "No-Store-Wrong-Password-1" });
+    expect(wrong.status).toBe(401);
+    expect(wrong.headers.get("cache-control")).toBe("no-store");
+
+    const login = await loginJson();
+    expect(login.status).toBe(200);
+    expect(login.headers.get("cache-control")).toBe("no-store");
+    const token = extractSetCookie(login, SESSION_COOKIE_NAME);
+    if (!token) throw new Error("No session token");
+    issuedTokens.push(token);
+
+    const me = await fetch(`${baseUrl}/api/auth/me`, { headers: cookieHeader(token) });
+    expect(me.status).toBe(200);
+    expect(me.headers.get("cache-control")).toBe("no-store");
+
+    const logoutNoCsrf = await postJson("/api/auth/logout", {}, cookieHeader(token));
+    expect(logoutNoCsrf.status).toBe(403);
+    expect(logoutNoCsrf.headers.get("cache-control")).toBe("no-store");
+
+    const csrf = await getCsrfToken();
+    const logout = await postJson(
+      "/api/auth/logout",
+      { [CSRF_FIELD_NAME]: csrf },
+      cookieHeader(token),
+    );
+    expect(logout.status).toBe(200);
+    expect(logout.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("rejects expired, forged, wrong-secret and malformed CSRF tokens", async () => {
+    await clearAttempts();
+    const expired = createCsrfToken(TEST_AUTH_SECRET, { ttlSeconds: -60 });
+    const expiredLogin = await loginJson({ csrfToken: expired });
+    expect(expiredLogin.status).toBe(403);
+    expect(await expiredLogin.json()).toEqual({ error: "csrf" });
+
+    const wrongSecret = createCsrfToken("another-auth-secret-0123456789-abcdefghijklmnop");
+    const wrongSecretLogin = await loginJson({ csrfToken: wrongSecret });
+    expect(wrongSecretLogin.status).toBe(403);
+
+    const valid = await getCsrfToken();
+    const parts = valid.split(".");
+    const expiresRaw = parts[0] ?? "";
+    const nonce = parts[1] ?? "";
+    const signature = parts[2] ?? "";
+    const forgedFuture = `${Number(expiresRaw) + 3600}.${nonce}.${signature}`;
+    expect((await loginJson({ csrfToken: forgedFuture })).status).toBe(403);
+    const tamperedSignature = `${expiresRaw}.${nonce}.${signature.slice(0, -1)}${signature.endsWith("A") ? "B" : "A"}`;
+    expect((await loginJson({ csrfToken: tamperedSignature })).status).toBe(403);
+    const shortNonce = `${expiresRaw}.short.${signature}`;
+    expect((await loginJson({ csrfToken: shortNonce })).status).toBe(403);
+    expect((await loginJson({ csrfToken: `${valid}${"x".repeat(600)}` })).status).toBe(403);
+    for (const malformed of ["", "abc", "a.b", "a.b.c.d", "...", "null"]) {
+      const response = await loginJson({ csrfToken: malformed });
+      expect(response.status, `token ${JSON.stringify(malformed)}`).toBe(403);
+    }
+    const noSession = await fetch(`${baseUrl}/api/auth/me`, { redirect: "manual" });
+    expect(noSession.status).toBe(401);
+
+    // A valid token still works; invalid tokens are also rejected on logout
+    // without revoking the active session.
+    const login = await loginJson();
+    expect(login.status).toBe(200);
+    const token = extractSetCookie(login, SESSION_COOKIE_NAME);
+    if (!token) throw new Error("No session token");
+    issuedTokens.push(token);
+
+    for (const badToken of [expired, wrongSecret, forgedFuture, tamperedSignature]) {
+      const logout = await postJson(
+        "/api/auth/logout",
+        { [CSRF_FIELD_NAME]: badToken },
+        cookieHeader(token),
+      );
+      expect(logout.status).toBe(403);
+    }
+    const meStill = await fetch(`${baseUrl}/api/auth/me`, { headers: cookieHeader(token) });
+    expect(meStill.status).toBe(200);
+  });
+
+  it("enforces Origin/Host checks on state-changing requests and blocks open redirects via next", async () => {
+    await clearAttempts();
+    const csrf = await getCsrfToken();
+    const selfOrigin = new URL(baseUrl).origin;
+    const otherOrigin = `http://127.0.0.1:${Number(new URL(baseUrl).port) + 1}`;
+
+    // Same host+port Origin is accepted with a valid CSRF token.
+    const sameOrigin = await loginJson({ csrfToken: csrf, headers: { origin: selfOrigin } });
+    expect(sameOrigin.status).toBe(200);
+    const token = extractSetCookie(sameOrigin, SESSION_COOKIE_NAME);
+    if (!token) throw new Error("No session token");
+    issuedTokens.push(token);
+
+    // Different port/host, malformed and "null" origins are rejected.
+    for (const origin of [otherOrigin, "https://evil.example", "null", "not a url"]) {
+      const rejected = await loginJson({ csrfToken: csrf, headers: { origin } });
+      expect(rejected.status, `origin ${origin}`).toBe(403);
+      expect(await rejected.json()).toEqual({ error: "csrf" });
+      expect(extractSetCookie(rejected, SESSION_COOKIE_NAME)).toBeNull();
+    }
+
+    // Cross-origin logout is rejected (JSON and form) and keeps the session alive.
+    const crossLogout = await postJson(
+      "/api/auth/logout",
+      { [CSRF_FIELD_NAME]: csrf },
+      { ...cookieHeader(token), origin: "https://evil.example" },
+    );
+    expect(crossLogout.status).toBe(403);
+    const crossLogoutForm = await postForm(
+      "/api/auth/logout",
+      { [CSRF_FIELD_NAME]: csrf },
+      { ...cookieHeader(token), origin: "https://evil.example" },
+    );
+    expect(crossLogoutForm.status).toBe(403);
+    const meStill = await fetch(`${baseUrl}/api/auth/me`, { headers: cookieHeader(token) });
+    expect(meStill.status).toBe(200);
+
+    // Cross-origin form login redirects back with a generic CSRF error.
+    const crossForm = await postForm(
+      "/api/auth/login",
+      {
+        email: OWNER_EMAIL,
+        password: OWNER_PASSWORD,
+        [CSRF_FIELD_NAME]: csrf,
+        next: "/monitoring",
+      },
+      { origin: "https://evil.example" },
+    );
+    expect(crossForm.status).toBe(303);
+    const crossLocation = locationUrl(crossForm);
+    expect(crossLocation.pathname).toBe("/login");
+    expect(crossLocation.searchParams.get("error")).toBe("csrf");
+    expect(crossLocation.searchParams.get("next")).toBe("/monitoring");
+    expect(extractSetCookie(crossForm, SESSION_COOKIE_NAME)).toBeNull();
+
+    // Open-redirect payloads in `next` collapse to "/" after a successful login.
+    const basePort = new URL(baseUrl).port;
+    const localOrigins = new Set([selfOrigin, `http://localhost:${basePort}`]);
+    const evilNexts = [
+      "https://evil.example",
+      "https://evil.example/path",
+      "//evil.example",
+      "///evil.example",
+      "/\\evil.example",
+      "\\\\evil.example",
+      "javascript:alert(1)",
+      "http:evil.example",
+    ];
+    for (const evilNext of evilNexts) {
+      const response = await postForm("/api/auth/login", {
+        email: OWNER_EMAIL,
+        password: OWNER_PASSWORD,
+        [CSRF_FIELD_NAME]: csrf,
+        next: evilNext,
+      });
+      expect(response.status, `next ${JSON.stringify(evilNext)}`).toBe(303);
+      const location = new URL(response.headers.get("location") ?? "", baseUrl);
+      expect(localOrigins.has(location.origin), `next ${JSON.stringify(evilNext)}`).toBe(true);
+      expect(location.pathname, `next ${JSON.stringify(evilNext)}`).toBe("/");
+      expect(location.search, `next ${JSON.stringify(evilNext)}`).toBe("");
+    }
+
+    // Legitimate internal `next` is preserved.
+    const internalForm = await postForm("/api/auth/login", {
+      email: OWNER_EMAIL,
+      password: OWNER_PASSWORD,
+      [CSRF_FIELD_NAME]: csrf,
+      next: "/monitoring?tab=1",
+    });
+    expect(internalForm.status).toBe(303);
+    const internalLocation = new URL(internalForm.headers.get("location") ?? "", baseUrl);
+    expect(localOrigins.has(internalLocation.origin)).toBe(true);
+    expect(internalLocation.pathname).toBe("/monitoring");
+    expect(internalLocation.search).toBe("?tab=1");
+    const internalToken = extractSetCookie(internalForm, SESSION_COOKIE_NAME);
+    if (internalToken) issuedTokens.push(internalToken);
+  });
+
+  it("keeps login rate limits atomic under parallel requests", async () => {
+    await clearAttempts();
+    const csrf = await getCsrfToken();
+    const parallelEmail = await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        loginJson({
+          password: `Parallel-Wrong-Password-${index}`,
+          csrfToken: csrf,
+          headers: { "x-real-ip": "203.0.113.80" },
+        }),
+      ),
+    );
+    const emailStatuses = parallelEmail.map((response) => response.status);
+    expect(emailStatuses.filter((status) => status === 401)).toHaveLength(5);
+    expect(emailStatuses.filter((status) => status === 429)).toHaveLength(5);
+    for (const response of parallelEmail) {
+      expect(extractSetCookie(response, SESSION_COOKIE_NAME)).toBeNull();
+      if (response.status === 429) {
+        expect(await response.json()).toEqual({ error: "rate_limited" });
+        const retryAfter = Number(response.headers.get("retry-after"));
+        expect(Number.isInteger(retryAfter)).toBe(true);
+        expect(retryAfter).toBeGreaterThan(0);
+        expect(retryAfter).toBeLessThanOrEqual(900);
+      } else {
+        expect(await response.json()).toEqual({ error: "invalid" });
+      }
+    }
+    const emailRows = await db.pool.query<{ count: number }>(
+      "select count(*)::int as count from auth_login_attempts where email = $1",
+      [OWNER_EMAIL],
+    );
+    expect(emailRows.rows[0]?.count).toBe(5);
+
+    // Per-IP limit across 24 distinct emails fired in parallel from one trusted IP.
+    await clearAttempts();
+    const parallelIp = await Promise.all(
+      Array.from({ length: 24 }, (_, index) =>
+        loginJson({
+          email: `ip-parallel-${index}@example.invalid`,
+          password: "Parallel-Wrong-Password-IP-1",
+          csrfToken: csrf,
+          headers: { "x-real-ip": "203.0.113.81" },
+        }),
+      ),
+    );
+    const ipStatuses = parallelIp.map((response) => response.status);
+    expect(ipStatuses.filter((status) => status === 401)).toHaveLength(20);
+    expect(ipStatuses.filter((status) => status === 429)).toHaveLength(4);
+    for (const response of parallelIp) {
+      expect(extractSetCookie(response, SESSION_COOKIE_NAME)).toBeNull();
+      if (response.status === 429) {
+        const retryAfter = Number(response.headers.get("retry-after"));
+        expect(Number.isInteger(retryAfter)).toBe(true);
+        expect(retryAfter).toBeGreaterThan(0);
+        expect(retryAfter).toBeLessThanOrEqual(900);
+      }
+    }
+    const ipRows = await db.pool.query<{ count: number }>(
+      "select count(*)::int as count from auth_login_attempts where ip = $1",
+      ["203.0.113.81"],
+    );
+    expect(ipRows.rows[0]?.count).toBe(20);
+  });
+
+  it("recovers after the rate-limit window, clears email failures on success and prunes old attempts", async () => {
+    await clearAttempts();
+    const csrf = await getCsrfToken();
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const failed = await loginJson({
+        password: `Window-Wrong-${attempt}-xxxx`,
+        csrfToken: csrf,
+      });
+      expect(failed.status).toBe(401);
+    }
+    const blocked = await loginJson({ csrfToken: csrf });
+    expect(blocked.status).toBe(429);
+    const retryAfter = Number(blocked.headers.get("retry-after"));
+    expect(Number.isInteger(retryAfter)).toBe(true);
+    expect(retryAfter).toBeGreaterThan(0);
+    expect(retryAfter).toBeLessThanOrEqual(900);
+
+    // Attempts shifted beyond the 15-minute window no longer block login.
+    await db.pool.query(
+      "update auth_login_attempts set attempted_at = now() - interval '16 minutes' where email = $1",
+      [OWNER_EMAIL],
+    );
+    const recovered = await loginJson({ csrfToken: csrf });
+    expect(recovered.status).toBe(200);
+    const recoveredToken = extractSetCookie(recovered, SESSION_COOKIE_NAME);
+    if (recoveredToken) issuedTokens.push(recoveredToken);
+    const afterRecovery = await db.pool.query<{ count: number }>(
+      "select count(*)::int as count from auth_login_attempts where email = $1",
+      [OWNER_EMAIL],
+    );
+    expect(afterRecovery.rows[0]?.count).toBe(0);
+
+    // Four failures followed by a success clear the email counter.
+    await clearAttempts();
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const failed = await loginJson({
+        password: `Clear-Wrong-${attempt}-xxxx`,
+        csrfToken: csrf,
+      });
+      expect(failed.status).toBe(401);
+    }
+    const success = await loginJson({ csrfToken: csrf });
+    expect(success.status).toBe(200);
+    const successToken = extractSetCookie(success, SESSION_COOKIE_NAME);
+    if (successToken) issuedTokens.push(successToken);
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const failed = await loginJson({
+        password: `After-Clear-Wrong-${attempt}-xx`,
+        csrfToken: csrf,
+      });
+      expect(failed.status).toBe(401);
+    }
+    const fifthFailure = await loginJson({
+      password: "After-Clear-Wrong-5-xx",
+      csrfToken: csrf,
+    });
+    expect(fifthFailure.status).toBe(401);
+    const blockedAgain = await loginJson({ csrfToken: csrf });
+    expect(blockedAgain.status).toBe(429);
+
+    // Rows older than the 24-hour retention are pruned on the next failure.
+    await clearAttempts();
+    const oldEmail = "retention-old@example.invalid";
+    await db.pool.query(
+      "insert into auth_login_attempts (email, ip, attempted_at) values ($1, null, now() - interval '25 hours')",
+      [oldEmail],
+    );
+    const freshFailure = await loginJson({
+      email: oldEmail,
+      password: "Retention-Wrong-Password-1",
+      csrfToken: csrf,
+    });
+    expect(freshFailure.status).toBe(401);
+    const oldRows = await db.pool.query<{ count: number }>(
+      "select count(*)::int as count from auth_login_attempts where email = $1",
+      [oldEmail],
+    );
+    expect(oldRows.rows[0]?.count).toBe(1);
+    const staleRows = await db.pool.query<{ count: number }>(
+      "select count(*)::int as count from auth_login_attempts where attempted_at < now() - interval '24 hours'",
+    );
+    expect(staleRows.rows[0]?.count).toBe(0);
+  });
+
+  it("validates and normalizes the trusted proxy IP header (single IP literal only)", async () => {
+    await clearAttempts();
+    const csrf = await getCsrfToken();
+    const cases: { email: string; header: string; expectedIp: string | null }[] = [
+      { email: "ip-comma@example.invalid", header: "1.2.3.4, 5.6.7.8", expectedIp: null },
+      { email: "ip-port@example.invalid", header: "203.0.113.70:1234", expectedIp: null },
+      { email: "ip-garbage@example.invalid", header: "not-an-ip", expectedIp: null },
+      { email: "ip-oversized@example.invalid", header: "1".repeat(65), expectedIp: null },
+      { email: "ip-empty@example.invalid", header: "   ", expectedIp: null },
+      { email: "ip-ipv6@example.invalid", header: "[2001:DB8::1]", expectedIp: "2001:db8::1" },
+      { email: "ip-trimmed@example.invalid", header: " 203.0.113.71 ", expectedIp: "203.0.113.71" },
+    ];
+    for (const testCase of cases) {
+      const response = await loginJson({
+        email: testCase.email,
+        password: "Header-Validation-Wrong-1",
+        csrfToken: csrf,
+        headers: { "x-real-ip": testCase.header, "x-forwarded-for": "198.51.100.200" },
+      });
+      expect(response.status).toBe(401);
+      const rows = await db.pool.query<{ ip: string | null }>(
+        "select ip from auth_login_attempts where email = $1",
+        [testCase.email],
+      );
+      expect(rows.rows, `header ${JSON.stringify(testCase.header)}`).toHaveLength(1);
+      expect(rows.rows[0]?.ip, `header ${JSON.stringify(testCase.header)}`).toBe(
+        testCase.expectedIp,
+      );
+    }
+    // Malformed trusted headers never fall back to x-forwarded-for.
+    const xffRows = await db.pool.query<{ count: number }>(
+      "select count(*)::int as count from auth_login_attempts where ip = $1",
+      ["198.51.100.200"],
+    );
+    expect(xffRows.rows[0]?.count).toBe(0);
+  });
+
+  it("keeps unusual, encoded, dot and traversal-like paths protected", async () => {
+    const apiPaths = [
+      "/api/monitoring/overview",
+      "/api/monitoring/job-runs",
+      "/api/monitoring/overview/",
+      "/api/monitoring/overview.json",
+      "/api//monitoring/overview",
+      "/api/./monitoring/overview",
+      "/api/%6donitoring/overview",
+      "/api/monitoring/%6fverview",
+      "/api/monitoring/overview%00",
+      "/api/monitoring/overview?limit=1",
+      "/api/health/../monitoring/overview",
+      "/api/auth/../monitoring/overview",
+      "/api/auth/%2e%2e/monitoring/overview",
+      "/api/auth/..%2fmonitoring/overview",
+      "/api/auth/me/../logout",
+      "/API/monitoring/overview",
+      "/api/v1/export.json",
+    ];
+    for (const rawPath of apiPaths) {
+      const response = await rawRequest(rawPath);
+      expect(response.status, `raw path ${rawPath}`).toBeGreaterThanOrEqual(300);
+      expect(response.body, `raw path ${rawPath}`).not.toContain('"summary"');
+      expect(response.body, `raw path ${rawPath}`).not.toContain("jobRuns");
+    }
+    const overview = await rawRequest("/api/monitoring/overview");
+    expect(overview.status).toBe(401);
+    expect(JSON.parse(overview.body)).toEqual({ error: "unauthorized" });
+    const authRoot = await rawRequest("/api/auth");
+    expect(authRoot.status).toBe(401);
+    const registerGet = await rawRequest("/api/auth/register");
+    expect(registerGet.status).toBe(404);
+
+    const pagePaths = [
+      "/monitoring",
+      "/monitoring/overview.json",
+      "/monitoring/.",
+      "/monitoring/..",
+      "/guide/v1.2/quest.1",
+      "/login/../monitoring",
+      "/%2e%2e/monitoring",
+      "/monitoring%2f..%2fapi%2fmonitoring%2foverview",
+      "/monitoring?tab=1",
+    ];
+    for (const rawPath of pagePaths) {
+      const first = await rawRequest(rawPath);
+      expect(first.status, `raw path ${rawPath}`).not.toBe(200);
+      expect(first.body, `raw path ${rawPath}`).not.toContain('"summary"');
+      // Follow same-origin redirects (proxy redirects, Next.js path
+      // normalization such as trailing slashes) and require that the chain
+      // always ends on the login page, never on private content.
+      let status = first.status;
+      let location = first.headers.location;
+      let body = first.body;
+      let currentUrl = new URL(rawPath, baseUrl);
+      let hops = 0;
+      while ([301, 302, 303, 307, 308].includes(status) && location && hops < 6) {
+        const target = new URL(Array.isArray(location) ? (location[0] ?? "/") : location, baseUrl);
+        expect(
+          target.hostname === "127.0.0.1" || target.hostname === "localhost",
+          `raw path ${rawPath} redirected off-origin to ${target.origin}`,
+        ).toBe(true);
+        const nextResponse = await fetch(target, { redirect: "manual" });
+        status = nextResponse.status;
+        location = nextResponse.headers.get("location") ?? undefined;
+        body = await nextResponse.text();
+        currentUrl = target;
+        hops += 1;
+      }
+      if (status === 200) {
+        // A 200 is acceptable only when the redirect chain ended on the public login page.
+        expect(currentUrl.pathname, `raw path ${rawPath}`).toBe("/login");
+        expect(body, `raw path ${rawPath}`).not.toContain('"summary"');
+      } else {
+        expect([400, 401, 404], `raw path ${rawPath}`).toContain(status);
+      }
+    }
+  });
+
+  it("renders only allow-listed error messages on the login page", async () => {
+    const cases: [string, string | null][] = [
+      ["invalid", "Неверный email или пароль."],
+      ["rate_limited", "Слишком много неудачных попыток входа. Попробуйте позже."],
+      ["csrf", "Проверка безопасности формы не пройдена. Обновите страницу и попробуйте снова."],
+      ["internal", "Внутренняя ошибка. Попробуйте ещё раз."],
+      ["__proto__", null],
+      ["constructor", null],
+      ["prototype", null],
+      ["toString", null],
+      ["valueOf", null],
+      ["hasOwnProperty", null],
+      ["<script>alert(1)</script>", null],
+      ["invalid<script>", null],
+      ["", null],
+    ];
+    for (const [code, expected] of cases) {
+      const response = await fetch(`${baseUrl}/login?error=${encodeURIComponent(code)}`, {
+        redirect: "manual",
+      });
+      expect(response.status, `error code ${JSON.stringify(code)}`).toBe(200);
+      const html = await response.text();
+      expect(html, `error code ${JSON.stringify(code)}`).not.toContain("[object Object]");
+      expect(html, `error code ${JSON.stringify(code)}`).not.toContain("native code");
+      expect(html, `error code ${JSON.stringify(code)}`).not.toContain("<script>alert(1)</script>");
+      if (expected) {
+        expect(html, `error code ${JSON.stringify(code)}`).toContain('role="alert"');
+        expect(html, `error code ${JSON.stringify(code)}`).toContain(expected);
+      } else {
+        expect(html, `error code ${JSON.stringify(code)}`).not.toContain('role="alert"');
+      }
+    }
+
+    // The `next` hidden field is sanitized before rendering.
+    const evilNextPage = await fetch(
+      `${baseUrl}/login?next=${encodeURIComponent("//evil.example")}`,
+      { redirect: "manual" },
+    );
+    const evilNextHtml = await evilNextPage.text();
+    expect(evilNextHtml).toContain('name="next" value="/"');
+    expect(evilNextHtml).not.toContain('name="next" value="//evil.example"');
+    const goodNextPage = await fetch(
+      `${baseUrl}/login?next=${encodeURIComponent("/monitoring?tab=1")}`,
+      { redirect: "manual" },
+    );
+    expect(await goodNextPage.text()).toContain('name="next" value="/monitoring?tab=1"');
+
+    // A failed form login redirects to the allow-listed error code and renders it.
+    await clearAttempts();
+    const csrf = await getCsrfToken();
+    const wrongForm = await postForm("/api/auth/login", {
+      email: OWNER_EMAIL,
+      password: "Login-Page-Error-Wrong-1",
+      [CSRF_FIELD_NAME]: csrf,
+      next: "/monitoring",
+    });
+    expect(wrongForm.status).toBe(303);
+    const location = locationUrl(wrongForm);
+    expect(location.pathname).toBe("/login");
+    expect(location.searchParams.get("error")).toBe("invalid");
+    expect(location.searchParams.get("next")).toBe("/monitoring");
+    const followed = await fetch(location.toString(), { redirect: "manual" });
+    expect(followed.status).toBe(200);
+    const followedHtml = await followed.text();
+    expect(followedHtml).toContain("Неверный email или пароль.");
+    expect(followedHtml).toContain('name="next" value="/monitoring"');
+  });
+
+  it("rejects injection-like credentials and stores only a SHA-256 session token hash", async () => {
+    await clearAttempts();
+    const injection = await loginJson({
+      email: "' OR '1'='1' --@example.invalid",
+      password: "' OR '1'='1",
+    });
+    expect(injection.status).toBe(401);
+    expect(await injection.json()).toEqual({ error: "invalid" });
+    expect(extractSetCookie(injection, SESSION_COOKIE_NAME)).toBeNull();
+
+    const quotedEmail = await loginJson({
+      email: "o'wner'--@example.invalid",
+      password: "' OR 1=1 --",
+    });
+    expect(quotedEmail.status).toBe(401);
+    expect(await quotedEmail.json()).toEqual({ error: "invalid" });
+    const accounts = await db.pool.query<{ count: number }>(
+      "select count(*)::int as count from accounts",
+    );
+    expect(accounts.rows[0]?.count).toBe(1);
+
+    const login = await loginJson();
+    expect(login.status).toBe(200);
+    const token = extractSetCookie(login, SESSION_COOKIE_NAME);
+    if (!token) throw new Error("No session token");
+    issuedTokens.push(token);
+
+    const expectedHash = createHash("sha256").update(token).digest("hex");
+    const hashRows = await db.pool.query<{ token_hash: string }>(
+      "select token_hash from sessions where token_hash = $1",
+      [expectedHash],
+    );
+    expect(hashRows.rows).toHaveLength(1);
+    expect(hashRows.rows[0]?.token_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(hashRows.rows[0]?.token_hash).not.toBe(token);
+    const rawTokenRows = await db.pool.query<{ count: number }>(
+      "select count(*)::int as count from sessions where token_hash = $1",
+      [token],
+    );
+    expect(rawTokenRows.rows[0]?.count).toBe(0);
+
+    // Corrupted and unknown session tokens are rejected on API and pages.
+    const corruptedTokens = [
+      `${token.slice(0, -1)}${token.endsWith("A") ? "B" : "A"}`,
+      `${token}x`,
+      randomBytes(48).toString("base64url"),
+      "not-a-session",
+    ];
+    for (const bad of corruptedTokens) {
+      const me = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: cookieHeader(bad),
+        redirect: "manual",
+      });
+      expect(me.status, `token ${bad.slice(0, 12)}`).toBe(401);
+      const home = await fetch(`${baseUrl}/`, {
+        headers: cookieHeader(bad),
+        redirect: "manual",
+      });
+      expect([302, 303, 307, 308]).toContain(home.status);
+      expect(locationUrl(home).pathname).toBe("/login");
+    }
+  });
+
   it("does not log passwords, session tokens, hashes or the auth secret", async () => {
     const logs = mainServerLogs();
     expect(logs.length).toBeGreaterThan(0);
@@ -939,9 +1627,32 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
     for (const token of issuedTokens) {
       expect(logs).not.toContain(token);
     }
+    for (const csrfToken of issuedCsrfTokens) {
+      expect(logs).not.toContain(csrfToken);
+    }
+    for (const password of [
+      "Wrong-Password",
+      "Brute-Force-Wrong",
+      "Parallel-Wrong-Password",
+      "Header-Validation-Wrong",
+      "Window-Wrong",
+      "Clear-Wrong",
+      "Login-Page-Error-Wrong",
+      "No-Store-Wrong-Password",
+      "Http-Correct-Horse",
+      "Definitely-Wrong",
+      "Form-Wrong",
+    ]) {
+      expect(logs).not.toContain(password);
+    }
+    const lowerLogs = logs.toLowerCase();
+    for (const forbiddenHeader of ["authorization", "set-cookie", "x-csrf-token", "cookie="]) {
+      expect(lowerLogs).not.toContain(forbiddenHeader);
+    }
     // No PII (IP addresses, email) in logs either.
     expect(logs).not.toContain("203.0.113.");
     expect(logs).not.toContain("198.51.100.");
     expect(logs).not.toContain(OWNER_EMAIL);
+    expect(logs).not.toContain("ip-parallel-");
   });
 });

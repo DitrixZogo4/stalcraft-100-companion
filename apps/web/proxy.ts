@@ -5,6 +5,7 @@ import {
   PUBLIC_HEALTH_PATH,
   SESSION_COOKIE_NAME,
 } from "@stalcraft/shared";
+import { applySecurityHeaders } from "./lib/security-headers";
 
 /**
  * Centralized optimistic route protection (Next.js 16 `proxy.ts`, Node.js
@@ -18,6 +19,11 @@ import {
  * `/login` is always reachable and `/api/auth/*` handlers enforce their own
  * session/CSRF checks, so redirect loops are impossible.
  */
+function withSecurityHeaders(response: NextResponse): NextResponse {
+  applySecurityHeaders(response.headers);
+  return response;
+}
+
 export function proxy(request: NextRequest): NextResponse {
   const { pathname, search } = request.nextUrl;
 
@@ -26,23 +32,23 @@ export function proxy(request: NextRequest): NextResponse {
     pathname === PUBLIC_HEALTH_PATH ||
     pathname.startsWith(AUTH_API_PREFIX)
   ) {
-    return NextResponse.next();
+    return withSecurityHeaders(NextResponse.next());
   }
 
   const hasSessionCookie = Boolean(request.cookies.get(SESSION_COOKIE_NAME)?.value);
   if (hasSessionCookie) {
-    return NextResponse.next();
+    return withSecurityHeaders(NextResponse.next());
   }
 
   if (pathname.startsWith("/api/")) {
-    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+    return withSecurityHeaders(NextResponse.json({ error: "unauthorized" }, { status: 401 }));
   }
 
   const loginUrl = new URL(LOGIN_PATH, request.url);
   if (pathname !== "/" || search) {
     loginUrl.searchParams.set("next", `${pathname}${search}`);
   }
-  return NextResponse.redirect(loginUrl);
+  return withSecurityHeaders(NextResponse.redirect(loginUrl));
 }
 
 export const config = {

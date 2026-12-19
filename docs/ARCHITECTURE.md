@@ -314,6 +314,9 @@ MapLibre GL JS — только движок рендера. Источник к
 - Приватный доступ в v1: все маршруты, кроме `/login` и `/api/health`, требуют сессию владельца.
 - Загруженные изображения проверяются по MIME/размеру, перекодируются, хранятся в S3 с неугадываемыми ключами.
 - Аудит действий в `audit_log`.
+- **Заголовки безопасности (T-803):** все ответы web-приложения (страницы, route handlers, 401 и редиректы `proxy.ts`) получают `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, CSP `frame-ancestors 'none'; base-uri 'self'; form-action 'self'` (`apps/web/lib/security-headers.ts`, `next.config.ts` `headers()`, `proxy.ts`). Выбран `same-origin`, а не `no-referrer`: при `no-referrer` Chromium отправляет `Origin: null` в same-origin POST формы, и проверка `Origin`/`Host` отклоняет вход.
+- **Ответы аутентификации (T-803):** `/api/auth/login`, `/api/auth/logout`, `/api/auth/me` всегда отдают `Cache-Control: no-store` (`AUTH_NO_STORE_HEADERS`).
+- **Ошибки входа (T-803):** страница `/login` отображает только сообщения из allow-list кодов (`invalid`, `rate_limited`, `csrf`, `internal`) через `resolveLoginErrorMessage` (`apps/web/lib/login-errors.ts`, `Object.hasOwn` по замороженной карте); произвольные значения `?error=` игнорируются.
 
 ### 11.1 Защита ветки `main` — фактическое состояние
 
