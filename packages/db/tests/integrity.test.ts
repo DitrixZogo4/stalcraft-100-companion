@@ -503,10 +503,103 @@ describe("database integrity on real PostgreSQL 18", () => {
       await expect(q("delete from sources where id = $1", [seedSourceId])).rejects.toMatchObject(
         CHECK_VIOLATION,
       );
-      const seed = await q1<{ is_active: boolean }>("select is_active from sources where id = $1", [
-        seedSourceId,
-      ]);
-      expect(seed.is_active).toBe(true);
+      await expect(
+        q("update sources set url = 'https://example.invalid/seed-hijack' where id = $1", [
+          seedSourceId,
+        ]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(
+        q(
+          `update sources set fetch_config = '{"adapter":"http","manual":false}'::jsonb where id = $1`,
+          [seedSourceId],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      const seed = await q1<{
+        is_active: boolean;
+        url: string;
+        fetch_config: unknown;
+        source_type: string;
+        tier: number;
+        code: string;
+      }>(
+        "select is_active, url, fetch_config, source_type, tier, code from sources where id = $1",
+        [seedSourceId],
+      );
+      expect(seed).toEqual({
+        is_active: true,
+        url: "manual://owner-observation",
+        fetch_config: { manual: true },
+        source_type: "owner_observation",
+        tier: 3,
+        code: "manual_owner_observation",
+      });
+    });
+
+    it("rejects TRUNCATE TABLE sources CASCADE and preserves the seed and dependent rows after rollback", async () => {
+      const conn = await client.pool.connect();
+      try {
+        await conn.query("begin");
+        const tempSource = await conn.query<{ id: string }>(
+          `insert into sources (code, title, url, source_type, tier, created_at, updated_at)
+           values ('test_truncate_guard_source', 'Truncate guard', 'https://example.invalid/truncate-guard',
+                   'other', 4, now(), now())
+           returning id`,
+        );
+        const tempSourceId = tempSource.rows[0]!.id;
+        const tempSnapshot = await conn.query<{ id: string }>(
+          `insert into source_snapshots
+             (source_id, fetched_at, url, http_status, content_hash, raw_object_key,
+              normalized_text, idempotency_key, created_at)
+           values ($1, now(), 'https://example.invalid/truncate-guard', 200, 'truncate-guard-hash',
+                   'raw/fixture/truncate-guard', 'truncate guard text', 'truncate-guard-key', now())
+           returning id`,
+          [tempSourceId],
+        );
+        const tempSnapshotId = tempSnapshot.rows[0]!.id;
+
+        await conn.query("savepoint before_truncate");
+        let truncateError: unknown;
+        try {
+          await conn.query("truncate table sources cascade");
+        } catch (error) {
+          truncateError = error;
+        }
+        expect(truncateError).toMatchObject(CHECK_VIOLATION);
+        expect((truncateError as Error).message).toMatch(/cannot be truncated/i);
+
+        await conn.query("rollback to savepoint before_truncate");
+        const preservedSeed = await conn.query<{ is_active: boolean; url: string }>(
+          "select is_active, url from sources where id = $1",
+          [seedSourceId],
+        );
+        expect(preservedSeed.rows).toEqual([
+          { is_active: true, url: "manual://owner-observation" },
+        ]);
+        const preservedSource = await conn.query<{ id: string }>(
+          "select id from sources where id = $1",
+          [tempSourceId],
+        );
+        expect(preservedSource.rows).toEqual([{ id: tempSourceId }]);
+        const preservedSnapshot = await conn.query<{ id: string }>(
+          "select id from source_snapshots where id = $1 and source_id = $2",
+          [tempSnapshotId, tempSourceId],
+        );
+        expect(preservedSnapshot.rows).toEqual([{ id: tempSnapshotId }]);
+      } finally {
+        await conn.query("rollback").catch(() => {});
+        conn.release();
+      }
+
+      const seedCount = await q1<{ count: string }>(
+        "select count(*)::text as count from sources where id = $1",
+        [seedSourceId],
+      );
+      expect(Number(seedCount.count)).toBe(1);
+      const tempCount = await q1<{ count: string }>(
+        "select count(*)::text as count from sources where code = $1",
+        ["test_truncate_guard_source"],
+      );
+      expect(Number(tempCount.count)).toBe(0);
     });
   });
 

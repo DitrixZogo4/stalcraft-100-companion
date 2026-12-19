@@ -454,6 +454,12 @@ describe("sources registry service on a freshly migrated database", () => {
     expect(deleteError.code).toBe(CHECK_VIOLATION);
     expect(deleteError.message).toMatch(/cannot be deleted/i);
 
+    const seedBefore = await client.pool.query<{
+      url: string;
+      fetch_config: unknown;
+      is_active: boolean;
+    }>("select url, fetch_config, is_active from sources where id = $1", [seedId]);
+
     const protectedUpdates = [
       "update sources set is_active = false where id = $1",
       "update sources set code = 'seed_renamed' where id = $1",
@@ -466,12 +472,107 @@ describe("sources registry service on a freshly migrated database", () => {
       expect(error.message, sql).toMatch(/cannot be deactivated or have protected fields changed/i);
     }
 
+    const protectedSeedConfigUpdates = [
+      "update sources set url = 'https://example.invalid/seed-hijack' where id = $1",
+      `update sources set fetch_config = '{"adapter":"http","manual":false}'::jsonb where id = $1`,
+    ];
+    for (const sql of protectedSeedConfigUpdates) {
+      const error = await expectPgError(client.pool.query(sql, [seedId]));
+      expect(error.code, sql).toBe(CHECK_VIOLATION);
+      expect(error.message, sql).toMatch(/cannot have url or fetch_config changed/i);
+    }
+
+    const seedAfter = await client.pool.query<{
+      url: string;
+      fetch_config: unknown;
+      is_active: boolean;
+    }>("select url, fetch_config, is_active from sources where id = $1", [seedId]);
+    expect(seedAfter.rows[0]).toEqual(seedBefore.rows[0]);
+    expect(seedAfter.rows[0]).toEqual({
+      url: MANUAL_OWNER_OBSERVATION_URL,
+      fetch_config: { manual: true },
+      is_active: true,
+    });
+
     const seed = await getSource(client, seedId);
     expect(seed?.code).toBe(MANUAL_OWNER_OBSERVATION_CODE);
     expect(seed?.url).toBe(MANUAL_OWNER_OBSERVATION_URL);
     expect(seed?.sourceType).toBe("owner_observation");
     expect(seed?.tier).toBe(3);
     expect(seed?.isActive).toBe(true);
+    expect(seed?.fetchConfigSummary.manual).toBe(true);
+  });
+
+  it("rejects TRUNCATE TABLE sources CASCADE at the database level and preserves seed and dependent data", async () => {
+    const conn = await client.pool.connect();
+    try {
+      await conn.query("begin");
+      const tempSource = await conn.query<{ id: string }>(
+        `insert into sources (code, title, url, source_type, tier, created_at, updated_at)
+         values ('it_truncate_guard_source', 'Truncate guard fixture', 'https://example.invalid/truncate-fixture',
+                 'other', 4, now(), now())
+         returning id`,
+      );
+      const tempSourceId = tempSource.rows[0]!.id;
+      const tempSnapshot = await conn.query<{ id: string }>(
+        `insert into source_snapshots
+           (source_id, fetched_at, url, http_status, content_hash, raw_object_key, normalized_text,
+            idempotency_key, created_at)
+         values ($1, now(), 'https://example.invalid/truncate-fixture', 200, 'truncate-fixture-hash',
+                 'raw/fixture/truncate-guard', 'truncate fixture text', 'truncate-guard-fixture-key', now())
+         returning id`,
+        [tempSourceId],
+      );
+      const tempSnapshotId = tempSnapshot.rows[0]!.id;
+
+      await conn.query("savepoint before_truncate");
+      let truncateError: unknown;
+      try {
+        await conn.query("truncate table sources cascade");
+      } catch (error) {
+        truncateError = error;
+      }
+      expect(truncateError).toMatchObject({ code: CHECK_VIOLATION });
+      expect((truncateError as Error).message).toMatch(/cannot be truncated/i);
+
+      // Recover from the rejected statement inside the transaction and verify
+      // that neither the seed nor dependent fixture rows were removed.
+      await conn.query("rollback to savepoint before_truncate");
+      const preservedSeed = await conn.query<{
+        url: string;
+        fetch_config: unknown;
+        is_active: boolean;
+      }>("select url, fetch_config, is_active from sources where id = $1", [seedId]);
+      expect(preservedSeed.rows[0]).toEqual({
+        url: MANUAL_OWNER_OBSERVATION_URL,
+        fetch_config: { manual: true },
+        is_active: true,
+      });
+      const preservedSource = await conn.query<{ id: string }>(
+        "select id from sources where id = $1",
+        [tempSourceId],
+      );
+      expect(preservedSource.rows).toEqual([{ id: tempSourceId }]);
+      const preservedSnapshot = await conn.query<{ id: string }>(
+        "select id from source_snapshots where id = $1 and source_id = $2",
+        [tempSnapshotId, tempSourceId],
+      );
+      expect(preservedSnapshot.rows).toEqual([{ id: tempSnapshotId }]);
+    } finally {
+      await conn.query("rollback").catch(() => {});
+      conn.release();
+    }
+
+    // The final rollback removed the temporary fixtures but kept the seed.
+    const seedAfterRollback = await client.pool.query<{ id: string; is_active: boolean }>(
+      "select id, is_active from sources where id = $1",
+      [seedId],
+    );
+    expect(seedAfterRollback.rows).toEqual([{ id: seedId, is_active: true }]);
+    const leftover = await client.pool.query<{ id: string }>(
+      "select id from sources where code = 'it_truncate_guard_source'",
+    );
+    expect(leftover.rows).toHaveLength(0);
   });
 });
 
