@@ -41,7 +41,12 @@ export function proxy(request: NextRequest): NextResponse {
   }
 
   if (pathname.startsWith("/api/")) {
-    return withSecurityHeaders(NextResponse.json({ error: "unauthorized" }, { status: 401 }));
+    return withSecurityHeaders(
+      NextResponse.json(
+        { error: "unauthorized" },
+        { status: 401, headers: { "Cache-Control": "no-store" } },
+      ),
+    );
   }
 
   const loginUrl = new URL(LOGIN_PATH, request.url);

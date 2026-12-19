@@ -198,7 +198,14 @@ describe("T-802 PostgreSQL and S3 backups, restore verification and backup-verif
   });
 
   beforeEach(async () => {
-    await q("truncate table backup_runs, job_runs, monitor_jobs, sources cascade");
+    // Migration 0019 blocks TRUNCATE of sources; this test-only cleanup
+    // temporarily disables that guard for the fixture reset.
+    await client.pool.query('ALTER TABLE sources DISABLE TRIGGER "sources_no_truncate_trg"');
+    try {
+      await q("truncate table backup_runs, job_runs, monitor_jobs, sources cascade");
+    } finally {
+      await client.pool.query('ALTER TABLE sources ENABLE TRIGGER "sources_no_truncate_trg"');
+    }
     await dropPgBossSchema(client);
     fakeS3.clear();
     ({ logger, logs } = createCapturingLogger());

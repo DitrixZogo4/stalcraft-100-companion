@@ -169,7 +169,14 @@ describe("T-701 source monitor, scheduler and snapshots on PostgreSQL 18", () =>
     await client.pool.query(
       "truncate table job_runs, monitor_jobs, source_snapshots restart identity cascade",
     );
-    await client.pool.query("delete from sources where code like 't701_%'");
+    // Migration 0019 forbids physical DELETE of any source row, so test-only
+    // fixture cleanup disables the trigger for this single statement.
+    await client.pool.query('ALTER TABLE sources DISABLE TRIGGER "sources_no_delete_trg"');
+    try {
+      await client.pool.query("delete from sources where code like 't701_%'");
+    } finally {
+      await client.pool.query('ALTER TABLE sources ENABLE TRIGGER "sources_no_delete_trg"');
+    }
     await dropPgBossSchema(client);
     fakeS3.clear();
     fixture.requests.length = 0;
