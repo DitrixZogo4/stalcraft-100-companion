@@ -35,7 +35,7 @@
 
 **Выход:** CI зелёный, приложение поднимается одной командой, миграции применяются и откатываются, неаутентифицированный доступ закрыт, тулинг подтверждён. ✅ Выполнено (T-101…T-109 — `done`).
 
-## Этап 2 — Источники, достоверность и импорт контента (текущий; T-201 — `done`, T-202 — `done`, T-203…T-207 — `todo`)
+## Этап 2 — Источники, достоверность и импорт контента (текущий; T-201 — `done`, T-202 — `done`, T-203 — `review`, T-204…T-207 — `todo`)
 
 **Цель:** реестр источников и управляемое наполнение данными.
 
@@ -43,7 +43,7 @@
 - [x] Ручной ввод утверждений (`claims`) с доказательствами (`claim_sources`, несколько на источник, составной FK snapshot→source) — T-202, PR [#26](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/26) объединён в `main` (merge commit `b7f2be35b78e00bedde0d5e68939934251641549`, статус `done`; core-модуль `packages/core/src/claims`, приватный owner-only API `/api/claims*`; fail-closed confidence: создание claim только `unconfirmed`, иной статус — `400 invalid_body`/`confidence_review_required` до транзакции; повышение confidence — только T-203; финальный PR CI run [50607764749](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/50607764749) — 10/10 jobs `success`; post-merge CI run [50609402441](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/50609402441) — 9 применимых jobs `success`, `Commitlint` — `skipped`); T-203…T-207 — `todo`, T-206 не выполнена
 - Подтверждения для заданий/шагов/диалогов/наград/маркеров/коллекций/предметов/фракций/связей/условий/кампаний
 - Проверка URL, хранение снапшотов в S3, вычисление хэшей
-- Админ-ревью утверждений (подтвердить/опровергнуть/оспорить), история `claim_history`; запрет статуса выше `unconfirmed` без доказательств
+- [x] Админ-ревью утверждений (подтвердить/опровергнуть/оспорить), история `claim_history`; запрет статуса выше `unconfirmed` без доказательств — T-203, статус `review` (PR [#28](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/28) открыт, не объединён; ветка `feat/t203-claims-review-history`, миграция `0020_audit_log`, core-ревью, API `/api/claims/[claimId]/review` и `/api/claims/[claimId]/history`, owner-only UI `/claims`; T-206 не выполнена)
 - Импортёр структурированных данных (JSON/YAML) с валидацией и отчётом об ошибках
 - Data-quality проверки в CI
 
