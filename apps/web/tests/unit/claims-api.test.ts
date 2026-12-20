@@ -33,6 +33,7 @@ describe("claims API helpers (unit)", () => {
       manual_observation_description_required: 409,
       confidence_requires_evidence: 409,
       manual_only_confidence: 409,
+      confidence_review_required: 409,
       evidence_limit_exceeded: 409,
     };
     for (const [error, status] of Object.entries(expected)) {

@@ -814,13 +814,34 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
         name: "community without evidence",
         body: validItemClaim({ confidence: "community" }),
         path: "confidence",
-        code: "confidence_requires_evidence",
+        code: "confidence_review_required",
+      },
+      {
+        name: "community with ordinary evidence",
+        body: validItemClaim({ confidence: "community", evidence: [ordinaryEvidence()] }),
+        path: "confidence",
+        code: "confidence_review_required",
       },
       {
         name: "verified_official without evidence",
         body: validItemClaim({ confidence: "verified_official" }),
         path: "confidence",
-        code: "confidence_requires_evidence",
+        code: "confidence_review_required",
+      },
+      {
+        name: "verified_official with ordinary evidence",
+        body: validItemClaim({ confidence: "verified_official", evidence: [ordinaryEvidence()] }),
+        path: "confidence",
+        code: "confidence_review_required",
+      },
+      {
+        name: "verified_multi with two ordinary sources",
+        body: validItemClaim({
+          confidence: "verified_multi",
+          evidence: [ordinaryEvidence(), sourceBEvidence()],
+        }),
+        path: "confidence",
+        code: "confidence_review_required",
       },
       {
         name: "verified_multi with manual-only evidence",
@@ -829,7 +850,7 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
           evidence: [manualEvidence()],
         }),
         path: "confidence",
-        code: "manual_only_confidence",
+        code: "confidence_review_required",
       },
       {
         name: "verified_official with manual-only evidence",
@@ -838,7 +859,19 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
           evidence: [manualEvidence()],
         }),
         path: "confidence",
-        code: "manual_only_confidence",
+        code: "confidence_review_required",
+      },
+      {
+        name: "disputed with ordinary evidence",
+        body: validItemClaim({ confidence: "disputed", evidence: [ordinaryEvidence()] }),
+        path: "confidence",
+        code: "confidence_review_required",
+      },
+      {
+        name: "outdated with ordinary evidence",
+        body: validItemClaim({ confidence: "outdated", evidence: [ordinaryEvidence()] }),
+        path: "confidence",
+        code: "confidence_review_required",
       },
       {
         name: "notes too long",
@@ -1099,14 +1132,14 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
       method: "POST",
       headers: cookieHeader(sessionToken),
       body: {
-        ...validQuestClaim({ confidence: "community", evidence: [ordinaryEvidence()] }),
+        ...validQuestClaim({ confidence: "unconfirmed", evidence: [ordinaryEvidence()] }),
         csrfToken,
       },
     });
     expect(quest.response.status).toBe(201);
     const questClaim = claimOf(quest.body);
     questClaimId = questClaim.id;
-    expect(questClaim.confidence).toBe("community");
+    expect(questClaim.confidence).toBe("unconfirmed");
     expect(questClaim.evidenceCount).toBe(1);
     expect(questClaim.evidence).toHaveLength(1);
     const questEvidence = questClaim.evidence?.[0];
@@ -1126,14 +1159,13 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
       method: "POST",
       headers: ownerHeaders(),
       body: validFactionClaim({
-        confidence: "verified_multi",
         evidence: [ordinaryEvidence(), sourceBEvidence()],
       }),
     });
     expect(faction.response.status).toBe(201);
     const factionClaim = claimOf(faction.body);
     factionClaimId = factionClaim.id;
-    expect(factionClaim.confidence).toBe("verified_multi");
+    expect(factionClaim.confidence).toBe("unconfirmed");
     expect(factionClaim.subject).toEqual({
       type: "faction_revision_id",
       revisionId: ids.factionRevision,
@@ -1147,7 +1179,6 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
       headers: ownerHeaders(),
       body: validItemClaim({
         claimKey: "fixture.http.manual",
-        confidence: "community",
         evidence: [manualEvidence()],
       }),
     });
@@ -1155,7 +1186,7 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
     expect(manual.response.status).toBe(201);
     const manualClaim = claimOf(manual.body);
     manualClaimId = manualClaim.id;
-    expect(manualClaim.confidence).toBe("community");
+    expect(manualClaim.confidence).toBe("unconfirmed");
     expect(manualClaim.evidenceCount).toBe(1);
     const manualRow = manualClaim.evidence?.[0];
     expect(manualRow?.sourceId).toBe(seedSourceId);
@@ -1172,9 +1203,30 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
       expectSafeErrorText(text);
     }
     expect(await countOf("claims")).toBe(4);
+
+    const unconfirmed = await apiRequest("/api/claims?confidence=unconfirmed", {
+      headers: cookieHeader(sessionToken),
+    });
+    expect(unconfirmed.response.status).toBe(200);
+    expect(asRecord(unconfirmed.body).total).toBe(4);
+    expect(
+      (asRecord(unconfirmed.body).items as Array<Record<string, unknown>>).every(
+        (claim) => claim.confidence === "unconfirmed",
+      ),
+    ).toBe(true);
   });
 
   it("lists claims with confidence and subject filters and bounded pagination", async () => {
+    // T-202 creates only unconfirmed claims; promote fixture rows directly in
+    // SQL solely to exercise the confidence list filters (no API path does this).
+    await q(
+      "update claims set confidence = 'community', updated_at = now() where id = any($1::uuid[])",
+      [[questClaimId, manualClaimId]],
+    );
+    await q("update claims set confidence = 'verified_multi', updated_at = now() where id = $1", [
+      factionClaimId,
+    ]);
+
     const all = await apiRequest("/api/claims", { headers: cookieHeader(sessionToken) });
     expect(all.response.status).toBe(200);
     expectNoStore(all.response, "GET /api/claims");
@@ -1349,7 +1401,8 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
     ]);
 
     // Manual owner observation evidence requires a quote or locator; adding a second
-    // manual observation keeps community confidence unchanged.
+    // manual observation keeps the existing confidence unchanged (the manual claim
+    // was promoted to community by the SQL fixture in the list test).
     const manualAdd = await apiRequest(`/api/claims/${manualClaimId}/evidence`, {
       method: "POST",
       headers: ownerHeaders(),
@@ -1368,8 +1421,8 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
     expect(manualSecond?.url).toBe(MANUAL_OWNER_OBSERVATION_URL);
     expect(Number.isNaN(Date.parse(manualSecond?.seenAt ?? ""))).toBe(false);
 
-    // With ordinary evidence already present, manual evidence is allowed on a
-    // verified_multi claim and never changes its confidence.
+    // With ordinary evidence already present, manual evidence is allowed on the
+    // SQL-promoted verified_multi claim and never changes its confidence.
     const verifiedAdd = await apiRequest(`/api/claims/${factionClaimId}/evidence`, {
       method: "POST",
       headers: ownerHeaders(),
@@ -1410,7 +1463,7 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
         name: "missing source",
         body: validItemClaim({
           claimKey: "fixture.http.rollback",
-          confidence: "community",
+          confidence: "unconfirmed",
           evidence: [ordinaryEvidence({ sourceId: UNKNOWN_SOURCE_ID, snapshotId: null })],
         }),
         code: "source_not_found",
@@ -1419,7 +1472,7 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
         name: "missing snapshot",
         body: validItemClaim({
           claimKey: "fixture.http.rollback",
-          confidence: "community",
+          confidence: "unconfirmed",
           evidence: [ordinaryEvidence({ snapshotId: ids.missingSnapshot })],
         }),
         code: "snapshot_not_found",
@@ -1428,7 +1481,7 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
         name: "snapshot belongs to another source",
         body: validItemClaim({
           claimKey: "fixture.http.rollback",
-          confidence: "community",
+          confidence: "unconfirmed",
           evidence: [ordinaryEvidence({ snapshotId: ids.snapshotB })],
         }),
         code: "snapshot_source_mismatch",
@@ -1438,7 +1491,7 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
         body: validItemClaim({
           claimKey: "fixture.http.rollback",
           subject: { type: "item_revision_id", revisionId: ids.missingRevision },
-          confidence: "community",
+          confidence: "unconfirmed",
           evidence: [ordinaryEvidence()],
         }),
         code: "subject_not_found",
@@ -1447,7 +1500,7 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
         name: "manual source with ordinary url",
         body: validItemClaim({
           claimKey: "fixture.http.rollback",
-          confidence: "community",
+          confidence: "unconfirmed",
           evidence: [manualEvidence({ url: "https://example.invalid/not-manual" })],
         }),
         code: "manual_source_url_mismatch",
@@ -1456,7 +1509,7 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
         name: "ordinary source with manual url",
         body: validItemClaim({
           claimKey: "fixture.http.rollback",
-          confidence: "community",
+          confidence: "unconfirmed",
           evidence: [ordinaryEvidence({ url: MANUAL_OWNER_OBSERVATION_URL })],
         }),
         code: "manual_url_requires_manual_source",
@@ -1465,7 +1518,7 @@ describe("claims API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
         name: "second evidence fails after first evidence passed",
         body: validItemClaim({
           claimKey: "fixture.http.rollback",
-          confidence: "community",
+          confidence: "unconfirmed",
           evidence: [
             ordinaryEvidence(),
             ordinaryEvidence({

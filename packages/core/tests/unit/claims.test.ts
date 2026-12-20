@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   CLAIM_CONFIDENCES,
+  CLAIM_CONFIDENCE_REVIEW_REQUIRED_CODE,
+  CLAIM_CREATE_ALLOWED_CONFIDENCE,
   CLAIM_EVIDENCE_LOCATOR_MAX_LENGTH,
   CLAIM_EVIDENCE_MAX_PER_REQUEST,
   CLAIM_EVIDENCE_QUOTE_MAX_LENGTH,
@@ -12,6 +14,7 @@ import {
   CLAIM_VALUE_MAX_JSON_CHARS,
   MANUAL_OWNER_OBSERVATION_URL,
   checkClaimConfidencePolicy,
+  checkClaimCreateConfidence,
   defaultClaimsListQuery,
   isClaimSubjectType,
   isValidClaimId,
@@ -521,60 +524,79 @@ describe("parseCreateClaimInput: evidence validation", () => {
   });
 });
 
-describe("parseCreateClaimInput: confidence policy", () => {
-  it("rejects non-unconfirmed confidence without evidence", () => {
-    for (const confidence of CLAIM_CONFIDENCES) {
-      const result = parseCreateClaimInput({ ...VALID_CREATE, confidence });
-      if (confidence === "unconfirmed") {
-        expect(result.success, confidence).toBe(true);
-        continue;
-      }
-      expect(hasIssue(result, "confidence", "confidence_requires_evidence"), confidence).toBe(true);
-    }
-  });
+describe("parseCreateClaimInput: confidence policy (fail-closed)", () => {
+  const nonUnconfirmed = CLAIM_CONFIDENCES.filter((confidence) => confidence !== "unconfirmed");
 
-  it("rejects invalid confidence values", () => {
-    const result = parseCreateClaimInput({ ...VALID_CREATE, confidence: "trusted" });
-    expect(hasIssue(result, "confidence", "invalid_confidence")).toBe(true);
-  });
-
-  it("allows community with manual evidence but forbids verified_official/verified_multi", () => {
-    const community = parseCreateClaimInput({
-      ...VALID_CREATE,
-      confidence: "community",
-      evidence: [MANUAL_EVIDENCE],
-    });
-    expect(community.success).toBe(true);
-
-    for (const confidence of ["verified_official", "verified_multi"]) {
-      const manualOnly = parseCreateClaimInput({
-        ...VALID_CREATE,
-        confidence,
-        evidence: [MANUAL_EVIDENCE],
-      });
-      expect(hasIssue(manualOnly, "confidence", "manual_only_confidence"), confidence).toBe(true);
-
-      const manualPlusOrdinary = parseCreateClaimInput({
-        ...VALID_CREATE,
-        confidence,
-        evidence: [MANUAL_EVIDENCE, VALID_EVIDENCE],
-      });
-      expect(manualPlusOrdinary.success, confidence).toBe(true);
+  it("defaults missing confidence to unconfirmed and accepts explicit unconfirmed", () => {
+    const missing = parseCreateClaimInput({ ...VALID_CREATE });
+    expect(missing.success).toBe(true);
+    if (missing.success) {
+      expect(missing.data.confidence).toBe("unconfirmed");
     }
 
-    for (const confidence of [
+    const explicit = parseCreateClaimInput({ ...VALID_CREATE, confidence: "unconfirmed" });
+    expect(explicit.success).toBe(true);
+    if (explicit.success) {
+      expect(explicit.data.confidence).toBe("unconfirmed");
+    }
+    expect(CLAIM_CREATE_ALLOWED_CONFIDENCE).toBe("unconfirmed");
+  });
+
+  it("rejects every non-unconfirmed confidence on creation with confidence_review_required", () => {
+    expect(nonUnconfirmed).toEqual([
+      "verified_official",
+      "verified_multi",
       "community",
       "disputed",
       "outdated",
-      "verified_official",
-      "verified_multi",
-    ]) {
-      const ordinary = parseCreateClaimInput({
-        ...VALID_CREATE,
+    ]);
+    for (const confidence of nonUnconfirmed) {
+      const result = parseCreateClaimInput({ ...VALID_CREATE, confidence });
+      const issues = expectIssues(result);
+      expect(hasIssue(result, "confidence", "confidence_review_required"), confidence).toBe(true);
+      expect(
+        issues.every((issue) => issue.path === "confidence"),
         confidence,
-        evidence: [VALID_EVIDENCE],
+      ).toBe(true);
+      const issue = issues.find((item) => item.code === "confidence_review_required");
+      expect(issue?.message, confidence).toContain("unconfirmed");
+      expect(issue?.message, confidence).toContain("T-203");
+    }
+  });
+
+  it("does not let evidence (ordinary, manual or mixed) bypass the creation policy", () => {
+    const evidenceSets = [
+      [],
+      [VALID_EVIDENCE],
+      [MANUAL_EVIDENCE],
+      [MANUAL_EVIDENCE, VALID_EVIDENCE],
+      [VALID_EVIDENCE, { ...VALID_EVIDENCE, url: "https://example.invalid/evidence#2" }],
+    ];
+    for (const confidence of nonUnconfirmed) {
+      for (const evidence of evidenceSets) {
+        const result = parseCreateClaimInput({ ...VALID_CREATE, confidence, evidence });
+        expect(
+          hasIssue(result, "confidence", "confidence_review_required"),
+          `${confidence} with ${evidence.length} evidence item(s)`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("rejects invalid confidence values with invalid_confidence", () => {
+    const result = parseCreateClaimInput({ ...VALID_CREATE, confidence: "trusted" });
+    expect(hasIssue(result, "confidence", "invalid_confidence")).toBe(true);
+    expect(hasIssue(result, "confidence", "confidence_review_required")).toBe(false);
+  });
+
+  it("keeps checkClaimCreateConfidence aligned with the creation policy", () => {
+    expect(CLAIM_CONFIDENCE_REVIEW_REQUIRED_CODE).toBe("confidence_review_required");
+    expect(checkClaimCreateConfidence("unconfirmed")).toEqual({ ok: true });
+    for (const confidence of nonUnconfirmed) {
+      expect(checkClaimCreateConfidence(confidence), confidence).toEqual({
+        ok: false,
+        error: "confidence_review_required",
       });
-      expect(ordinary.success, confidence).toBe(true);
     }
   });
 });
@@ -690,7 +712,10 @@ describe("parseClaimsListQuery (unit)", () => {
   });
 });
 
-describe("checkClaimConfidencePolicy (unit)", () => {
+describe("checkClaimConfidencePolicy (existing-claim evidence policy unit)", () => {
+  // Used when appending evidence to an already existing claim (and by the
+  // future administrative confidence process T-203); it never promotes
+  // confidence and is not used to accept non-unconfirmed claim creation.
   const manual = [{ isManual: true }];
   const ordinary = [{ isManual: false }];
   const mixed = [{ isManual: true }, { isManual: false }];

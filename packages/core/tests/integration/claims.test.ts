@@ -130,6 +130,26 @@ async function expectPgError(promise: Promise<unknown>): Promise<{
   throw new Error("Expected the query to fail, but it succeeded.");
 }
 
+async function expectTransactionFailure(
+  steps: Array<{ text: string; params?: unknown[] }>,
+): Promise<{ code: string | undefined; message: string }> {
+  const conn = await client.pool.connect();
+  try {
+    await conn.query("begin");
+    for (const step of steps) {
+      await conn.query(step.text, step.params ?? []);
+    }
+    await conn.query("commit");
+  } catch (error) {
+    await conn.query("rollback").catch(() => {});
+    const pgError = error as { code?: string; message?: string };
+    return { code: pgError.code, message: pgError.message ?? "" };
+  } finally {
+    conn.release();
+  }
+  throw new Error("Expected the transaction to fail, but it succeeded.");
+}
+
 async function insertRevisionFixtures(): Promise<void> {
   // Synthetic revision fixtures only (example.invalid, test slugs/codes).
   const quest = await q1<{ id: string }>(
@@ -385,7 +405,7 @@ describe("claims service on PostgreSQL 18", () => {
       subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
       claimKey: "fixture.list.alpha",
       value: { label: "alpha" },
-      confidence: "community",
+      confidence: "unconfirmed",
       notes: "Fixture list alpha",
       evidence: [
         {
@@ -409,7 +429,7 @@ describe("claims service on PostgreSQL 18", () => {
       subject: { type: "quest_revision_id", revisionId: QUEST_REVISION_ID },
       claimKey: "fixture.list.gamma",
       value: { label: "gamma" },
-      confidence: "community",
+      confidence: "unconfirmed",
       evidence: [
         {
           sourceId: seedSourceId,
@@ -422,6 +442,14 @@ describe("claims service on PostgreSQL 18", () => {
     if (!alpha.ok || !beta.ok || !gamma.ok) {
       return;
     }
+    expect(alpha.claim.confidence).toBe("unconfirmed");
+    expect(gamma.claim.confidence).toBe("unconfirmed");
+    // T-202 creates only unconfirmed claims; promote two fixture rows directly
+    // in SQL solely to exercise the confidence list filters.
+    await q(
+      "update claims set confidence = 'community', updated_at = now() where id = any($1::uuid[])",
+      [[alpha.claim.id, gamma.claim.id]],
+    );
 
     const alphaDetail = await getClaim(client, alpha.claim.id);
     expect(alphaDetail).not.toBeNull();
@@ -516,7 +544,7 @@ describe("claims service on PostgreSQL 18", () => {
       subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
       claimKey: "fixture.evidence.multi.same.source",
       value: { label: "multi" },
-      confidence: "community",
+      confidence: "unconfirmed",
       evidence: [
         {
           sourceId: SOURCE_A_ID,
@@ -545,7 +573,7 @@ describe("claims service on PostgreSQL 18", () => {
       return;
     }
     const claim = result.claim;
-    expect(claim.confidence).toBe("community");
+    expect(claim.confidence).toBe("unconfirmed");
     expect(claim.evidenceCount).toBe(3);
     expect(claim.evidence).toHaveLength(3);
     expect(claim.evidence.map((item) => item.sourceId)).toEqual([
@@ -575,51 +603,105 @@ describe("claims service on PostgreSQL 18", () => {
     expect(stored.count).toBe(3);
   });
 
-  it("creates a claim with evidence from several sources in one transaction", async () => {
+  it("rejects verified_multi and verified_official on creation and keeps multi-source claims unconfirmed", async () => {
+    const multiEvidence = [
+      {
+        sourceId: SOURCE_A_ID,
+        snapshotId: SNAPSHOT_A_ID,
+        url: "https://example.invalid/claims-source-a#multi",
+        quote: "Fixture source A",
+      },
+      {
+        sourceId: SOURCE_B_ID,
+        snapshotId: SNAPSHOT_B_ID,
+        url: "https://example.invalid/claims-source-b#multi",
+        quote: "Fixture source B",
+      },
+    ];
+    const officialEvidence = [
+      {
+        sourceId: SOURCE_A_ID,
+        snapshotId: SNAPSHOT_A_ID,
+        url: "https://example.invalid/claims-source-a#official",
+        quote: "Fixture official",
+      },
+    ];
+
+    // Parsing rejects every non-unconfirmed status even with strong evidence.
+    for (const [confidence, evidence] of [
+      ["verified_multi", multiEvidence],
+      ["verified_official", officialEvidence],
+      ["community", officialEvidence],
+      ["disputed", officialEvidence],
+      ["outdated", officialEvidence],
+    ] as const) {
+      const parsed = parseCreateClaimInput({
+        subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
+        claimKey: `fixture.evidence.parsed.${confidence}`,
+        value: { label: confidence },
+        confidence,
+        evidence,
+      });
+      expect(parsed.success, confidence).toBe(false);
+      if (!parsed.success) {
+        expect(
+          parsed.issues.some(
+            (issue) => issue.path === "confidence" && issue.code === "confidence_review_required",
+          ),
+          confidence,
+        ).toBe(true);
+      }
+    }
+
+    // Direct service calls are rejected before any row is created.
+    for (const [confidence, evidence, key] of [
+      ["verified_multi", multiEvidence, "fixture.evidence.multi.source.verified"],
+      ["verified_official", officialEvidence, "fixture.evidence.official"],
+    ] as const) {
+      const rejected = await createClaim(
+        client,
+        directClaimInput({
+          claimKey: key,
+          confidence,
+          evidence: evidence.map((item) => ({
+            sourceId: item.sourceId,
+            snapshotId: item.snapshotId,
+            url: item.url,
+            quote: item.quote,
+            locator: null,
+            seenAt: null,
+          })),
+        }),
+      );
+      expect(rejected, confidence).toEqual({ ok: false, error: "confidence_review_required" });
+      const rows = await q("select id from claims where claim_key = $1", [key]);
+      expect(rows, confidence).toHaveLength(0);
+    }
+
+    // The same multi-source evidence is accepted on an ordinary unconfirmed claim.
     const multi = await createClaimFromRaw({
       subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
-      claimKey: "fixture.evidence.multi.source.verified",
-      value: { label: "verified multi" },
-      confidence: "verified_multi",
-      evidence: [
-        {
-          sourceId: SOURCE_A_ID,
-          snapshotId: SNAPSHOT_A_ID,
-          url: "https://example.invalid/claims-source-a#multi",
-          quote: "Fixture source A",
-        },
-        {
-          sourceId: SOURCE_B_ID,
-          snapshotId: SNAPSHOT_B_ID,
-          url: "https://example.invalid/claims-source-b#multi",
-          quote: "Fixture source B",
-        },
-      ],
+      claimKey: "fixture.evidence.multi.source.unconfirmed",
+      value: { label: "multi source" },
+      evidence: multiEvidence,
     });
     expect(multi.ok).toBe(true);
     if (multi.ok) {
-      expect(multi.claim.confidence).toBe("verified_multi");
+      expect(multi.claim.confidence).toBe("unconfirmed");
       expect(multi.claim.evidence.map((item) => item.sourceId)).toEqual([SOURCE_A_ID, SOURCE_B_ID]);
       expect(multi.claim.evidenceCount).toBe(2);
     }
 
     const official = await createClaimFromRaw({
       subject: { type: "faction_revision_id", revisionId: FACTION_REVISION_ID },
-      claimKey: "fixture.evidence.official",
+      claimKey: "fixture.evidence.official.unconfirmed",
       value: { side: "neutral" },
-      confidence: "verified_official",
-      evidence: [
-        {
-          sourceId: SOURCE_A_ID,
-          snapshotId: SNAPSHOT_A_ID,
-          url: "https://example.invalid/claims-source-a#official",
-          quote: "Fixture official",
-        },
-      ],
+      evidence: officialEvidence,
     });
     expect(official.ok).toBe(true);
     if (official.ok) {
-      expect(official.claim.confidence).toBe("verified_official");
+      expect(official.claim.confidence).toBe("unconfirmed");
+      expect(official.claim.evidenceCount).toBe(1);
     }
   });
 
@@ -636,7 +718,7 @@ describe("claims service on PostgreSQL 18", () => {
           subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
           claimKey: "fixture.rollback.missing.source",
           value: { fixture: true },
-          confidence: "community",
+          confidence: "unconfirmed",
           evidence: [
             {
               sourceId: SOURCE_A_ID,
@@ -658,7 +740,7 @@ describe("claims service on PostgreSQL 18", () => {
           subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
           claimKey: "fixture.rollback.snapshot.mismatch",
           value: { fixture: true },
-          confidence: "community",
+          confidence: "unconfirmed",
           evidence: [
             {
               sourceId: SOURCE_A_ID,
@@ -682,7 +764,7 @@ describe("claims service on PostgreSQL 18", () => {
           subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
           claimKey: "fixture.rollback.snapshot.missing",
           value: { fixture: true },
-          confidence: "community",
+          confidence: "unconfirmed",
           evidence: [
             {
               sourceId: SOURCE_A_ID,
@@ -700,7 +782,7 @@ describe("claims service on PostgreSQL 18", () => {
           subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
           claimKey: "fixture.rollback.manual.url.on.ordinary",
           value: { fixture: true },
-          confidence: "community",
+          confidence: "unconfirmed",
           evidence: [
             {
               sourceId: SOURCE_A_ID,
@@ -717,7 +799,7 @@ describe("claims service on PostgreSQL 18", () => {
           subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
           claimKey: "fixture.rollback.http.url.on.manual",
           value: { fixture: true },
-          confidence: "community",
+          confidence: "unconfirmed",
           evidence: [
             {
               sourceId: seedSourceId,
@@ -744,7 +826,11 @@ describe("claims service on PostgreSQL 18", () => {
     expect(countsAfter).toEqual(countsBefore);
   });
 
-  it("rejects confidence above unconfirmed without evidence at the service level", async () => {
+  it("rejects every non-unconfirmed confidence at the service level before opening a transaction", async () => {
+    const countsBefore = await q1<{ claims: number; evidence: number }>(
+      `select (select count(*)::int from claims) as claims,
+              (select count(*)::int from claim_sources) as evidence`,
+    );
     for (const confidence of [
       "community",
       "disputed",
@@ -752,20 +838,29 @@ describe("claims service on PostgreSQL 18", () => {
       "verified_official",
       "verified_multi",
     ] as const) {
-      const result = await createClaim(
-        client,
-        directClaimInput({
-          claimKey: `fixture.confidence.noevidence.${confidence}`,
-          confidence,
-          evidence: [],
-        }),
-      );
-      expect(result, confidence).toEqual({ ok: false, error: "confidence_requires_evidence" });
-      const rows = await q("select id from claims where claim_key = $1", [
-        `fixture.confidence.noevidence.${confidence}`,
-      ]);
-      expect(rows, confidence).toHaveLength(0);
+      for (const [suffix, evidence] of [
+        ["noevidence", []],
+        ["withevidence", [directEvidence()]],
+      ] as const) {
+        const claimKey = `fixture.confidence.${suffix}.${confidence}`;
+        const result = await createClaim(
+          client,
+          directClaimInput({
+            claimKey,
+            confidence,
+            evidence,
+          }),
+        );
+        expect(result, claimKey).toEqual({ ok: false, error: "confidence_review_required" });
+        const rows = await q("select id from claims where claim_key = $1", [claimKey]);
+        expect(rows, claimKey).toHaveLength(0);
+      }
     }
+    const countsAfter = await q1<{ claims: number; evidence: number }>(
+      `select (select count(*)::int from claims) as claims,
+              (select count(*)::int from claim_sources) as evidence`,
+    );
+    expect(countsAfter).toEqual(countsBefore);
   });
 
   it("supports manual_owner_observation evidence and enforces its rules", async () => {
@@ -776,31 +871,38 @@ describe("claims service on PostgreSQL 18", () => {
     });
     expect(manualEvidence.seenAt).toBeNull();
 
-    const community = await createClaim(
+    const manualClaim = await createClaim(
       client,
       directClaimInput({
-        claimKey: "fixture.manual.community",
-        confidence: "community",
+        claimKey: "fixture.manual.unconfirmed",
+        confidence: "unconfirmed",
         evidence: [manualEvidence],
       }),
     );
-    expect(community.ok).toBe(true);
-    if (community.ok) {
-      expect(community.claim.confidence).toBe("community");
-      expect(community.claim.evidence).toHaveLength(1);
-      expect(community.claim.evidence[0]).toMatchObject({
+    expect(manualClaim.ok).toBe(true);
+    if (manualClaim.ok) {
+      expect(manualClaim.claim.confidence).toBe("unconfirmed");
+      expect(manualClaim.claim.evidence).toHaveLength(1);
+      expect(manualClaim.claim.evidence[0]).toMatchObject({
         sourceId: seedSourceId,
         snapshotId: null,
         url: MANUAL_OWNER_OBSERVATION_URL,
         quote: "Fixture owner observation in game",
         locator: null,
       });
-      const seenAt = Date.parse(community.claim.evidence[0]?.seenAt ?? "");
+      const seenAt = Date.parse(manualClaim.claim.evidence[0]?.seenAt ?? "");
       expect(Number.isNaN(seenAt)).toBe(false);
       expect(Math.abs(Date.now() - seenAt)).toBeLessThan(60_000);
     }
 
-    for (const confidence of ["verified_official", "verified_multi"] as const) {
+    // Manual evidence never bypasses the creation policy.
+    for (const confidence of [
+      "community",
+      "disputed",
+      "outdated",
+      "verified_official",
+      "verified_multi",
+    ] as const) {
       const rejected = await createClaim(
         client,
         directClaimInput({
@@ -809,7 +911,7 @@ describe("claims service on PostgreSQL 18", () => {
           evidence: [manualEvidence],
         }),
       );
-      expect(rejected, confidence).toEqual({ ok: false, error: "manual_only_confidence" });
+      expect(rejected, confidence).toEqual({ ok: false, error: "confidence_review_required" });
       const rows = await q("select id from claims where claim_key = $1", [
         `fixture.manual.only.${confidence}`,
       ]);
@@ -820,7 +922,7 @@ describe("claims service on PostgreSQL 18", () => {
       client,
       directClaimInput({
         claimKey: "fixture.manual.nodescription",
-        confidence: "community",
+        confidence: "unconfirmed",
         evidence: [
           {
             sourceId: seedSourceId,
@@ -865,7 +967,7 @@ describe("claims service on PostgreSQL 18", () => {
       client,
       directClaimInput({
         claimKey: "fixture.add.manual.then.ordinary",
-        confidence: "community",
+        confidence: "unconfirmed",
         evidence: [
           {
             sourceId: seedSourceId,
@@ -901,7 +1003,7 @@ describe("claims service on PostgreSQL 18", () => {
       return;
     }
     expect(added.claim.id).toBe(claimId);
-    expect(added.claim.confidence).toBe("community");
+    expect(added.claim.confidence).toBe("unconfirmed");
     expect(added.claim.evidenceCount).toBe(2);
     expect(added.claim.evidence).toHaveLength(2);
     const addedEvidence = added.claim.evidence.find((item) => item.sourceId === SOURCE_A_ID);
@@ -916,7 +1018,18 @@ describe("claims service on PostgreSQL 18", () => {
     expect(addedSeenAt).toBeLessThanOrEqual(afterMs + 2_000);
 
     // Once an ordinary source is present, the existing DB trigger allows
-    // verified_official; the service itself never changes confidence.
+    // verified_official; the service itself never changes confidence and
+    // creating a verified claim through the service is rejected.
+    const rejectedVerified = await createClaim(
+      client,
+      directClaimInput({
+        claimKey: "fixture.add.ordinary.then.manual.rejected",
+        confidence: "verified_official",
+        evidence: [directEvidence()],
+      }),
+    );
+    expect(rejectedVerified).toEqual({ ok: false, error: "confidence_review_required" });
+
     await q(
       "update claims set confidence = 'verified_official', updated_at = now() where id = $1",
       [claimId],
@@ -925,36 +1038,22 @@ describe("claims service on PostgreSQL 18", () => {
     expect(verified?.confidence).toBe("verified_official");
     expect(verified?.evidenceCount).toBe(2);
 
-    // Adding manual evidence to a claim that already has an ordinary source is allowed.
-    const officialClaim = await createClaimFromRaw({
-      subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
-      claimKey: "fixture.add.ordinary.then.manual",
-      value: { label: "official" },
-      confidence: "verified_official",
-      evidence: [
-        {
-          sourceId: SOURCE_A_ID,
-          url: "https://example.invalid/claims-source-a#official-2",
-          quote: "Fixture official evidence",
-        },
-      ],
-    });
-    expect(officialClaim.ok).toBe(true);
-    if (officialClaim.ok) {
-      const manualAdded = await addClaimEvidence(
-        client,
-        officialClaim.claim.id,
-        evidenceFromRaw({
-          sourceId: seedSourceId,
-          url: MANUAL_OWNER_OBSERVATION_URL,
-          locator: "Fixture owner observation after official",
-        }),
-      );
-      expect(manualAdded.ok).toBe(true);
-      if (manualAdded.ok) {
-        expect(manualAdded.claim.confidence).toBe("verified_official");
-        expect(manualAdded.claim.evidenceCount).toBe(2);
-      }
+    // Adding manual evidence to an administratively promoted claim that already
+    // has an ordinary source is allowed and still does not change confidence.
+    const manualAdded = await addClaimEvidence(
+      client,
+      claimId,
+      evidenceFromRaw({
+        sourceId: seedSourceId,
+        url: MANUAL_OWNER_OBSERVATION_URL,
+        locator: "Fixture owner observation after official",
+      }),
+    );
+    expect(manualAdded.ok).toBe(true);
+    if (manualAdded.ok) {
+      expect(manualAdded.claim.confidence).toBe("verified_official");
+      expect(manualAdded.claim.evidenceCount).toBe(3);
+      expect(manualAdded.claim.evidence).toHaveLength(3);
     }
   });
 
@@ -996,7 +1095,7 @@ describe("claims service on PostgreSQL 18", () => {
       subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
       claimKey: "fixture.inactive.source",
       value: { label: "inactive source" },
-      confidence: "community",
+      confidence: "unconfirmed",
       evidence: [
         {
           sourceId: SOURCE_INACTIVE_ID,
@@ -1031,7 +1130,7 @@ describe("claims service on PostgreSQL 18", () => {
         subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
         claimKey: "fixture.inactive.after.deactivation",
         value: { label: "after deactivation" },
-        confidence: "community",
+        confidence: "unconfirmed",
         evidence: [
           {
             sourceId: SOURCE_A_ID,
@@ -1053,7 +1152,7 @@ describe("claims service on PostgreSQL 18", () => {
       subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
       claimKey: "fixture.append.only",
       value: { label: "append-only" },
-      confidence: "community",
+      confidence: "unconfirmed",
       evidence: [
         {
           sourceId: SOURCE_A_ID,
@@ -1089,6 +1188,43 @@ describe("claims service on PostgreSQL 18", () => {
 
     const unchanged = await getClaim(client, created.claim.id);
     expect(unchanged?.evidence).toEqual(created.claim.evidence);
+  });
+
+  it("keeps database triggers as the final protection for non-unconfirmed confidence", async () => {
+    const noEvidence = await expectTransactionFailure([
+      {
+        text: `insert into claims (claim_key, value, confidence, item_revision_id, created_at, updated_at)
+               values ('fixture.db.noevidence', '{}'::jsonb, 'community', $1, now(), now())`,
+        params: [ITEM_REVISION_ID],
+      },
+    ]);
+    expect(noEvidence.code).toBe(CHECK_VIOLATION);
+    expect(noEvidence.message).toMatch(/requires at least one claim_sources evidence row/i);
+
+    const manualOnly = await expectTransactionFailure([
+      {
+        text: `insert into claims (claim_key, value, confidence, item_revision_id, created_at, updated_at)
+               values ('fixture.db.manualonly', '{}'::jsonb, 'unconfirmed', $1, now(), now())`,
+        params: [ITEM_REVISION_ID],
+      },
+      {
+        text: `insert into claim_sources (claim_id, source_id, url, quote, seen_at)
+               select id, $1, $2, 'Fixture manual observation', now()
+                 from claims where claim_key = 'fixture.db.manualonly'`,
+        params: [seedSourceId, MANUAL_OWNER_OBSERVATION_URL],
+      },
+      {
+        text: `update claims set confidence = 'verified_official'
+                where claim_key = 'fixture.db.manualonly'`,
+      },
+    ]);
+    expect(manualOnly.code).toBe(CHECK_VIOLATION);
+    expect(manualOnly.message).toMatch(/manual_owner_observation cannot have confidence/i);
+
+    const rows = await q("select id from claims where claim_key = any($1::text[])", [
+      ["fixture.db.noevidence", "fixture.db.manualonly"],
+    ]);
+    expect(rows).toHaveLength(0);
   });
 
   it("does not write claim_history or create monitor jobs or job runs", async () => {
