@@ -35,12 +35,12 @@
 
 **Выход:** CI зелёный, приложение поднимается одной командой, миграции применяются и откатываются, неаутентифицированный доступ закрыт, тулинг подтверждён. ✅ Выполнено (T-101…T-109 — `done`).
 
-## Этап 2 — Источники, достоверность и импорт контента (текущий; T-201 — `done`, T-202…T-207 — `todo`)
+## Этап 2 — Источники, достоверность и импорт контента (текущий; T-201 — `done`, T-202 — `done`, T-203…T-207 — `todo`)
 
 **Цель:** реестр источников и управляемое наполнение данными.
 
 - [x] CRUD источников и снапшотов — T-201, PR [#24](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/24) объединён в `main` (merge commit `65428be022a172c6f8756c6e2e464a71e662d02e`, статус `done`; миграция `0019_sources_no_physical_delete`, приватный реестр `/sources` и API `/api/sources/*`, история снимков только для чтения; пост-merge CI run [50549115836](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/50549115836) — `completed`/`success`, 9 применимых jobs `success`, `Commitlint` — `skipped`)
-- Ручной ввод утверждений (`claims`) с доказательствами (`claim_sources`, несколько на источник, составной FK snapshot→source) — T-202 (`todo`); T-203…T-207 — `todo`, T-206 не выполнена
+- [x] Ручной ввод утверждений (`claims`) с доказательствами (`claim_sources`, несколько на источник, составной FK snapshot→source) — T-202, PR [#26](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/26) объединён в `main` (merge commit `b7f2be35b78e00bedde0d5e68939934251641549`, статус `done`; core-модуль `packages/core/src/claims`, приватный owner-only API `/api/claims*`; fail-closed confidence: создание claim только `unconfirmed`, иной статус — `400 invalid_body`/`confidence_review_required` до транзакции; повышение confidence — только T-203; финальный PR CI run [50607764749](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/50607764749) — 10/10 jobs `success`; post-merge CI run [50609402441](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/50609402441) — 9 применимых jobs `success`, `Commitlint` — `skipped`); T-203…T-207 — `todo`, T-206 не выполнена
 - Подтверждения для заданий/шагов/диалогов/наград/маркеров/коллекций/предметов/фракций/связей/условий/кампаний
 - Проверка URL, хранение снапшотов в S3, вычисление хэшей
 - Админ-ревью утверждений (подтвердить/опровергнуть/оспорить), история `claim_history`; запрет статуса выше `unconfirmed` без доказательств
