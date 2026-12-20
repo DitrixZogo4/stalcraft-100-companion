@@ -20,26 +20,27 @@
 
 **Выход:** согласованная архитектура ревизии 4; PR #1 смержен владельцем. ✅ Выполнено.
 
-## Этап 1 — Каркас проекта, приватный доступ и CI (текущий)
+## Этап 1 — Каркас проекта, приватный доступ и CI (завершён)
 
 **Цель:** рабочий скелет монорепозитория с БД, приватной аутентификацией, API, CI и тестами.
 
 - [x] Инициализация `apps/web`, `apps/worker`, `packages/*` (Node.js 26 LTS, Next.js 16.5.x, TypeScript 6.0.3, strict) — T-101, PR #2 объединён в `main` (merge commit `afd1cbdca3b5058816bb77cfb2cdfbe0ee38f050`)
 - [x] Проверка тулинга: успешные `next dev`, `next build`, `typecheck` на связке Node 26 / Next 16.5 / TS 6.0.3 (T-109) — фактически подтверждено, PR #2 объединён в `main`
 - [x] PostgreSQL 18 + Drizzle, первая миграция ключевых таблиц (включая строгие CHECK с `note`, ревизии с `source_id NOT NULL`, seed `manual_owner_observation`, составные FK историй наград, исторические ссылки, кампании наград) — T-102, PR #3 объединён в `main` (merge commit `2f0d9c5aa427c4834a75d703a377cfe2d923012d`)
-- [x] Приватный доступ одного владельца: email + пароль (Argon2id), серверные сессии, защита всех маршрутов кроме `/login` и `/api/health` — T-103, PR #4 (на ревью)
-- `/api/health`, базовый layout, страница-заглушка
-- GitHub Actions: lint, typecheck, unit, integration (PostgreSQL 18), build, migrate-check
-- Docker Compose (web, worker, postgres, minio)
-- Тесты: unit + integration + smoke E2E; проверка миграций вверх/вниз
+- [x] Приватный доступ одного владельца: email + пароль (Argon2id), серверные сессии, защита всех маршрутов кроме `/login` и `/api/health` — T-103, PR #4 объединён в `main` (merge commit `9a073b53f4aa9671b19452ca2f8d033eb865a9dc`)
+- [x] `/api/health`, базовый layout, страница-заглушка — T-104, PR #5 объединён в `main` (merge commit `781a6d0f7e81f15d9578c38368efa53923dc3d6f`)
+- [x] GitHub Actions: lint, typecheck, unit, integration (PostgreSQL 18), build, migrate-check — T-105, PR #6 объединён в `main` (merge commit `d8afdf4b2dcb94a1d218557ad0c2c544c4b30872`)
+- [x] Docker Compose (web, worker, postgres, minio) — T-106, PR #7 объединён в `main` (merge commit `63cd8c1cad94fd0f46ad7ff2ee668319105fdaa2`)
+- [x] Тесты: unit + integration + smoke E2E; проверка миграций вверх/вниз — T-107, PR #8 объединён в `main` (merge commit `fe3baead2cc0621e28ad3805c638fc85a0b235ba`)
 
-**Выход:** CI зелёный, приложение поднимается одной командой, миграции применяются и откатываются, неаутентифицированный доступ закрыт, тулинг подтверждён.
+**Выход:** CI зелёный, приложение поднимается одной командой, миграции применяются и откатываются, неаутентифицированный доступ закрыт, тулинг подтверждён. ✅ Выполнено (T-101…T-109 — `done`).
 
-## Этап 2 — Источники, достоверность и импорт контента
+## Этап 2 — Источники, достоверность и импорт контента (текущий; T-201 — `done`, T-202…T-207 — `todo`)
 
 **Цель:** реестр источников и управляемое наполнение данными.
 
-- CRUD источников и снапшотов, ручной ввод утверждений (`claims`) с доказательствами (`claim_sources`, несколько на источник, составной FK snapshot→source)
+- [x] CRUD источников и снапшотов — T-201, PR [#24](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/24) объединён в `main` (merge commit `65428be022a172c6f8756c6e2e464a71e662d02e`, статус `done`; миграция `0019_sources_no_physical_delete`, приватный реестр `/sources` и API `/api/sources/*`, история снимков только для чтения; пост-merge CI run [50549115836](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/50549115836) — `completed`/`success`, 9 применимых jobs `success`, `Commitlint` — `skipped`)
+- Ручной ввод утверждений (`claims`) с доказательствами (`claim_sources`, несколько на источник, составной FK snapshot→source) — T-202 (`todo`); T-203…T-207 — `todo`, T-206 не выполнена
 - Подтверждения для заданий/шагов/диалогов/наград/маркеров/коллекций/предметов/фракций/связей/условий/кампаний
 - Проверка URL, хранение снапшотов в S3, вычисление хэшей
 - Админ-ревью утверждений (подтвердить/опровергнуть/оспорить), история `claim_history`; запрет статуса выше `unconfirmed` без доказательств
