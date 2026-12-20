@@ -275,6 +275,112 @@ async function seedMonitoringFixtures(client: {
   }
 }
 
+/**
+ * Seeds synthetic claims fixtures for the owner review E2E tests. All keys,
+ * quotes and URLs are test-only (example.invalid, `e2e_test_*` sources); no
+ * real game data or real sources are created.
+ */
+async function seedClaimsFixtures(
+  client: {
+    pool: { query: (text: string, values?: unknown[]) => Promise<unknown> };
+  },
+  ownerAccountId: string,
+): Promise<void> {
+  const officialSourceId = "0199f0a0-0000-7000-8000-000000002101";
+  const wikiSourceId = "0199f0a0-0000-7000-8000-000000002103";
+  const itemId = "0199f0a0-0000-7000-8000-000000002510";
+  const itemRevisionId = "0199f0a0-0000-7000-8000-000000002501";
+  const officialSnapshotId = "0199f0a0-0000-7000-8000-000000002401";
+  const wikiSnapshotId = "0199f0a0-0000-7000-8000-000000002402";
+  const reviewClaimId = "0199f0a0-0000-7000-8000-000000002601";
+  const communityClaimId = "0199f0a0-0000-7000-8000-000000002602";
+
+  await client.pool.query(
+    `insert into items (id, slug, created_at)
+     values ($1, 'e2e-claims-item', '2026-01-01T00:00:00.000Z')`,
+    [itemId],
+  );
+  await client.pool.query(
+    `insert into item_revisions (id, item_id, revision_no, source_id, created_at, name)
+     values ($1, $2, 1, $3, '2026-01-01T00:00:00.000Z', 'E2E тестовый предмет')`,
+    [itemRevisionId, itemId, officialSourceId],
+  );
+
+  await client.pool.query(
+    `insert into source_snapshots
+       (id, source_id, fetched_at, url, http_status, content_hash, raw_object_key, normalized_text,
+        idempotency_key, created_at)
+     values
+       ($1, $3, '2026-01-01T12:00:00.000Z', 'https://example.invalid/e2e-fixture', 200,
+        'e2e-fixture-hash-official', $5, 'E2E fixture snapshot text for official source',
+        'fixture:e2e:claims:snap:official', '2026-01-01T12:00:00.000Z'),
+       ($2, $4, '2026-01-01T12:05:00.000Z', 'https://example.invalid/e2e-fixture', 200,
+        'e2e-fixture-hash-wiki', $6, 'E2E fixture snapshot text for wiki source',
+        'fixture:e2e:claims:snap:wiki', '2026-01-01T12:05:00.000Z')`,
+    [
+      officialSnapshotId,
+      wikiSnapshotId,
+      officialSourceId,
+      wikiSourceId,
+      "raw/e2e-fixture/secret-claims-official",
+      "raw/e2e-fixture/secret-claims-wiki",
+    ],
+  );
+
+  // Claim A: unconfirmed claim with needs_review and two evidence rows (S0 + S2).
+  await client.pool.query(
+    `insert into claims (id, claim_key, value, confidence, notes, item_revision_id,
+                         needs_review, needs_review_reason, needs_review_at,
+                         created_at, updated_at)
+     values ($1, 'e2e.claims.review_target', $2::jsonb, 'unconfirmed', 'E2E заметка утверждения',
+             $3, true, 'E2E needs_review fixture reason', '2026-01-01T13:00:00.000Z',
+             '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    [
+      reviewClaimId,
+      JSON.stringify({ fixture: true, name: "E2E тестовый предмет" }),
+      itemRevisionId,
+    ],
+  );
+  await client.pool.query(
+    `insert into claim_sources (id, claim_id, source_id, snapshot_id, url, quote, locator, seen_at)
+     values
+       ($1, $3, $4, $5, 'https://example.invalid/e2e-fixture#evidence-official',
+        'E2E fixture official quote', 'E2E locator official', '2026-01-02T00:00:00.000Z'),
+       ($2, $3, $6, $7, 'https://example.invalid/e2e-fixture#evidence-wiki',
+        'E2E fixture wiki quote', 'E2E locator wiki', '2026-01-02T01:00:00.000Z')`,
+    [
+      "0199f0a0-0000-7000-8000-000000002701",
+      "0199f0a0-0000-7000-8000-000000002702",
+      reviewClaimId,
+      officialSourceId,
+      officialSnapshotId,
+      wikiSourceId,
+      wikiSnapshotId,
+    ],
+  );
+
+  // Claim B: already community-verified claim used for list filters.
+  await client.pool.query(
+    `insert into claims (id, claim_key, value, confidence, item_revision_id,
+                         created_at, updated_at)
+     values ($1, 'e2e.claims.community_marker', $2::jsonb, 'unconfirmed', $3,
+             '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+    [communityClaimId, JSON.stringify({ fixture: true, marker: "community" }), itemRevisionId],
+  );
+  await client.pool.query(
+    `insert into claim_sources (id, claim_id, source_id, snapshot_id, url, quote, locator, seen_at)
+     values ($1, $2, $3, $4, 'https://example.invalid/e2e-fixture#evidence-community',
+             'E2E fixture community quote', 'E2E locator community', '2026-01-02T02:00:00.000Z')`,
+    ["0199f0a0-0000-7000-8000-000000002703", communityClaimId, wikiSourceId, wikiSnapshotId],
+  );
+  await client.pool.query(
+    `update claims
+        set confidence = 'community', verified_at = '2026-01-03T00:00:00.000Z', verified_by = $2
+      where id = $1`,
+    [communityClaimId, ownerAccountId],
+  );
+}
+
 async function main(): Promise<void> {
   const databaseUrl = getE2eDatabaseUrl();
   const client = createDbClient(databaseUrl);
@@ -305,6 +411,7 @@ async function main(): Promise<void> {
     }
 
     await seedMonitoringFixtures(client);
+    await seedClaimsFixtures(client, owner.accountId);
 
     console.log(
       JSON.stringify({

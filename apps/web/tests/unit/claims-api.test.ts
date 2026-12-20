@@ -35,6 +35,9 @@ describe("claims API helpers (unit)", () => {
       manual_only_confidence: 409,
       confidence_review_required: 409,
       evidence_limit_exceeded: 409,
+      evidence_not_found: 409,
+      confidence_policy_failed: 409,
+      reviewer_not_found: 409,
     };
     for (const [error, status] of Object.entries(expected)) {
       expect(claimErrorStatus(error as ClaimErrorCode), error).toBe(status);
