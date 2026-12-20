@@ -18,7 +18,11 @@ import {
   type ClaimsListPage,
   type ClaimsListQuery,
 } from "./types.ts";
-import { checkClaimConfidencePolicy, claimSubjectColumn } from "./validation.ts";
+import {
+  checkClaimConfidencePolicy,
+  checkClaimCreateConfidence,
+  claimSubjectColumn,
+} from "./validation.ts";
 
 type TimestampValue = Date | string;
 
@@ -364,11 +368,20 @@ const INSERT_EVIDENCE_SQL = `
  * deferred evidence trigger from 0009 is checked at COMMIT, so the claim, its
  * evidence rows and the confidence value are only visible after a successful
  * commit; any failure rolls the whole operation back.
+ *
+ * T-202 fail-closed policy: only `unconfirmed` claims may be created. Any
+ * other confidence value is rejected with `confidence_review_required` before
+ * a connection or transaction is opened; confidence assignment is owned by the
+ * administrative review process (T-203).
  */
 export async function createClaim(
   client: DbClient,
   input: ClaimCreateInput,
 ): Promise<ClaimMutationResult> {
+  const createConfidence = checkClaimCreateConfidence(input.confidence);
+  if (!createConfidence.ok) {
+    return { ok: false, error: createConfidence.error };
+  }
   const conn = await client.pool.connect();
   let committed = false;
   try {
@@ -443,7 +456,8 @@ export async function createClaim(
 /**
  * Appends one evidence row to an existing claim. `claim_sources` is
  * append-only (0009 trigger); evidence is never updated or deleted. The
- * confidence value of the claim is never promoted automatically.
+ * confidence value of the claim is never promoted automatically: appending
+ * evidence keeps the stored confidence unchanged.
  */
 export async function addClaimEvidence(
   client: DbClient,

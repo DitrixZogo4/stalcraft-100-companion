@@ -38,7 +38,9 @@ export function claimsErrorResponse(
  * missing route resource (404); every other error is a conflict between the
  * request and the current database state (409): missing or mismatched source,
  * snapshot or typed revision, manual_owner_observation evidence rules,
- * confidence evidence policy and the per-claim evidence limit.
+ * confidence evidence policy and the per-claim evidence limit. Creation with a
+ * confidence above `unconfirmed` is rejected earlier by core validation as
+ * `400 invalid_body` with issue code `confidence_review_required`.
  */
 export function claimErrorStatus(error: ClaimErrorCode): number {
   return error === "not_found" ? 404 : 409;

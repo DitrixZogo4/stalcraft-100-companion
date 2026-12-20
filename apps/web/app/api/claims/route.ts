@@ -41,8 +41,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
 /**
  * Creates a typed claim together with its evidence in one database
- * transaction. Confidence defaults to `unconfirmed`; no evidence, job or
- * claim_history row is created here and nothing is published automatically.
+ * transaction. Claims are created only as `unconfirmed`: any other confidence
+ * value is rejected before the transaction with `400 invalid_body` and issue
+ * code `confidence_review_required` (confidence changes belong to the
+ * administrative review process, T-203). No evidence, job or claim_history row
+ * is created here and nothing is published automatically.
  */
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const authError = await requireOwnerSession(request);

@@ -54,6 +54,17 @@ export type ClaimConfidence = (typeof CLAIM_CONFIDENCES)[number];
 
 export const CLAIM_DEFAULT_CONFIDENCE: ClaimConfidence = "unconfirmed";
 
+/**
+ * T-202 fail-closed policy: the only confidence value accepted on claim
+ * creation. Any other status requires the administrative confidence decision
+ * process (T-203) with history and audit; the service never infers
+ * officiality from URLs, names, `source_type`, `tier` or `is_active`.
+ */
+export const CLAIM_CREATE_ALLOWED_CONFIDENCE: ClaimConfidence = "unconfirmed";
+
+/** Stable validation/domain code for rejected non-`unconfirmed` creates. */
+export const CLAIM_CONFIDENCE_REVIEW_REQUIRED_CODE = "confidence_review_required";
+
 /** Confidence values that require at least one non-manual evidence source. */
 export const CLAIM_MANUAL_FORBIDDEN_CONFIDENCES: readonly ClaimConfidence[] = [
   "verified_official",
@@ -174,6 +185,7 @@ export type ClaimErrorCode =
   | "manual_observation_description_required"
   | "confidence_requires_evidence"
   | "manual_only_confidence"
+  | "confidence_review_required"
   | "evidence_limit_exceeded";
 
 export type ClaimMutationResult =
@@ -194,3 +206,7 @@ export type ClaimConfidencePolicyResult =
       readonly ok: false;
       readonly error: "confidence_requires_evidence" | "manual_only_confidence";
     };
+
+export type ClaimCreateConfidenceResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly error: typeof CLAIM_CONFIDENCE_REVIEW_REQUIRED_CODE };

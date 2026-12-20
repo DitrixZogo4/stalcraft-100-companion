@@ -3,6 +3,8 @@ import { MANUAL_OWNER_OBSERVATION_URL } from "../sources/types.ts";
 import {
   CLAIM_CONFIDENCES,
   CLAIM_CONFIDENCE_FILTERS,
+  CLAIM_CONFIDENCE_REVIEW_REQUIRED_CODE,
+  CLAIM_CREATE_ALLOWED_CONFIDENCE,
   CLAIM_DEFAULT_CONFIDENCE,
   CLAIM_EVIDENCE_LOCATOR_MAX_LENGTH,
   CLAIM_EVIDENCE_MAX_PER_REQUEST,
@@ -21,6 +23,7 @@ import {
   CLAIMS_MAX_PAGE_SIZE,
   type ClaimConfidence,
   type ClaimConfidencePolicyResult,
+  type ClaimCreateConfidenceResult,
   type ClaimCreateInput,
   type ClaimEvidenceInput,
   type ClaimEvidenceSourceInfo,
@@ -161,6 +164,22 @@ export function checkClaimConfidencePolicy(
     return { ok: false, error: "manual_only_confidence" };
   }
   return { ok: true };
+}
+
+/**
+ * T-202 fail-closed creation policy: new claims are created only as
+ * `unconfirmed`. Any other confidence value (`community`, `verified_official`,
+ * `verified_multi`, `disputed`, `outdated`) is rejected with the stable code
+ * `confidence_review_required`; confidence changes belong to the administrative
+ * review process (T-203), not to claim creation or evidence appending.
+ */
+export function checkClaimCreateConfidence(
+  confidence: ClaimConfidence,
+): ClaimCreateConfidenceResult {
+  if (confidence === CLAIM_CREATE_ALLOWED_CONFIDENCE) {
+    return { ok: true };
+  }
+  return { ok: false, error: CLAIM_CONFIDENCE_REVIEW_REQUIRED_CODE };
 }
 
 const subjectSchema = z
@@ -433,26 +452,13 @@ const createClaimSchema = z
       }
     }
 
-    const evidence = Array.isArray(value.evidence) ? value.evidence : [];
-    const confidence = (value.confidence ?? CLAIM_DEFAULT_CONFIDENCE) as ClaimConfidence;
-    if (confidence !== "unconfirmed" && evidence.length === 0) {
+    const confidence = value.confidence ?? CLAIM_DEFAULT_CONFIDENCE;
+    if (confidence !== CLAIM_CREATE_ALLOWED_CONFIDENCE) {
       addClaimIssue(
         ctx,
         ["confidence"],
-        "confidence_requires_evidence",
-        `confidence "${confidence}" requires at least one evidence item.`,
-      );
-    }
-    if (
-      CLAIM_MANUAL_FORBIDDEN_CONFIDENCES.includes(confidence) &&
-      evidence.length > 0 &&
-      evidence.every((item) => item.url === MANUAL_OWNER_OBSERVATION_URL)
-    ) {
-      addClaimIssue(
-        ctx,
-        ["confidence"],
-        "manual_only_confidence",
-        `confidence "${confidence}" is not allowed when all evidence comes from manual_owner_observation.`,
+        CLAIM_CONFIDENCE_REVIEW_REQUIRED_CODE,
+        `confidence "${confidence}" cannot be set when creating a claim; new claims are created as "${CLAIM_CREATE_ALLOWED_CONFIDENCE}" and confidence is assigned only through the administrative review process (T-203).`,
       );
     }
   })
