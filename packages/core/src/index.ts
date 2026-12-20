@@ -14,3 +14,4 @@ export * from "./auth/owner.ts";
 export * from "./auth/login.ts";
 export * from "./monitoring/index.ts";
 export * from "./sources/index.ts";
+export * from "./claims/index.ts";
