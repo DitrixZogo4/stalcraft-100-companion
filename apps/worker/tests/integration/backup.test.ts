@@ -223,7 +223,7 @@ describe("T-802 PostgreSQL and S3 backups, restore verification and backup-verif
     const dbStats = dbResult.stats;
     expect(dbStats).toMatchObject({
       kind: "db_backup",
-      tables: 67,
+      tables: 68,
       serverVersion: expect.any(String),
     });
     const dbBackupRunId = dbStats.backupRunId as string;
@@ -240,7 +240,7 @@ describe("T-802 PostgreSQL and S3 backups, restore verification and backup-verif
       job_run_id: null,
       object_key: dbObjectKey,
       checksum: dbStats.checksum,
-      note: expect.stringContaining("db_full ok: tables=67 rows="),
+      note: expect.stringContaining("db_full ok: tables=68 rows="),
     });
     expect(dbRun.finished_at).not.toBeNull();
     expect(dbRun.note).toContain(`bytes=${dbStats.sizeBytes}`);
@@ -250,9 +250,9 @@ describe("T-802 PostgreSQL and S3 backups, restore verification and backup-verif
     expect(Number(dbRun.size_bytes)).toBe(storedDbBytes!.byteLength);
     expect(sha256Hex(storedDbBytes!)).toBe(dbStats.checksum);
     const document = parseDbBackup(storedDbBytes!);
-    expect(document.counts.tables).toBe(67);
+    expect(document.counts.tables).toBe(68);
     expect(document.counts.enums).toBe(35);
-    expect(document.tables).toHaveLength(67);
+    expect(document.tables).toHaveLength(68);
     expect(document.tables.find((table) => table.name === "sources")?.rowCount).toBe(1);
     expect(document.tables.find((table) => table.name === "monitor_jobs")?.rowCount).toBe(1);
     expect(document.dataSql.some((statement) => statement.includes("t802_fixture"))).toBe(true);
@@ -290,7 +290,7 @@ describe("T-802 PostgreSQL and S3 backups, restore verification and backup-verif
       kind: "verify_restore",
       verifiedBackupRunId: dbBackupRunId,
       backupObjectKey: dbObjectKey,
-      tablesRestored: 67,
+      tablesRestored: 68,
       rowsRestored: totalRows,
       storageBackupRunId,
       storageObjectsVerified: 1,
@@ -309,7 +309,7 @@ describe("T-802 PostgreSQL and S3 backups, restore verification and backup-verif
       job_run_id: null,
       object_key: dbObjectKey,
       checksum: dbStats.checksum,
-      note: `verify_restore ok: backup=${dbBackupRunId} tables=67 rows=${totalRows} storageBackup=${storageBackupRunId} storageObjects=1`,
+      note: `verify_restore ok: backup=${dbBackupRunId} tables=68 rows=${totalRows} storageBackup=${storageBackupRunId} storageObjects=1`,
     });
     expect(verifyRun.finished_at).not.toBeNull();
     expect(Number(verifyRun.size_bytes)).toBe(storedDbBytes!.byteLength);
@@ -329,7 +329,7 @@ describe("T-802 PostgreSQL and S3 backups, restore verification and backup-verif
     expect(verifyLog?.record).toMatchObject({
       databaseRestored: true,
       temporaryDatabaseDropped: true,
-      tablesRestored: 67,
+      tablesRestored: 68,
       verifiedBackupRunId: dbBackupRunId,
     });
     expectNoSecretsInLogs(logs);
@@ -628,7 +628,7 @@ describe("T-802 PostgreSQL and S3 backups, restore verification and backup-verif
         error: null,
       });
       expect(dbJobRun.finished_at).not.toBeNull();
-      expect(dbJobRun.stats).toMatchObject({ kind: "db_backup", tables: 67 });
+      expect(dbJobRun.stats).toMatchObject({ kind: "db_backup", tables: 68 });
       const dbBackupRunId = dbJobRun.stats.backupRunId as string;
       const dbRunRow = (await backupRuns("db_full"))[0]!;
       expect(dbRunRow).toMatchObject({
@@ -654,7 +654,7 @@ describe("T-802 PostgreSQL and S3 backups, restore verification and backup-verif
       expect(verifyJobRun.stats).toMatchObject({
         kind: "verify_restore",
         verifiedBackupRunId: dbBackupRunId,
-        tablesRestored: 67,
+        tablesRestored: 68,
         databaseRestored: true,
         temporaryDatabaseDropped: true,
       });
@@ -739,7 +739,7 @@ describe("T-802 PostgreSQL and S3 backups, restore verification and backup-verif
       jobStatus: "ok",
       stats: {
         kind: "verify_restore",
-        tablesRestored: 67,
+        tablesRestored: 68,
         databaseRestored: true,
         temporaryDatabaseDropped: true,
       },
