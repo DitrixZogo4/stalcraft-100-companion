@@ -58,8 +58,15 @@ export interface ClaimImportIssue {
   readonly message: string;
 }
 
-/** File-level failure codes: `file_too_large` maps to HTTP 413, `idempotency_conflict` to 409. */
-export type ClaimImportFileErrorCode = "invalid_file" | "file_too_large" | "idempotency_conflict";
+/**
+ * File-level failure codes: `file_too_large` maps to HTTP 413,
+ * `idempotency_conflict` to 409 and `operation_pending` to a retryable 503
+ * (the outcome of a record COMMIT could not be confirmed yet; the operation
+ * stays `in_progress` and a retry with the same key reconciles it from the
+ * durable operation journal).
+ */
+export type ClaimImportFileErrorCode =
+  "invalid_file" | "file_too_large" | "idempotency_conflict" | "operation_pending";
 
 /** Validated import document (records are validated independently later). */
 export interface ClaimImportDocument {

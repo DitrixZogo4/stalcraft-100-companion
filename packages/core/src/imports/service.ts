@@ -20,8 +20,16 @@
  * (`createClaimInTransaction`, wrapped by `createClaim` for non-import
  * callers): one transaction per record containing the claim, its evidence and
  * the operation row. The claim detail is read back before COMMIT, so a claim
- * that was committed can never be reported as failed. The importer never
- * writes to `claims`/`claim_sources` directly, never promotes confidence above
+ * that was committed can never be reported as failed. If COMMIT itself fails
+ * (for example the acknowledgement is lost after PostgreSQL committed), the
+ * durable operation journal (`claim_import_operation_rows` keyed by
+ * `operation_id` + `row_number`) is consulted instead of assuming a rollback:
+ * a recorded `success` row with its `claim_id` is recovered as success, a
+ * reliably confirmed absence is treated as uncommitted, and an unreachable
+ * database leaves the operation `in_progress` with a safe retryable
+ * `operation_pending` error instead of persisting a report that could
+ * contradict the database. The importer never writes to
+ * `claims`/`claim_sources` directly, never promotes confidence above
  * `unconfirmed`, never calls `reviewClaim`, never touches sources and never
  * performs any network requests.
  */
@@ -75,6 +83,9 @@ const INTERNAL_RECORD_MESSAGE = "The record could not be processed because of an
 
 export const CLAIM_IMPORT_IDEMPOTENCY_CONFLICT_MESSAGE =
   "This idempotencyKey was already used for a different import file.";
+
+export const CLAIM_IMPORT_OPERATION_PENDING_MESSAGE =
+  "The import operation result is not confirmed yet. Retry with the same idempotencyKey.";
 
 const INSERT_OPERATION_ROW_SQL = `
   insert into claim_import_operation_rows
@@ -135,6 +146,27 @@ function conflictResult(): ClaimImportFileResult {
         path: "idempotencyKey",
         code: "idempotency_conflict",
         message: CLAIM_IMPORT_IDEMPOTENCY_CONFLICT_MESSAGE,
+      },
+    ],
+  };
+}
+
+/**
+ * Safe retryable result for an unconfirmed record COMMIT: the database could
+ * not be reached to reconcile the durable journal, so the operation stays
+ * `in_progress` and no final report is persisted or returned. A retry with
+ * the same idempotency key and digest recovers the real outcome from the
+ * journal without importing the record twice.
+ */
+function pendingResult(): ClaimImportFileResult {
+  return {
+    ok: false,
+    error: "operation_pending",
+    issues: [
+      {
+        path: "idempotencyKey",
+        code: "operation_pending",
+        message: CLAIM_IMPORT_OPERATION_PENDING_MESSAGE,
       },
     ],
   };
@@ -433,6 +465,63 @@ async function recordOperationRow(
   );
 }
 
+type RowReconciliation =
+  | { readonly kind: "recorded"; readonly row: ClaimImportRowReport }
+  | { readonly kind: "absent" }
+  | { readonly kind: "unknown" };
+
+/**
+ * Reads the durable journal row for one record (`operation_id` + `row_number`,
+ * never `claim_key`) after an error in the record transaction. `absent` means
+ * the query succeeded and proved that no journal row was committed; `unknown`
+ * means the database could not be queried and the actual outcome is not known.
+ */
+async function reconcileOperationRow(
+  conn: PgPoolClient,
+  operationId: string,
+  rowNumber: number,
+): Promise<RowReconciliation> {
+  try {
+    const result = await conn.query<StoredOperationRow>(
+      `select row_number, claim_key, status, claim_id, issues
+         from claim_import_operation_rows
+        where operation_id = $1 and row_number = $2`,
+      [operationId, rowNumber],
+    );
+    const stored = result.rows[0];
+    if (!stored) {
+      return { kind: "absent" };
+    }
+    if (stored.status === "success" && typeof stored.claim_id === "string") {
+      return {
+        kind: "recorded",
+        row: {
+          rowNumber: stored.row_number,
+          claimKey: stored.claim_key,
+          status: "success",
+          claimId: stored.claim_id,
+          issues: [],
+        },
+      };
+    }
+    if (stored.status === "failed") {
+      return {
+        kind: "recorded",
+        row: {
+          rowNumber: stored.row_number,
+          claimKey: stored.claim_key,
+          status: "failed",
+          claimId: null,
+          issues: parseStoredIssues(stored.issues),
+        },
+      };
+    }
+    return { kind: "unknown" };
+  } catch {
+    return { kind: "unknown" };
+  }
+}
+
 /**
  * Persists the final operation state. Failures are swallowed: every processed
  * row is already durably recorded in `claim_import_operation_rows`, so a retry
@@ -546,6 +635,7 @@ export async function applyClaimsImport(
   }
   let lockedOperationId: string | null = null;
   let operationId: string | null = null;
+  let destroyConnection = false;
   const rows: ClaimImportRowReport[] = [];
   let failingIndex = 0;
 
@@ -689,10 +779,45 @@ export async function applyClaimsImport(
         recorded.set(validation.rowNumber, appliedRow);
         rows.push(appliedRow);
       } catch (error) {
+        // An error around COMMIT does not prove that the transaction rolled
+        // back: PostgreSQL may have committed and the acknowledgement may
+        // have been lost. End the uncertain transaction first (ROLLBACK after
+        // a committed transaction is a no-op), then treat the durable journal
+        // row for (operation_id, row_number) as the source of truth.
+        let transactionClosed = !transactionOpen;
         if (transactionOpen) {
-          await conn.query("rollback").catch(() => {});
+          try {
+            await conn.query("rollback");
+            transactionClosed = true;
+          } catch {
+            transactionClosed = false;
+          }
+          transactionOpen = false;
         }
-        throw error;
+        if (!transactionClosed) {
+          // The transaction state itself is unknown and the database cannot
+          // be queried safely: keep the operation `in_progress` and let a
+          // retry reconcile it from the journal.
+          destroyConnection = true;
+          return pendingResult();
+        }
+        const reconciliation = await reconcileOperationRow(conn, operationId, validation.rowNumber);
+        if (reconciliation.kind === "recorded") {
+          // The record (claim, evidence and journal row) is durably committed:
+          // report it as its real outcome and continue with the next record.
+          recorded.set(validation.rowNumber, reconciliation.row);
+          rows.push(reconciliation.row);
+          continue;
+        }
+        if (reconciliation.kind === "absent") {
+          // The journal query succeeded and proved that nothing was committed
+          // for this row: the usual aborted handling is safe and truthful.
+          throw error;
+        }
+        // The database is unreachable for reconciliation: do not persist a
+        // terminal `aborted` report with an invented failure.
+        destroyConnection = true;
+        return pendingResult();
       }
     }
 
@@ -711,6 +836,8 @@ export async function applyClaimsImport(
         .query("select pg_advisory_unlock(hashtextextended($1::text, 0))", [lockedOperationId])
         .catch(() => {});
     }
-    conn.release();
+    // A connection whose COMMIT outcome could not be reconciled may still be
+    // broken: destroy it instead of returning it to the pool.
+    conn.release(destroyConnection ? true : undefined);
   }
 }

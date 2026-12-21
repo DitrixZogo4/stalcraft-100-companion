@@ -51,6 +51,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       if (result.error === "idempotency_conflict") {
         return importsErrorResponse(409, "idempotency_conflict", result.issues);
       }
+      if (result.error === "operation_pending") {
+        // The record COMMIT outcome could not be confirmed yet; the operation
+        // stays in_progress on the server. This is a safe retryable error:
+        // the client keeps the same idempotencyKey and retries.
+        return importsErrorResponse(503, "operation_pending", result.issues);
+      }
       return result.error === "file_too_large"
         ? importsErrorResponse(413, "file_too_large", result.issues)
         : importsErrorResponse(400, "invalid_file", result.issues);
