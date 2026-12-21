@@ -12,8 +12,11 @@ import {
   CLAIM_IMPORT_MAX_YAML_ALIASES,
   CLAIM_IMPORT_SCHEMA_VERSION,
   MANUAL_OWNER_OBSERVATION_URL,
+  claimImportRequestDigest,
+  isClaimImportIdempotencyKey,
   isJsonSafeImportValue,
   normalizeImportIssuePath,
+  parseClaimImportApplyRequestInput,
   parseClaimImportRequestInput,
   parseClaimImportSource,
   validateClaimImportDocument,
@@ -723,5 +726,71 @@ describe("claims import helpers and request wrapper (T-204)", () => {
     if (!notObject.success) {
       expectIssue(notObject.issues, "", "invalid_body");
     }
+  });
+
+  it("validates the apply request wrapper with an idempotency key", () => {
+    const key = "0199F0A0-0000-7000-8000-0000000000AA";
+    const ok = parseClaimImportApplyRequestInput({
+      format: "json",
+      content: "{}",
+      idempotencyKey: key,
+    });
+    expect(ok).toEqual({
+      success: true,
+      data: { format: "json", content: "{}", idempotencyKey: key.toLowerCase() },
+    });
+
+    for (const bad of [
+      undefined,
+      null,
+      42,
+      "",
+      "not-a-uuid",
+      "0199f0a0-0000-7000-8000-0000000000a",
+      "0199f0a0-0000-7000-8000-0000000000aaz",
+    ]) {
+      expect(isClaimImportIdempotencyKey(bad), String(bad)).toBe(false);
+      const result = parseClaimImportApplyRequestInput({
+        format: "json",
+        content: "{}",
+        idempotencyKey: bad,
+      });
+      expect(result.success, String(bad)).toBe(false);
+      if (!result.success) {
+        expectIssue(result.issues, "idempotencyKey", "invalid_idempotency_key");
+      }
+    }
+    expect(isClaimImportIdempotencyKey(key)).toBe(true);
+
+    const unknownField = parseClaimImportApplyRequestInput({
+      format: "json",
+      content: "{}",
+      idempotencyKey: key,
+      accountId: "someone",
+    });
+    expect(unknownField.success).toBe(false);
+    if (!unknownField.success) {
+      expectIssue(unknownField.issues, "accountId", "unknown_field");
+    }
+
+    const previewRejectsKey = parseClaimImportRequestInput({
+      format: "json",
+      content: "{}",
+      idempotencyKey: key,
+    });
+    expect(previewRejectsKey.success).toBe(false);
+    if (!previewRejectsKey.success) {
+      expectIssue(previewRejectsKey.issues, "idempotencyKey", "unknown_field");
+    }
+  });
+
+  it("derives a stable SHA-256 digest from the format and file text", () => {
+    const jsonDigest = claimImportRequestDigest("json", "{}");
+    expect(jsonDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(claimImportRequestDigest("json", "{}")).toBe(jsonDigest);
+    expect(claimImportRequestDigest("yaml", "{}")).not.toBe(jsonDigest);
+    expect(claimImportRequestDigest("json", "{ } ")).not.toBe(jsonDigest);
+    // The format is part of the hashed input, not only the file text.
+    expect(claimImportRequestDigest("yaml", "x")).not.toBe(claimImportRequestDigest("json", "x"));
   });
 });

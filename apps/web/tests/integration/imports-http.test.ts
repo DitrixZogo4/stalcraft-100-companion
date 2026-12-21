@@ -1,4 +1,5 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,9 +14,11 @@ import {
 } from "@stalcraft/db/client";
 import { applyMigrations } from "@stalcraft/db/migrations";
 import {
+  CLAIM_IMPORT_IDEMPOTENCY_CONFLICT_MESSAGE,
   MANUAL_OWNER_OBSERVATION_CODE,
   MANUAL_OWNER_OBSERVATION_URL,
   bootstrapOwner,
+  claimImportRequestDigest,
   createCsrfToken,
   createSession,
 } from "@stalcraft/core";
@@ -277,8 +280,10 @@ function expectSafeText(text: string, label: string): void {
     "at async",
     "stack",
   ];
+  // `invalid_idempotency_key` is a public issue code, not the DB column name.
+  const sanitized = text.split("invalid_idempotency_key").join("");
   for (const fragment of forbidden) {
-    expect(text, `${label}: ${fragment}`).not.toContain(fragment);
+    expect(sanitized, `${label}: ${fragment}`).not.toContain(fragment);
   }
 }
 
@@ -323,6 +328,13 @@ async function countOf(table: string): Promise<number> {
   return Number(row.count);
 }
 
+async function claimsWithPrefix(prefix: string): Promise<Array<{ id: string; claim_key: string }>> {
+  return q<{ id: string; claim_key: string }>(
+    "select id, claim_key from claims where claim_key like $1 order by claim_key",
+    [`${prefix}%`],
+  );
+}
+
 function validEvidence(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     sourceId: ids.sourceA,
@@ -358,6 +370,23 @@ function importRecord(
     evidence: [validEvidence({ quote: `Synthetic quote ${claimKey}` })],
     ...overrides,
   };
+}
+
+function applyBody(
+  format: "json" | "yaml",
+  content: string,
+  idempotencyKey: string = randomUUID(),
+): Record<string, unknown> {
+  return { format, content, idempotencyKey };
+}
+
+function importBodyFor(
+  path: string,
+  format: "json" | "yaml",
+  content: string,
+  idempotencyKey?: string,
+): Record<string, unknown> {
+  return path === APPLY_PATH ? applyBody(format, content, idempotencyKey) : { format, content };
 }
 
 function jsonImportFile(records: unknown[]): string {
@@ -547,7 +576,7 @@ describe("claims importer HTTP API (Next.js 16 + PostgreSQL 18, T-204)", () => {
         const { response, body } = await apiRequest(path, {
           method: "POST",
           headers: { ...headers, [CSRF_HEADER_NAME]: csrfToken },
-          body: { format: "json", content },
+          body: importBodyFor(path, "json", content),
         });
         expect(response.status, path).toBe(401);
         expectNoStore(response, path);
@@ -564,7 +593,7 @@ describe("claims importer HTTP API (Next.js 16 + PostgreSQL 18, T-204)", () => {
       const noCsrf = await apiRequest(path, {
         method: "POST",
         headers: cookieHeader(sessionToken),
-        body: { format: "json", content },
+        body: importBodyFor(path, "json", content),
       });
       expect(noCsrf.response.status, `${path} no csrf`).toBe(403);
       expectNoStore(noCsrf.response, `${path} no csrf`);
@@ -573,7 +602,7 @@ describe("claims importer HTTP API (Next.js 16 + PostgreSQL 18, T-204)", () => {
       const badCsrf = await apiRequest(path, {
         method: "POST",
         headers: { ...cookieHeader(sessionToken), [CSRF_HEADER_NAME]: "invalid-csrf-token" },
-        body: { format: "json", content },
+        body: importBodyFor(path, "json", content),
       });
       expect(badCsrf.response.status, `${path} bad csrf`).toBe(403);
       expect(badCsrf.body).toEqual({ error: "csrf" });
@@ -581,7 +610,7 @@ describe("claims importer HTTP API (Next.js 16 + PostgreSQL 18, T-204)", () => {
       const crossOrigin = await apiRequest(path, {
         method: "POST",
         headers: ownerHeaders({ origin: "https://evil.invalid" }),
-        body: { format: "json", content },
+        body: importBodyFor(path, "json", content),
       });
       expect(crossOrigin.response.status, `${path} cross-origin`).toBe(403);
       expect(crossOrigin.body).toEqual({ error: "csrf" });
@@ -589,7 +618,7 @@ describe("claims importer HTTP API (Next.js 16 + PostgreSQL 18, T-204)", () => {
       const wrongBodyToken = await apiRequest(path, {
         method: "POST",
         headers: cookieHeader(sessionToken),
-        body: { format: "json", content, csrfToken: "invalid-body-token" },
+        body: { ...importBodyFor(path, "json", content), csrfToken: "invalid-body-token" },
       });
       expect(wrongBodyToken.response.status, `${path} wrong body token`).toBe(403);
       expect(wrongBodyToken.body).toEqual({ error: "csrf" });
@@ -691,7 +720,7 @@ describe("claims importer HTTP API (Next.js 16 + PostgreSQL 18, T-204)", () => {
       const result = await apiRequest(path, {
         method: "POST",
         headers: ownerHeaders(),
-        body: { format: "json", content: oversizedFile },
+        body: importBodyFor(path, "json", oversizedFile),
       });
       expect(result.response.status, path).toBe(413);
       expectNoStore(result.response, path);
@@ -773,7 +802,7 @@ describe("claims importer HTTP API (Next.js 16 + PostgreSQL 18, T-204)", () => {
         const result = await apiRequest(path, {
           method: "POST",
           headers: ownerHeaders(),
-          body: { format: testCase.format, content: testCase.content },
+          body: importBodyFor(path, testCase.format, testCase.content),
         });
         expect(result.response.status, `${testCase.label} ${path}`).toBe(400);
         expectNoStore(result.response, `${testCase.label} ${path}`);
@@ -892,7 +921,7 @@ describe("claims importer HTTP API (Next.js 16 + PostgreSQL 18, T-204)", () => {
     const result = await apiRequest(APPLY_PATH, {
       method: "POST",
       headers: ownerHeaders(),
-      body: { format: "json", content },
+      body: applyBody("json", content),
     });
     expect(result.response.status).toBe(200);
     expectNoStore(result.response, "apply");
@@ -1042,7 +1071,7 @@ describe("claims importer HTTP API (Next.js 16 + PostgreSQL 18, T-204)", () => {
     const result = await apiRequest(APPLY_PATH, {
       method: "POST",
       headers: ownerHeaders(),
-      body: { format: "yaml", content: yamlImportFile() },
+      body: applyBody("yaml", yamlImportFile()),
     });
     expect(result.response.status).toBe(200);
     expectNoStore(result.response, "apply yaml");
@@ -1223,5 +1252,343 @@ describe("claims importer HTTP API (Next.js 16 + PostgreSQL 18, T-204)", () => {
     expect(await countOf("job_runs")).toBe(0);
     expect(await countOf("claim_history")).toBe(0);
     expect(await countOf("audit_log")).toBe(0);
+  });
+
+  it("validates the Apply idempotencyKey wrapper before touching the database", async () => {
+    const content = jsonImportFile([importRecord("imports.http.key.one")]);
+    const operationsBefore = await countOf("claim_import_operations");
+    const rowsBefore = await countOf("claim_import_operation_rows");
+
+    const missingKey = await apiRequest(APPLY_PATH, {
+      method: "POST",
+      headers: ownerHeaders(),
+      body: { format: "json", content },
+    });
+    expect(missingKey.response.status).toBe(400);
+    expectNoStore(missingKey.response, "missing key");
+    expect(asRecord(missingKey.body).error).toBe("invalid_body");
+    expectIssue(missingKey.body, "idempotencyKey", "invalid_idempotency_key");
+    expectSafeText(missingKey.text, "missing key");
+
+    for (const bad of ["not-a-uuid", "", 42, null, randomUUID().slice(1)]) {
+      const result = await apiRequest(APPLY_PATH, {
+        method: "POST",
+        headers: ownerHeaders(),
+        body: { format: "json", content, idempotencyKey: bad },
+      });
+      expect(result.response.status, String(bad)).toBe(400);
+      expectNoStore(result.response, `bad key ${String(bad)}`);
+      expect(asRecord(result.body).error, String(bad)).toBe("invalid_body");
+      expectIssue(result.body, "idempotencyKey", "invalid_idempotency_key");
+      expectSafeText(result.text, `bad key ${String(bad)}`);
+    }
+
+    const previewWithKey = await apiRequest(PREVIEW_PATH, {
+      method: "POST",
+      headers: ownerHeaders(),
+      body: { format: "json", content, idempotencyKey: randomUUID() },
+    });
+    expect(previewWithKey.response.status).toBe(400);
+    expectNoStore(previewWithKey.response, "preview with key");
+    expectIssue(previewWithKey.body, "idempotencyKey", "unknown_field");
+
+    expect(await claimsWithPrefix("imports.http.key.")).toHaveLength(0);
+    expect(await countOf("claim_import_operations")).toBe(operationsBefore);
+    expect(await countOf("claim_import_operation_rows")).toBe(rowsBefore);
+  });
+
+  it("treats a retried Apply with the same key and digest as one operation and rejects a different digest with 409", async () => {
+    const content = jsonImportFile([
+      importRecord("imports.http.idem.one"),
+      importRecord("imports.http.idem.two"),
+    ]);
+    const idempotencyKey = randomUUID();
+    const first = await apiRequest(APPLY_PATH, {
+      method: "POST",
+      headers: ownerHeaders(),
+      body: applyBody("json", content, idempotencyKey),
+    });
+    expect(first.response.status).toBe(200);
+    expectNoStore(first.response, "first apply");
+    expectSafeText(first.text, "first apply");
+    const firstReport = reportOf(first.body);
+    expect(firstReport.mode).toBe("apply");
+    expect(firstReport.total).toBe(2);
+    expect(firstReport.succeeded).toBe(2);
+    expect(firstReport.failed).toBe(0);
+    expect(firstReport.aborted).toBe(false);
+    const firstIds = firstReport.rows.map((row) => row.claimId);
+    expect(firstIds.every((id) => typeof id === "string" && id.length > 0)).toBe(true);
+    expect(await claimsWithPrefix("imports.http.idem.")).toHaveLength(2);
+
+    // Retry after a lost HTTP response or page reload: same report, no new claims.
+    const retry = await apiRequest(APPLY_PATH, {
+      method: "POST",
+      headers: ownerHeaders(),
+      body: applyBody("json", content, idempotencyKey),
+    });
+    expect(retry.response.status).toBe(200);
+    expectNoStore(retry.response, "retry apply");
+    expect(retry.body).toEqual(first.body);
+    expect(await claimsWithPrefix("imports.http.idem.")).toHaveLength(2);
+
+    // The stored operation is completed with one row per processed record.
+    const operation = await q1<{ id: string; status: string; request_digest: string }>(
+      "select id, status, request_digest from claim_import_operations where account_id = $1 and idempotency_key = $2",
+      [ownerId, idempotencyKey],
+    );
+    expect(operation.status).toBe("completed");
+    expect(operation.request_digest).toBe(claimImportRequestDigest("json", content));
+    const storedRows = await q(
+      "select row_number, status, claim_id from claim_import_operation_rows where operation_id = $1 order by row_number",
+      [operation.id],
+    );
+    expect(storedRows).toEqual([
+      { row_number: 1, status: "success", claim_id: firstIds[0] },
+      { row_number: 2, status: "success", claim_id: firstIds[1] },
+    ]);
+
+    // Same key with a different file content: 409 conflict, nothing written.
+    const differentContent = jsonImportFile([
+      importRecord("imports.http.idem.one"),
+      importRecord("imports.http.idem.other"),
+    ]);
+    const conflict = await apiRequest(APPLY_PATH, {
+      method: "POST",
+      headers: ownerHeaders(),
+      body: applyBody("json", differentContent, idempotencyKey),
+    });
+    expect(conflict.response.status).toBe(409);
+    expectNoStore(conflict.response, "idempotency conflict");
+    expect(conflict.body).toEqual({
+      error: "idempotency_conflict",
+      issues: [
+        {
+          path: "idempotencyKey",
+          code: "idempotency_conflict",
+          message: CLAIM_IMPORT_IDEMPOTENCY_CONFLICT_MESSAGE,
+        },
+      ],
+    });
+    expectSafeText(conflict.text, "idempotency conflict");
+    expect(await claimsWithPrefix("imports.http.idem.")).toHaveLength(2);
+    expect(
+      (await q("select id from claims where claim_key = 'imports.http.idem.other'")).length,
+    ).toBe(0);
+
+    // A new intentional Apply of the same file with a new key is a separate operation.
+    const secondKey = randomUUID();
+    const second = await apiRequest(APPLY_PATH, {
+      method: "POST",
+      headers: ownerHeaders(),
+      body: applyBody("json", content, secondKey),
+    });
+    expect(second.response.status).toBe(200);
+    const secondReport = reportOf(second.body);
+    expect(secondReport.succeeded).toBe(2);
+    expect(secondReport.rows.map((row) => row.claimId)).not.toEqual(firstIds);
+    expect(await claimsWithPrefix("imports.http.idem.")).toHaveLength(4);
+  });
+
+  it("serializes concurrent Apply requests with the same key so only one import runs", async () => {
+    const content = jsonImportFile([
+      importRecord("imports.http.concurrent.one"),
+      importRecord("imports.http.concurrent.two"),
+      importRecord("imports.http.concurrent.three"),
+    ]);
+    const idempotencyKey = randomUUID();
+    const [first, second] = await Promise.all([
+      apiRequest(APPLY_PATH, {
+        method: "POST",
+        headers: ownerHeaders(),
+        body: applyBody("json", content, idempotencyKey),
+      }),
+      apiRequest(APPLY_PATH, {
+        method: "POST",
+        headers: ownerHeaders(),
+        body: applyBody("json", content, idempotencyKey),
+      }),
+    ]);
+    expect(first.response.status).toBe(200);
+    expect(second.response.status).toBe(200);
+    expectNoStore(first.response, "concurrent first");
+    expectNoStore(second.response, "concurrent second");
+    expect(second.body).toEqual(first.body);
+    const report = reportOf(first.body);
+    expect(report.succeeded).toBe(3);
+    expect(report.aborted).toBe(false);
+    expect(await claimsWithPrefix("imports.http.concurrent.")).toHaveLength(3);
+    const operations = await q<{ id: string }>(
+      "select id from claim_import_operations where account_id = $1 and idempotency_key = $2",
+      [ownerId, idempotencyKey],
+    );
+    expect(operations).toHaveLength(1);
+    const rows = await q<{ row_number: number }>(
+      "select row_number from claim_import_operation_rows where operation_id = $1 order by row_number",
+      [operations[0]?.id],
+    );
+    expect(rows.map((row) => row.row_number)).toEqual([1, 2, 3]);
+  });
+
+  it("accepts a streamed Apply body without Content-Length and rejects an oversized stream with 413", async () => {
+    const content = jsonImportFile([importRecord("imports.http.stream.one")]);
+    const idempotencyKey = randomUUID();
+    const payload = JSON.stringify({ format: "json", content, idempotencyKey });
+    const bytes = new TextEncoder().encode(payload);
+    const chunks: Uint8Array[] = [];
+    for (let offset = 0; offset < bytes.length; offset += 64) {
+      chunks.push(bytes.slice(offset, offset + 64));
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) {
+          controller.enqueue(chunk);
+        }
+        controller.close();
+      },
+    });
+    const response = await fetch(`${baseUrl}${APPLY_PATH}`, {
+      method: "POST",
+      headers: { ...ownerHeaders(), "content-type": "application/json" },
+      body: stream,
+      duplex: "half",
+      redirect: "manual",
+    } as RequestInit & { duplex: "half" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const report = reportOf(await response.json());
+    expect(report.succeeded).toBe(1);
+    expect(await claimsWithPrefix("imports.http.stream.")).toHaveLength(1);
+
+    // Oversized chunked stream without Content-Length: 413 payload_too_large.
+    const oversizedChunk = new Uint8Array(256 * 1024).fill(0x61);
+    const oversized = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let index = 0; index < 4; index += 1) {
+          controller.enqueue(oversizedChunk);
+        }
+        controller.close();
+      },
+    });
+    const oversizeResponse = await fetch(`${baseUrl}${PREVIEW_PATH}`, {
+      method: "POST",
+      headers: { ...ownerHeaders(), "content-type": "application/json" },
+      body: oversized,
+      duplex: "half",
+      redirect: "manual",
+    } as RequestInit & { duplex: "half" });
+    expect(oversizeResponse.status).toBe(413);
+    expect(oversizeResponse.headers.get("cache-control")).toBe("no-store");
+    expect(await oversizeResponse.json()).toEqual({ error: "payload_too_large" });
+  });
+
+  it("resumes an in_progress Apply operation from stored rows without rewriting saved claims", async () => {
+    // A claim that was already imported by row 1 of a crashed operation.
+    const rowOneContent = jsonImportFile([importRecord("imports.http.resume.one")]);
+    const rowOneApply = await apiRequest(APPLY_PATH, {
+      method: "POST",
+      headers: ownerHeaders(),
+      body: applyBody("json", rowOneContent),
+    });
+    expect(rowOneApply.response.status).toBe(200);
+    const existingClaimId = reportOf(rowOneApply.body).rows[0]?.claimId;
+    expect(typeof existingClaimId).toBe("string");
+
+    const content = jsonImportFile([
+      importRecord("imports.http.resume.one"),
+      importRecord("imports.http.resume.two"),
+      importRecord("imports.http.resume.three"),
+    ]);
+    const idempotencyKey = randomUUID();
+    const digest = claimImportRequestDigest("json", content);
+    const operation = await q1<{ id: string }>(
+      `insert into claim_import_operations
+         (account_id, idempotency_key, request_digest, format, status, created_at, updated_at)
+       values ($1, $2, $3, 'json', 'in_progress', now(), now())
+       returning id`,
+      [ownerId, idempotencyKey, digest],
+    );
+    // Row 1 was durably committed before the crash; row 2 was recorded as failed.
+    await q(
+      `insert into claim_import_operation_rows
+         (operation_id, row_number, claim_key, status, claim_id, issues, created_at)
+       values
+         ($1, 1, 'imports.http.resume.one', 'success', $2, '[]'::jsonb, now()),
+         ($1, 2, 'imports.http.resume.two', 'failed', null, $3::jsonb, now())`,
+      [
+        operation.id,
+        existingClaimId,
+        JSON.stringify([
+          {
+            path: "evidence[0].sourceId",
+            code: "source_not_found",
+            message: "Source does not exist.",
+          },
+        ]),
+      ],
+    );
+
+    const recovered = await apiRequest(APPLY_PATH, {
+      method: "POST",
+      headers: ownerHeaders(),
+      body: applyBody("json", content, idempotencyKey),
+    });
+    expect(recovered.response.status).toBe(200);
+    expectNoStore(recovered.response, "recovered apply");
+    expectSafeText(recovered.text, "recovered apply");
+    const report = reportOf(recovered.body);
+    expect(report.mode).toBe("apply");
+    expect(report.total).toBe(3);
+    expect(report.succeeded).toBe(2);
+    expect(report.failed).toBe(1);
+    expect(report.notProcessed).toBe(0);
+    expect(report.aborted).toBe(false);
+    expect(report.rows.map((row) => row.status)).toEqual(["success", "failed", "success"]);
+    expect(rowOf(report, 1).claimId).toBe(existingClaimId);
+    expect(rowOf(report, 2).issues).toEqual([
+      {
+        path: "evidence[0].sourceId",
+        code: "source_not_found",
+        message: "Source does not exist.",
+      },
+    ]);
+    expect(rowOf(report, 2).claimId).toBeNull();
+    expect(typeof rowOf(report, 3).claimId).toBe("string");
+    expect(rowOf(report, 3).claimId).not.toBe(existingClaimId);
+
+    // Row 1 was reused, row 2 stayed failed, only row 3 created a new claim.
+    const claims = await claimsWithPrefix("imports.http.resume.");
+    expect(claims.map((claim) => claim.claim_key).sort()).toEqual([
+      "imports.http.resume.one",
+      "imports.http.resume.three",
+    ]);
+    expect(claims.find((claim) => claim.claim_key === "imports.http.resume.one")?.id).toBe(
+      existingClaimId,
+    );
+    const storedRows = await q(
+      "select row_number, status, claim_id from claim_import_operation_rows where operation_id = $1 order by row_number",
+      [operation.id],
+    );
+    expect(storedRows).toEqual([
+      { row_number: 1, status: "success", claim_id: existingClaimId },
+      { row_number: 2, status: "failed", claim_id: null },
+      { row_number: 3, status: "success", claim_id: rowOf(report, 3).claimId },
+    ]);
+    const finished = await q1<{ status: string; report: unknown }>(
+      "select status, report from claim_import_operations where id = $1",
+      [operation.id],
+    );
+    expect(finished.status).toBe("completed");
+    expect(finished.report).toEqual(report);
+
+    // A further retry replays the stored report without creating new claims.
+    const replay = await apiRequest(APPLY_PATH, {
+      method: "POST",
+      headers: ownerHeaders(),
+      body: applyBody("json", content, idempotencyKey),
+    });
+    expect(replay.response.status).toBe(200);
+    expect(replay.body).toEqual(recovered.body);
+    expect(await claimsWithPrefix("imports.http.resume.")).toHaveLength(2);
   });
 });

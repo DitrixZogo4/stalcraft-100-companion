@@ -424,4 +424,106 @@ test.describe("claims JSON/YAML importer (E2E, T-204)", () => {
     await expect(page.getByRole("button", { name: "Применить импорт" })).toBeDisabled();
     await expect(page.getByRole("button", { name: "Сбросить" })).toBeVisible();
   });
+
+  test("6. a lost Apply response keeps the idempotency key across reload and retry does not duplicate claims", async ({
+    page,
+  }) => {
+    await loginThroughForm(page, E2E_OWNER_EMAIL, E2E_OWNER_PASSWORD);
+    await page.goto("/imports");
+    await expect(page.getByRole("heading", { name: "Импорт утверждений (claims)" })).toBeVisible();
+
+    const fileContent = jsonImportFile([
+      importRecord("e2e.imports.retry.one", {
+        value: { fixture: true, name: "E2E повтор идемпотентности" },
+      }),
+    ]);
+
+    let applyRequests = 0;
+    let firstKey: string | null = null;
+    let secondKey: string | null = null;
+    let firstServerStatus = 0;
+    let firstServerBody: unknown = null;
+
+    await page.route("**/api/imports/claims/apply", async (route) => {
+      applyRequests += 1;
+      const payload = route.request().postDataJSON() as { idempotencyKey?: unknown };
+      const key = typeof payload.idempotencyKey === "string" ? payload.idempotencyKey : null;
+      if (applyRequests === 1) {
+        firstKey = key;
+        // The server processes and commits the import, then the response is
+        // lost on the way back to the browser.
+        const response = await route.fetch();
+        firstServerStatus = response.status();
+        firstServerBody = await response.json();
+        await route.abort("failed");
+        return;
+      }
+      secondKey = key;
+      await route.continue();
+    });
+
+    async function runPreviewAndApply(): Promise<void> {
+      await uploadImportFile(page, "e2e-imports-retry.json", "application/json", fileContent);
+      await expect(page.locator("[data-import-file-info]")).toContainText("e2e-imports-retry.json");
+      await page.getByRole("button", { name: /Preview/ }).click();
+      const preview = previewReport(page);
+      await expect(preview).toBeVisible();
+      await expect(preview.locator('[data-import-total="succeeded"]')).toHaveText("1");
+      const applyButton = page.getByRole("button", { name: "Применить импорт" });
+      await expect(applyButton).toBeEnabled();
+      page.once("dialog", (dialog) => {
+        void dialog.accept();
+      });
+      await applyButton.click();
+    }
+
+    await runPreviewAndApply();
+
+    // First attempt: the browser sees a network error, the import is committed.
+    await expect(page.locator(".form-error")).toBeVisible();
+    await expect(page.locator(".form-error")).toContainText("Не удалось отправить запрос");
+    await expect(applyReport(page)).toHaveCount(0);
+    expect(firstServerStatus).toBe(200);
+    const firstReport = firstServerBody as { rows?: Array<{ claimId?: string | null }> };
+    const committedClaimId = firstReport.rows?.[0]?.claimId ?? null;
+    expect(typeof committedClaimId).toBe("string");
+    expect(typeof firstKey).toBe("string");
+
+    // The pending operation key is persisted in sessionStorage.
+    const storedBeforeReload = await page.evaluate(() => {
+      const raw = window.sessionStorage.getItem("stalcraft.imports.pendingApplyOperation.v1");
+      return raw === null ? null : (JSON.parse(raw) as { idempotencyKey?: string }).idempotencyKey;
+    });
+    expect(storedBeforeReload).toBe(firstKey);
+
+    // Reload the page and repeat the same upload/preview/apply: the key survives.
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Импорт утверждений (claims)" })).toBeVisible();
+    await runPreviewAndApply();
+
+    const applied = applyReport(page);
+    await expect(applied).toBeVisible();
+    await expect(applied.locator('[data-import-total="total"]')).toHaveText("1");
+    await expect(applied.locator('[data-import-total="succeeded"]')).toHaveText("1");
+    await expect(applied.locator('[data-import-total="failed"]')).toHaveText("0");
+    if (committedClaimId !== null) {
+      await expect(applied.locator('tr[data-import-row="1"]')).toContainText(committedClaimId);
+    }
+    expect(applyRequests).toBe(2);
+    expect(secondKey).toBe(firstKey);
+
+    // The operation is closed after the final report: pending key is cleared.
+    const storedAfterResult = await page.evaluate(() =>
+      window.sessionStorage.getItem("stalcraft.imports.pendingApplyOperation.v1"),
+    );
+    expect(storedAfterResult).toBeNull();
+
+    // Only one claim exists for the file despite the lost response and retry.
+    await page.goto("/claims");
+    await expect(page.getByRole("heading", { name: "Утверждения (claims)" })).toBeVisible();
+    const claimRows = page.locator("tr", {
+      has: page.getByText("e2e.imports.retry.one", { exact: true }),
+    });
+    await expect(claimRows).toHaveCount(1);
+  });
 });

@@ -92,6 +92,12 @@ describe("imports format helpers (unit)", () => {
     expect(
       describeImportIssue({ code: "some_unknown_code", message: "Safe server message." }),
     ).toBe("Safe server message.");
+    expect(
+      describeImportIssue({ code: "invalid_idempotency_key", message: "server fallback" }),
+    ).toContain("ключ идемпотентности");
+    expect(
+      describeImportIssue({ code: "idempotency_conflict", message: "server fallback" }),
+    ).toContain("уже использован для другого файла");
   });
 
   it("formats issue lines with and without a field path", () => {
@@ -118,6 +124,9 @@ describe("imports format helpers (unit)", () => {
     expect(describeImportError("file_too_large")).toContain("256 КиБ");
     expect(describeImportError("invalid_file")).toContain("не прошёл проверку");
     expect(describeImportError("internal")).toContain("Внутренняя ошибка");
+    expect(describeImportError("idempotency_conflict")).toContain(
+      "уже использован для другого файла",
+    );
     expect(describeImportError("something_else")).toBe(
       "Не удалось обработать импорт. Попробуйте ещё раз.",
     );

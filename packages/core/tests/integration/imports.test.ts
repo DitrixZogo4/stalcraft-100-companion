@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { stringify as stringifyYaml } from "yaml";
 import { closeDbClient, type DbClient } from "@stalcraft/db/client";
 import { applyMigrations } from "@stalcraft/db/migrations";
 import {
   MANUAL_OWNER_OBSERVATION_CODE,
+  CLAIM_IMPORT_IDEMPOTENCY_CONFLICT_MESSAGE,
   MANUAL_OWNER_OBSERVATION_URL,
   applyClaimsImport,
+  claimImportRequestDigest,
   getClaim,
   previewClaimsImport,
   type ClaimImportFileResult,
@@ -31,6 +34,8 @@ const MISSING_SNAPSHOT_ID = "0199f0a0-0000-7000-8000-000000008997";
 const MISSING_REVISION_ID = "0199f0a0-0000-7000-8000-000000008999";
 const ITEM_REVISION_ID = "0199f0a0-0000-7000-8000-000000008401";
 const FACTION_REVISION_ID = "0199f0a0-0000-7000-8000-000000008402";
+const ACCOUNT_ID = "0199f0a0-0000-7000-8000-000000008301";
+const ACCOUNT_B_ID = "0199f0a0-0000-7000-8000-000000008302";
 const SECRET_RAW_KEY = "raw/fixture/imports-secret-object-key";
 const SECRET_PASSWORD = "fixture-import-secret-password-must-not-leak";
 
@@ -118,6 +123,10 @@ function importFile(records: unknown[], format: ClaimImportFormat = "json"): str
   return format === "json" ? JSON.stringify(document) : stringifyYaml(document);
 }
 
+function applyOptions(overrides: Partial<{ accountId: string; idempotencyKey: string }> = {}) {
+  return { accountId: ACCOUNT_ID, idempotencyKey: randomUUID(), ...overrides };
+}
+
 function expectReport(result: ClaimImportFileResult): ClaimImportReport {
   if (!result.ok) {
     throw new Error(`Expected an import report, got file error: ${JSON.stringify(result)}`);
@@ -166,6 +175,14 @@ beforeAll(async () => {
     MANUAL_OWNER_OBSERVATION_CODE,
   ]);
   seedSourceId = seed.id;
+
+  await q(
+    `insert into accounts (id, email, password_hash, display_name, created_at, updated_at)
+     values
+       ($1, 'imports-fixture-owner@example.invalid', 'fixture-password-hash-a', 'Imports fixture owner', now(), now()),
+       ($2, 'imports-fixture-other@example.invalid', 'fixture-password-hash-b', 'Imports fixture other', now(), now())`,
+    [ACCOUNT_ID, ACCOUNT_B_ID],
+  );
 
   // Synthetic import fixtures only (example.invalid URLs, test slugs).
   await q(
@@ -294,7 +311,7 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
         ],
       }),
     ]);
-    const report = expectReport(await applyClaimsImport(client, content, "json"));
+    const report = expectReport(await applyClaimsImport(client, content, "json", applyOptions()));
     expect(report.mode).toBe("apply");
     expect(report.total).toBe(1);
     expect(report.succeeded).toBe(1);
@@ -407,7 +424,7 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
       ],
       "yaml",
     );
-    const report = expectReport(await applyClaimsImport(client, content, "yaml"));
+    const report = expectReport(await applyClaimsImport(client, content, "yaml", applyOptions()));
     expect(report.mode).toBe("apply");
     expect(report.total).toBe(3);
     expect(report.succeeded).toBe(3);
@@ -462,7 +479,7 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
       }),
       record("it.import.neighbor.last"),
     ]);
-    const report = expectReport(await applyClaimsImport(client, content, "json"));
+    const report = expectReport(await applyClaimsImport(client, content, "json", applyOptions()));
     expect(report.total).toBe(3);
     expect(report.succeeded).toBe(2);
     expect(report.failed).toBe(1);
@@ -520,7 +537,7 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
         ],
       }),
     ]);
-    const report = expectReport(await applyClaimsImport(client, content, "json"));
+    const report = expectReport(await applyClaimsImport(client, content, "json", applyOptions()));
     expect(report.total).toBe(3);
     expect(report.succeeded).toBe(0);
     expect(report.failed).toBe(3);
@@ -570,7 +587,7 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
         ],
       }),
     ]);
-    const report = expectReport(await applyClaimsImport(client, content, "json"));
+    const report = expectReport(await applyClaimsImport(client, content, "json", applyOptions()));
     expect(report.total).toBe(1);
     expect(report.succeeded).toBe(0);
     expect(report.failed).toBe(1);
@@ -602,7 +619,7 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
     const content = importFile(
       confidences.map((confidence) => record(`it.import.confidence.${confidence}`, { confidence })),
     );
-    const report = expectReport(await applyClaimsImport(client, content, "json"));
+    const report = expectReport(await applyClaimsImport(client, content, "json", applyOptions()));
     expect(report.total).toBe(5);
     expect(report.succeeded).toBe(0);
     expect(report.failed).toBe(5);
@@ -640,7 +657,7 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
       ],
       "yaml",
     );
-    const report = expectReport(await applyClaimsImport(client, content, "yaml"));
+    const report = expectReport(await applyClaimsImport(client, content, "yaml", applyOptions()));
     expect(report.total).toBe(6);
     expect(report.succeeded).toBe(2);
     expect(report.failed).toBe(4);
@@ -767,7 +784,7 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
         ],
       }),
     ]);
-    const report = expectReport(await applyClaimsImport(client, content, "json"));
+    const report = expectReport(await applyClaimsImport(client, content, "json", applyOptions()));
     expect(report.total).toBe(5);
     expect(report.succeeded).toBe(2);
     expect(report.failed).toBe(3);
@@ -956,7 +973,9 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
       },
     } as unknown as DbClient;
 
-    const applyReport = expectReport(await applyClaimsImport(failingApplyClient, content, "json"));
+    const applyReport = expectReport(
+      await applyClaimsImport(failingApplyClient, content, "json", applyOptions()),
+    );
     expect(applyReport.mode).toBe("apply");
     expect(applyReport.total).toBe(3);
     expect(applyReport.succeeded).toBe(0);
@@ -1017,7 +1036,7 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
 
   it("returns file-level errors for an invalid file, unsupported version and oversized file", async () => {
     const before = await q1<{ count: number }>("select count(*)::int as count from claims");
-    const invalidJson = await applyClaimsImport(client, "{ not json", "json");
+    const invalidJson = await applyClaimsImport(client, "{ not json", "json", applyOptions());
     expect(invalidJson.ok).toBe(false);
     if (!invalidJson.ok) {
       expect(invalidJson.error).toBe("invalid_file");
@@ -1028,6 +1047,7 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
       client,
       JSON.stringify({ schemaVersion: 2, kind: "claims", records: [] }),
       "json",
+      applyOptions(),
     );
     expect(unsupportedVersion.ok).toBe(false);
     if (!unsupportedVersion.ok) {
@@ -1068,4 +1088,341 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
     const after = await q1<{ count: number }>("select count(*)::int as count from claims");
     expect(after.count).toBe(before.count);
   });
+
+  it("never reports failed for a committed claim and rolls back a readback failure before COMMIT", async () => {
+    const content = importFile([
+      record("it.import.readback.first"),
+      record("it.import.readback.fail"),
+      record("it.import.readback.third"),
+    ]);
+
+    const state = { readbackCalls: 0 };
+    const failingReadbackClient = wrapConnectionClient((sql, realQuery) => {
+      if (/from claims c where c\.id = \$1/.test(sql)) {
+        state.readbackCalls += 1;
+        if (state.readbackCalls === 2) {
+          return Promise.reject(
+            new Error(`simulated readback failure password=${SECRET_PASSWORD}`),
+          );
+        }
+      }
+      return realQuery();
+    });
+
+    const options = applyOptions();
+    const result = await applyClaimsImport(failingReadbackClient, content, "json", options);
+    const report = expectReport(result);
+    expect(report.mode).toBe("apply");
+    expect(report.aborted).toBe(true);
+    expect(report.total).toBe(3);
+    expect(report.succeeded).toBe(1);
+    expect(report.failed).toBe(1);
+    expect(report.notProcessed).toBe(1);
+    expect(report.rows.map((row) => row.status)).toEqual(["success", "failed", "not_processed"]);
+    expect(report.rows.map((row) => row.claimId)).toEqual([expect.any(String), null, null]);
+
+    const committedRow = rowAt(report, 1);
+    expect(committedRow.claimKey).toBe("it.import.readback.first");
+    expect(committedRow.issues).toEqual([]);
+    const committedClaimId = committedRow.claimId;
+    expect(typeof committedClaimId).toBe("string");
+    const committedDetail = await getClaim(client, committedClaimId ?? "");
+    expect(committedDetail).not.toBeNull();
+    expect(committedDetail?.claimKey).toBe("it.import.readback.first");
+    expect(committedDetail?.evidence).toHaveLength(1);
+
+    const failedRowReport = rowAt(report, 2);
+    expect(failedRowReport.claimKey).toBe("it.import.readback.fail");
+    expect(failedRowReport.issues).toEqual([
+      {
+        path: "",
+        code: "internal",
+        message: "The record could not be processed because of an internal error.",
+      },
+    ]);
+    expect(rowAt(report, 3).issues).toEqual([]);
+
+    const serialized = JSON.stringify(report);
+    expect(serialized).not.toContain(SECRET_PASSWORD);
+    expect(serialized).not.toMatch(/stack/i);
+
+    // The failed record left neither a claim nor evidence behind: its whole
+    // transaction rolled back before COMMIT.
+    const rows = await claimsWithKeyPrefix("it.import.readback.");
+    expect(rows.map((row) => row.claim_key)).toEqual(["it.import.readback.first"]);
+    expect(rows[0]?.id).toBe(committedClaimId);
+    const rolledBackEvidence = await q("select id from claim_sources where quote = $1", [
+      "Fixture quote for it.import.readback.fail",
+    ]);
+    expect(rolledBackEvidence).toHaveLength(0);
+    const thirdEvidence = await q("select id from claim_sources where quote = $1", [
+      "Fixture quote for it.import.readback.third",
+    ]);
+    expect(thirdEvidence).toHaveLength(0);
+
+    const operation = await q1<{ id: string; status: string; report: unknown }>(
+      "select id, status, report from claim_import_operations where account_id = $1 and idempotency_key = $2",
+      [options.accountId, options.idempotencyKey],
+    );
+    expect(operation.status).toBe("aborted");
+    expect(operation.report).toEqual(report);
+
+    // A retry with the same key and digest returns the stored aborted report
+    // and does not import the already committed first claim again.
+    const retry = expectReport(await applyClaimsImport(client, content, "json", options));
+    expect(retry).toEqual(report);
+    expect(await claimsWithKeyPrefix("it.import.readback.")).toHaveLength(1);
+  });
+
+  it("returns the stored report for a retry with the same key and digest and rejects a different digest", async () => {
+    const content = importFile([record("it.import.idem.one"), record("it.import.idem.two")]);
+    const options = applyOptions();
+    const first = expectReport(await applyClaimsImport(client, content, "json", options));
+    expect(first.succeeded).toBe(2);
+    expect(first.aborted).toBe(false);
+    const firstIds = first.rows.map((row) => row.claimId);
+    expect(firstIds.every((id) => typeof id === "string" && id.length > 0)).toBe(true);
+
+    // Retry (lost HTTP response, page reload): identical report, no new claims.
+    const retry = expectReport(await applyClaimsImport(client, content, "json", options));
+    expect(retry).toEqual(first);
+    expect(retry.rows.map((row) => row.claimId)).toEqual(firstIds);
+    expect(await claimsWithKeyPrefix("it.import.idem.")).toHaveLength(2);
+
+    // Same key, different file content: rejected as a conflict, nothing written.
+    const differentContent = importFile([
+      record("it.import.idem.one"),
+      record("it.import.idem.other"),
+    ]);
+    const conflict = await applyClaimsImport(client, differentContent, "json", options);
+    expect(conflict.ok).toBe(false);
+    if (!conflict.ok) {
+      expect(conflict.error).toBe("idempotency_conflict");
+      expect(conflict.issues).toEqual([
+        {
+          path: "idempotencyKey",
+          code: "idempotency_conflict",
+          message: CLAIM_IMPORT_IDEMPOTENCY_CONFLICT_MESSAGE,
+        },
+      ]);
+    }
+    expect(await claimsWithKeyPrefix("it.import.idem.")).toHaveLength(2);
+
+    // The stored operation keeps the original digest and report.
+    const operation = await q1<{ id: string; status: string; request_digest: string }>(
+      "select id, status, request_digest from claim_import_operations where account_id = $1 and idempotency_key = $2",
+      [options.accountId, options.idempotencyKey],
+    );
+    expect(operation.status).toBe("completed");
+    expect(operation.request_digest).toBe(claimImportRequestDigest("json", content));
+
+    // Uppercase spelling of the same UUID resolves to the same operation.
+    const upperRetry = expectReport(
+      await applyClaimsImport(client, content, "json", {
+        accountId: options.accountId,
+        idempotencyKey: options.idempotencyKey.toUpperCase(),
+      }),
+    );
+    expect(upperRetry).toEqual(first);
+    expect(await claimsWithKeyPrefix("it.import.idem.")).toHaveLength(2);
+
+    const recordedRows = await q1<{ count: number }>(
+      "select count(*)::int as count from claim_import_operation_rows where operation_id = $1",
+      [operation.id],
+    );
+    expect(recordedRows.count).toBe(2);
+  });
+
+  it("serializes concurrent applies with the same key so only one import runs", async () => {
+    const content = importFile([
+      record("it.import.concurrent.one"),
+      record("it.import.concurrent.two"),
+      record("it.import.concurrent.three"),
+    ]);
+    const options = applyOptions();
+    const [firstResult, secondResult] = await Promise.all([
+      applyClaimsImport(client, content, "json", options),
+      applyClaimsImport(client, content, "json", options),
+    ]);
+    const first = expectReport(firstResult);
+    const second = expectReport(secondResult);
+    expect(first.succeeded).toBe(3);
+    expect(first.aborted).toBe(false);
+    expect(second).toEqual(first);
+    expect(await claimsWithKeyPrefix("it.import.concurrent.")).toHaveLength(3);
+    const operationCount = await q1<{ count: number }>(
+      "select count(*)::int as count from claim_import_operations where account_id = $1 and idempotency_key = $2",
+      [options.accountId, options.idempotencyKey],
+    );
+    expect(operationCount.count).toBe(1);
+  });
+
+  it("binds the idempotency key to the owner account and validates its format", async () => {
+    const content = importFile([record("it.import.account.one")]);
+    const options = applyOptions();
+    const first = expectReport(await applyClaimsImport(client, content, "json", options));
+    expect(first.succeeded).toBe(1);
+    expect(await claimsWithKeyPrefix("it.import.account.")).toHaveLength(1);
+
+    // Same key and file under another account is a separate operation.
+    const otherAccount = expectReport(
+      await applyClaimsImport(client, content, "json", {
+        accountId: ACCOUNT_B_ID,
+        idempotencyKey: options.idempotencyKey,
+      }),
+    );
+    expect(otherAccount.succeeded).toBe(1);
+    expect(otherAccount.rows[0]?.claimId).not.toBe(first.rows[0]?.claimId);
+    expect(await claimsWithKeyPrefix("it.import.account.")).toHaveLength(2);
+
+    // The first account still replays its own stored report.
+    const replay = expectReport(await applyClaimsImport(client, content, "json", options));
+    expect(replay).toEqual(first);
+    expect(await claimsWithKeyPrefix("it.import.account.")).toHaveLength(2);
+
+    // Invalid key: rejected before any database work.
+    const invalid = await applyClaimsImport(client, content, "json", {
+      accountId: ACCOUNT_ID,
+      idempotencyKey: "not-a-uuid",
+    });
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) {
+      expect(invalid.error).toBe("invalid_file");
+      expect(invalid.issues).toEqual([
+        {
+          path: "idempotencyKey",
+          code: "invalid_idempotency_key",
+          message: "idempotencyKey must be a UUID string that identifies one apply operation.",
+        },
+      ]);
+    }
+  });
+
+  it("resumes a partially completed operation without rewriting already saved rows", async () => {
+    const content = importFile([
+      record("it.import.resume.one"),
+      record("it.import.resume.two"),
+      record("it.import.resume.three"),
+    ]);
+    const options = applyOptions();
+    const state = { readbackCalls: 0 };
+
+    // Simulates a crash after the first record committed and the second
+    // record failed while reading back its claim before COMMIT, while the
+    // final operation update also fails: the operation stays `in_progress`.
+    const crashingClient = wrapConnectionClient((sql, realQuery) => {
+      if (/from claims c where c\.id = \$1/.test(sql)) {
+        state.readbackCalls += 1;
+        if (state.readbackCalls === 2) {
+          return Promise.reject(new Error("simulated crash during readback"));
+        }
+      }
+      if (sql.includes("update claim_import_operations")) {
+        return Promise.reject(new Error("simulated crash during finalize"));
+      }
+      return realQuery();
+    });
+
+    const abortedReport = expectReport(
+      await applyClaimsImport(crashingClient, content, "json", options),
+    );
+    expect(abortedReport.aborted).toBe(true);
+    expect(abortedReport.rows.map((row) => row.status)).toEqual([
+      "success",
+      "failed",
+      "not_processed",
+    ]);
+    const firstClaimId = rowAt(abortedReport, 1).claimId;
+    expect(typeof firstClaimId).toBe("string");
+
+    const midOperation = await q1<{ id: string; status: string; report: unknown }>(
+      "select id, status, report from claim_import_operations where account_id = $1 and idempotency_key = $2",
+      [options.accountId, options.idempotencyKey],
+    );
+    expect(midOperation.status).toBe("in_progress");
+    expect(midOperation.report).toBeNull();
+    const midRows = await q(
+      "select row_number, status, claim_id from claim_import_operation_rows where operation_id = $1 order by row_number",
+      [midOperation.id],
+    );
+    expect(midRows).toEqual([{ row_number: 1, status: "success", claim_id: firstClaimId }]);
+    expect((await claimsWithKeyPrefix("it.import.resume.")).map((row) => row.claim_key)).toEqual([
+      "it.import.resume.one",
+    ]);
+
+    // Retry with the same key and digest resumes: row 1 is reused, rows 2 and 3
+    // are imported once, and the operation is closed as completed.
+    const recovered = expectReport(await applyClaimsImport(client, content, "json", options));
+    expect(recovered.aborted).toBe(false);
+    expect(recovered.total).toBe(3);
+    expect(recovered.succeeded).toBe(3);
+    expect(recovered.failed).toBe(0);
+    expect(recovered.notProcessed).toBe(0);
+    expect(rowAt(recovered, 1).claimId).toBe(firstClaimId);
+    const recoveredIds = recovered.rows.map((row) => row.claimId);
+    expect(new Set(recoveredIds).size).toBe(3);
+    expect(recoveredIds.every((id) => typeof id === "string" && id.length > 0)).toBe(true);
+
+    const claims = await claimsWithKeyPrefix("it.import.resume.");
+    expect(claims.map((row) => row.claim_key)).toEqual([
+      "it.import.resume.one",
+      "it.import.resume.three",
+      "it.import.resume.two",
+    ]);
+    expect(claims[0]?.id).toBe(firstClaimId);
+
+    const doneOperation = await q1<{ status: string; report: unknown }>(
+      "select status, report from claim_import_operations where id = $1",
+      [midOperation.id],
+    );
+    expect(doneOperation.status).toBe("completed");
+    expect(doneOperation.report).toEqual(recovered);
+    const finalRows = await q(
+      "select row_number, status, claim_id from claim_import_operation_rows where operation_id = $1 order by row_number",
+      [midOperation.id],
+    );
+    expect(finalRows.map((row) => row.row_number)).toEqual([1, 2, 3]);
+    expect(finalRows.map((row) => row.claim_id)).toEqual(recoveredIds);
+
+    // A further retry replays the stored completed report without new claims.
+    const replay = expectReport(await applyClaimsImport(client, content, "json", options));
+    expect(replay).toEqual(recovered);
+    expect(await claimsWithKeyPrefix("it.import.resume.")).toHaveLength(3);
+  });
 });
+
+/**
+ * Wraps pooled connections so a test can intercept `query` calls on the
+ * dedicated Apply connection (for example to simulate a readback crash).
+ */
+function wrapConnectionClient(
+  intercept: (sql: string, realQuery: () => Promise<unknown>) => Promise<unknown>,
+): DbClient {
+  return {
+    db: client.db,
+    pool: {
+      query: client.pool.query.bind(client.pool),
+      connect: async () => {
+        const real = await client.pool.connect();
+        return new Proxy(real, {
+          get(target, prop, receiver) {
+            if (prop === "query") {
+              return (text: unknown, params?: unknown) => {
+                const sql = typeof text === "string" ? text : "";
+                const realQuery = () =>
+                  (target.query as (t: unknown, p?: unknown) => Promise<unknown>).call(
+                    target,
+                    text,
+                    params,
+                  );
+                return intercept(sql, realQuery);
+              };
+            }
+            const value = Reflect.get(target, prop, receiver);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+      },
+    },
+  } as unknown as DbClient;
+}
