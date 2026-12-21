@@ -2256,4 +2256,104 @@ describe("claim review, history and audit on PostgreSQL 18 (T-203)", () => {
     expect(await getClaimReviewDetail(client, MISSING_CLAIM_ID)).toBeNull();
     expect(await getClaimReviewDetail(client, "not-a-uuid")).toBeNull();
   });
+
+  it("rejects mismatched decision/confidence pairs without touching claims, history or audit", async () => {
+    const claim = await makeClaim([
+      { sourceId: S0_ID, url: "https://example.invalid/review-s0#mismatch" },
+      { sourceId: S2_ID, url: "https://example.invalid/review-s2#mismatch" },
+    ]);
+    const evidenceIds = claim.claim.evidence.map((evidence) => evidence.id);
+    const selectClaim = `
+      select confidence::text as confidence, value, verified_at::text as verified_at,
+             verified_by, needs_review, updated_at::text as updated_at
+        from claims where id = $1`;
+    const before = await q1<{
+      confidence: string;
+      value: unknown;
+      verified_at: string | null;
+      verified_by: string | null;
+      needs_review: boolean;
+      updated_at: string;
+    }>(selectClaim, [claim.claim.id]);
+    const mismatchedInputs: ClaimReviewInput[] = [
+      reviewInput({
+        decision: "reject",
+        confidence: "verified_official",
+        evidenceIds: [evidenceIds[0]!],
+        criteriaConfirmed: true,
+      }),
+      reviewInput({
+        decision: "dispute",
+        confidence: "community",
+        evidenceIds,
+        criteriaConfirmed: true,
+        noContradictionConfirmed: true,
+      }),
+      reviewInput({
+        decision: "mark_outdated",
+        confidence: "verified_multi",
+        evidenceIds,
+        criteriaConfirmed: true,
+        independenceConfirmed: true,
+        noContradictionConfirmed: true,
+        gameChangeConfirmed: true,
+      }),
+    ];
+    for (const input of mismatchedInputs) {
+      const result = await reviewClaim(client, claim.claim.id, input, reviewContext());
+      expect(result, `${input.decision}/${input.confidence}`).toEqual({
+        ok: false,
+        error: "decision_confidence_mismatch",
+      });
+    }
+    const after = await q1<{
+      confidence: string;
+      value: unknown;
+      verified_at: string | null;
+      verified_by: string | null;
+      needs_review: boolean;
+      updated_at: string;
+    }>(selectClaim, [claim.claim.id]);
+    expect(after).toEqual(before);
+    expect(await countsFor(claim.claim.id)).toEqual({ history: 0, audit: 0 });
+  });
+
+  it("checks the decision/confidence pair before opening a database connection", async () => {
+    let connectCalls = 0;
+    let queryCalls = 0;
+    const fakeClient = {
+      pool: {
+        connect: async () => {
+          connectCalls += 1;
+          throw new Error("pool.connect must not be called for mismatched decisions.");
+        },
+        query: async () => {
+          queryCalls += 1;
+          throw new Error("pool.query must not be called for mismatched decisions.");
+        },
+      },
+      db: {},
+    } as unknown as DbClient;
+    const pairs: ReadonlyArray<
+      readonly [ClaimReviewInput["decision"], ClaimReviewInput["confidence"]]
+    > = [
+      ["reject", "verified_official"],
+      ["dispute", "community"],
+      ["mark_outdated", "verified_multi"],
+    ];
+    for (const [decision, confidence] of pairs) {
+      const result = await reviewClaim(
+        fakeClient,
+        MISSING_CLAIM_ID,
+        reviewInput({ decision, confidence }),
+        reviewContext(),
+      );
+      expect(result, `${decision}/${confidence}`).toEqual({
+        ok: false,
+        error: "decision_confidence_mismatch",
+      });
+    }
+    expect(connectCalls).toBe(0);
+    expect(queryCalls).toBe(0);
+  });
 });

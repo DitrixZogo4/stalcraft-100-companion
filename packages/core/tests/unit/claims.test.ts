@@ -11,6 +11,8 @@ import {
   CLAIM_HISTORY_MAX_PAGE_SIZE,
   CLAIM_KEY_MAX_LENGTH,
   CLAIM_NOTES_MAX_LENGTH,
+  CLAIM_REVIEW_CONFIRM_CONFIDENCES,
+  CLAIM_REVIEW_DECISIONS,
   CLAIM_REVIEW_REASON_MAX_LENGTH,
   CLAIM_REVIEW_REASON_MIN_LENGTH,
   CLAIM_SUBJECT_COLUMNS,
@@ -19,6 +21,7 @@ import {
   MANUAL_OWNER_OBSERVATION_URL,
   checkClaimConfidencePolicy,
   checkClaimCreateConfidence,
+  checkClaimReviewDecision,
   checkClaimReviewPolicy,
   defaultClaimHistoryQuery,
   defaultClaimsListQuery,
@@ -29,6 +32,8 @@ import {
   parseClaimsListQuery,
   parseCreateClaimInput,
   parseReviewClaimInput,
+  type ClaimConfidence,
+  type ClaimReviewDecision,
   type ClaimReviewEvidenceInfo,
   type ClaimValidationIssue,
   type ClaimValidationResult,
@@ -772,6 +777,93 @@ function validReview(overrides: Record<string, unknown> = {}): Record<string, un
     ...overrides,
   };
 }
+
+describe("checkClaimReviewDecision (T-203 decision/confidence mapping unit)", () => {
+  const VALID_PAIRS: ReadonlyArray<readonly [ClaimReviewDecision, ClaimConfidence]> = [
+    ["confirm", "verified_official"],
+    ["confirm", "verified_multi"],
+    ["confirm", "community"],
+    ["reject", "unconfirmed"],
+    ["dispute", "disputed"],
+    ["mark_outdated", "outdated"],
+  ];
+
+  it("accepts exactly the allowed decision/confidence pairs", () => {
+    expect(CLAIM_REVIEW_DECISIONS).toEqual(["confirm", "reject", "dispute", "mark_outdated"]);
+    expect(CLAIM_REVIEW_CONFIRM_CONFIDENCES).toEqual([
+      "verified_official",
+      "verified_multi",
+      "community",
+    ]);
+    for (const [decision, confidence] of VALID_PAIRS) {
+      expect(checkClaimReviewDecision(decision, confidence), `${decision}/${confidence}`).toEqual({
+        ok: true,
+      });
+    }
+  });
+
+  it("rejects every other decision/confidence combination with decision_confidence_mismatch", () => {
+    const allowed = new Set(
+      VALID_PAIRS.map(([decision, confidence]) => `${decision}/${confidence}`),
+    );
+    let rejected = 0;
+    for (const decision of CLAIM_REVIEW_DECISIONS) {
+      for (const confidence of CLAIM_CONFIDENCES) {
+        const key = `${decision}/${confidence}`;
+        const result = checkClaimReviewDecision(decision, confidence);
+        if (allowed.has(key)) {
+          expect(result, key).toEqual({ ok: true });
+        } else {
+          rejected += 1;
+          expect(result, key).toEqual({ ok: false, error: "decision_confidence_mismatch" });
+        }
+      }
+    }
+    expect(rejected).toBe(18);
+    for (const [decision, confidence] of [
+      ["reject", "verified_official"],
+      ["dispute", "community"],
+      ["mark_outdated", "verified_multi"],
+    ] as ReadonlyArray<readonly [ClaimReviewDecision, ClaimConfidence]>) {
+      expect(checkClaimReviewDecision(decision, confidence)).toEqual({
+        ok: false,
+        error: "decision_confidence_mismatch",
+      });
+    }
+  });
+
+  it("uses the same mapping in parseReviewClaimInput and the service helper", () => {
+    for (const decision of CLAIM_REVIEW_DECISIONS) {
+      for (const confidence of CLAIM_CONFIDENCES) {
+        const raw = {
+          decision,
+          confidence,
+          reason: REVIEW_REASON,
+          evidenceIds: [REVIEW_EVIDENCE_ID_1, REVIEW_EVIDENCE_ID_2],
+          criteriaConfirmed: true,
+          independenceConfirmed: true,
+          noContradictionConfirmed: true,
+          gameChangeConfirmed: true,
+        };
+        const parsed = parseReviewClaimInput(raw);
+        const issues = parsed.success ? [] : parsed.issues;
+        const mismatchIssues = issues.filter(
+          (issue) => issue.code === "decision_confidence_mismatch",
+        );
+        if (checkClaimReviewDecision(decision, confidence).ok) {
+          expect(mismatchIssues, `${decision}/${confidence}`).toEqual([]);
+        } else {
+          expect(mismatchIssues, `${decision}/${confidence}`).toEqual([
+            expect.objectContaining({
+              path: "confidence",
+              code: "decision_confidence_mismatch",
+            }),
+          ]);
+        }
+      }
+    }
+  });
+});
 
 describe("parseReviewClaimInput (T-203 review validation unit)", () => {
   it("accepts each valid decision/confidence pair with explicit confirmations", () => {
