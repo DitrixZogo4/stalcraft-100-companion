@@ -117,6 +117,9 @@ describe("claims UI format helpers (T-203 unit)", () => {
     expect(describeClaimIssue({ code: "review_reason_required", message: "raw" })).toContain(
       "причину",
     );
+    expect(describeClaimIssue({ code: "decision_confidence_mismatch", message: "raw" })).toContain(
+      "решение",
+    );
     expect(describeClaimIssue({ code: "other", message: "fallback message" })).toBe(
       "fallback message",
     );

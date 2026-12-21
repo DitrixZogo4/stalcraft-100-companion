@@ -37,6 +37,7 @@ describe("claims API helpers (unit)", () => {
       evidence_limit_exceeded: 409,
       evidence_not_found: 409,
       confidence_policy_failed: 409,
+      decision_confidence_mismatch: 409,
       reviewer_not_found: 409,
     };
     for (const [error, status] of Object.entries(expected)) {
