@@ -44,8 +44,8 @@
 - Подтверждения для заданий/шагов/диалогов/наград/маркеров/коллекций/предметов/фракций/связей/условий/кампаний
 - Проверка URL, хранение снапшотов в S3, вычисление хэшей
 - [x] Админ-ревью утверждений (подтвердить/опровергнуть/оспорить), история `claim_history`; запрет статуса выше `unconfirmed` без доказательств — T-203, PR [#28](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/28) объединён в `main` (merge commit `5f7c4da08ec35710f822d016b39013d364240d1c`, статус `done`; ветка `feat/t203-claims-review-history`, миграция `0020_audit_log`, core-ревью `reviewClaim`/`listClaimHistory`/`getClaimReviewDetail`/`checkClaimReviewPolicy`/`checkClaimReviewDecision`, API `/api/claims/[claimId]/review` и `/api/claims/[claimId]/history`, owner-only UI `/claims` и `/claims/[claimId]`; финальный PR CI run [50753078544](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/50753078544) — 10/10 jobs `success`; post-merge CI run [50754167776](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/50754167776) — 9 применимых jobs `success`, `Commitlint` — `skipped`; T-206 не выполнена)
-- Импортёр структурированных данных (JSON/YAML) с валидацией и отчётом об ошибках — T-204, следующая задача, `todo` — T-204, следующая задача, `todo`
-- Data-quality проверки в CI — T-205, `todo` — T-205, `todo`
+- Импортёр структурированных данных (JSON/YAML) с валидацией и отчётом об ошибках — T-204, следующая задача, `todo`
+- Data-quality проверки в CI — T-205, `todo`
 
 **Выход:** можно внести фракции/предметы/задания/шаги с источниками и статусами достоверности; ни одна запись без источника не публикуется как подтверждённая.
 
