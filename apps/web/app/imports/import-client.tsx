@@ -20,6 +20,12 @@ import {
   formatImportFileSize,
   formatImportTotals,
 } from "@/lib/imports/format";
+import {
+  clearPendingImportOperation,
+  computeImportContentDigest,
+  getImportOperationStorage,
+  resolveImportIdempotencyKey,
+} from "@/lib/imports/idempotency";
 
 interface ImportErrorPayload {
   readonly error?: unknown;
@@ -327,6 +333,7 @@ export function ImportClient({
     if (busy !== null) {
       return;
     }
+    clearPendingImportOperation(getImportOperationStorage());
     setFileName(null);
     setFileSize(0);
     setContent(null);
@@ -392,11 +399,27 @@ export function ImportClient({
     setErrorMessage(null);
     setFileIssues([]);
     setApplyReport(null);
+    const storage = getImportOperationStorage();
+    let idempotencyKey: string;
+    try {
+      // One key per Apply intent, bound to this exact format and file text.
+      // It stays pending (also across a page reload) until the final report
+      // arrives, so a retry after a lost response reuses the same key and the
+      // server does not import the file twice.
+      const contentDigest = await computeImportContentDigest(format, content);
+      idempotencyKey = resolveImportIdempotencyKey(storage, format, contentDigest);
+    } catch {
+      setBusy(null);
+      setErrorMessage(
+        "Не удалось подготовить запрос импорта. Обновите страницу и попробуйте ещё раз.",
+      );
+      return;
+    }
     try {
       const response = await fetch("/api/imports/claims/apply", {
         method: "POST",
         headers: { "content-type": "application/json", "x-csrf-token": csrfToken },
-        body: JSON.stringify({ format, content }),
+        body: JSON.stringify({ format, content, idempotencyKey }),
       });
       const data: unknown = await response.json().catch(() => null);
       if (response.status === 401) {
@@ -404,13 +427,25 @@ export function ImportClient({
         return;
       }
       if (response.ok && isClaimImportReport(data)) {
+        // Final result received: the operation is closed and the next Apply
+        // of any file (even the same one) starts a new operation with a new key.
+        clearPendingImportOperation(storage);
         setPreviewReport(null);
         setApplyReport(data);
         return;
       }
+      if (response.status === 409) {
+        // The key is bound to a different file on the server; a fresh attempt
+        // needs a fresh key.
+        clearPendingImportOperation(storage);
+      }
       applyErrorPayload(response.status, data);
     } catch {
-      setErrorMessage("Не удалось отправить запрос. Проверьте соединение и попробуйте ещё раз.");
+      // Network failure / lost response: keep the pending key so the retry
+      // sends the same idempotencyKey and never creates duplicate claims.
+      setErrorMessage(
+        "Не удалось отправить запрос. Проверьте соединение и попробуйте ещё раз: повторная отправка использует тот же ключ идемпотентности и не создаст дубликаты.",
+      );
     } finally {
       setBusy(null);
     }
@@ -512,7 +547,10 @@ export function ImportClient({
         <p className="form-hint">
           Preview (dry-run) проверяет файл и каждую запись, ничего не записывая в базу. Кнопка
           «Применить импорт» доступна только после Preview, если есть валидные записи, и требует
-          явного подтверждения владельца. Во время импорта повторная отправка заблокирована.
+          явного подтверждения владельца. Во время импорта повторная отправка заблокирована. Ключ
+          идемпотентности операции хранится до получения итогового отчёта: повтор после сетевой
+          ошибки или перезагрузки страницы не создаёт дубликаты, а новый намеренный импорт того же
+          файла после завершения — отдельная операция.
         </p>
       </form>
 

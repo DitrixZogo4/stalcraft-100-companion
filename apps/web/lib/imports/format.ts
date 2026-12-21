@@ -110,15 +110,22 @@ const IMPORT_ISSUE_MESSAGES: Record<string, string> = {
   manual_url_requires_manual_source:
     "URL ручного наблюдения допустим только для источника manual_owner_observation.",
   internal: "Внутренняя ошибка обработки записи. Обработка остановлена.",
+  invalid_idempotency_key:
+    "Некорректный ключ идемпотентности операции импорта. Обновите страницу и повторите импорт.",
+  idempotency_conflict:
+    "Этот ключ идемпотентности уже использован для другого файла импорта. Обновите страницу и повторите импорт.",
 };
 
 const IMPORT_FILE_ERROR_MESSAGES: Record<string, string> = {
   unauthorized: "Сессия владельца истекла. Войдите заново.",
   csrf: "Защита CSRF отклонила запрос. Обновите страницу и повторите действие.",
-  invalid_body: "Некорректный запрос: ожидается JSON-объект { format, content }.",
+  invalid_body:
+    "Некорректный запрос: ожидается JSON-объект { format, content } или { format, content, idempotencyKey }.",
   payload_too_large: "Запрос слишком большой: уменьшите файл импорта.",
   file_too_large: "Файл больше допустимого размера (256 КиБ).",
   invalid_file: "Файл не прошёл проверку формата или структуры.",
+  idempotency_conflict:
+    "Этот ключ идемпотентности уже использован для другого файла импорта. Обновите страницу и повторите импорт.",
   internal: "Внутренняя ошибка сервера. Попробуйте позже.",
 };
 

@@ -75,11 +75,28 @@ export type ImportsJsonBodyResult =
   | { readonly ok: true; readonly body: ImportsJsonObject; readonly csrfToken: string | null }
   | { readonly ok: false; readonly response: NextResponse };
 
+async function cancelBodyReader(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
+  try {
+    await reader.cancel();
+  } catch {
+    // The stream may already be errored or closed; nothing left to cancel.
+  }
+}
+
 /**
  * Reads a size-limited JSON object body and extracts the CSRF token from the
  * `x-csrf-token` header or the `csrfToken` body field (same mechanism as the
- * sources, claims and auth routes). Oversized bodies are rejected with 413
- * before JSON parsing.
+ * sources, claims and auth routes).
+ *
+ * The body is streamed and counted in actual received bytes
+ * (`Uint8Array.byteLength`) while it arrives: as soon as the running total
+ * exceeds `IMPORTS_MAX_BODY_BYTES`, the reader is cancelled immediately and
+ * 413 `payload_too_large` is returned. The body is never buffered or decoded
+ * before that check, so a chunked request without `Content-Length` cannot
+ * make the server hold more than the limit in memory. The declared
+ * `Content-Length` header is only an early rejection optimization. Only after
+ * the bounded read finishes is the body decoded as strict UTF-8 and parsed as
+ * JSON.
  */
 export async function readImportsJsonObjectBody(
   request: NextRequest,
@@ -92,14 +109,56 @@ export async function readImportsJsonObjectBody(
     }
   }
 
+  const stream = request.body;
+  if (stream === null) {
+    return {
+      ok: false,
+      response: invalidBodyResponse("Request body must be valid JSON."),
+    };
+  }
+
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value === undefined) {
+        continue;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > IMPORTS_MAX_BODY_BYTES) {
+        // Stop pulling chunks from the client at once: the limit is checked
+        // on the running byte count, before any buffering beyond the limit.
+        await cancelBodyReader(reader);
+        return { ok: false, response: payloadTooLargeResponse() };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await cancelBodyReader(reader);
+    return { ok: false, response: invalidBodyResponse("Request body could not be read.") };
+  } finally {
+    reader.releaseLock();
+  }
+
   let text: string;
   try {
-    text = await request.text();
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    text = new TextDecoder("utf-8", { fatal: true }).decode(combined);
   } catch {
-    return { ok: false, response: invalidBodyResponse("Request body could not be read.") };
-  }
-  if (new TextEncoder().encode(text).length > IMPORTS_MAX_BODY_BYTES) {
-    return { ok: false, response: payloadTooLargeResponse() };
+    return {
+      ok: false,
+      response: invalidBodyResponse("Request body must be valid UTF-8 JSON."),
+    };
   }
 
   let raw: unknown;
