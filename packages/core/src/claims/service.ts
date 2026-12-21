@@ -34,6 +34,7 @@ import {
 import {
   checkClaimConfidencePolicy,
   checkClaimCreateConfidence,
+  checkClaimReviewDecision,
   checkClaimReviewPolicy,
   claimSubjectColumn,
   isValidClaimId,
@@ -680,6 +681,13 @@ export async function reviewClaim(
   }
   if (!isValidClaimId(context.reviewerAccountId)) {
     return { ok: false, error: "reviewer_not_found" };
+  }
+  // Enforce the decision/confidence invariant before opening any connection,
+  // starting a transaction or issuing SQL: the service is its own boundary
+  // and must not rely on the HTTP parser.
+  const decisionCheck = checkClaimReviewDecision(input.decision, input.confidence);
+  if (!decisionCheck.ok) {
+    return { ok: false, error: decisionCheck.error };
   }
   const conn = await client.pool.connect();
   let committed = false;

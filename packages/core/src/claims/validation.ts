@@ -38,6 +38,7 @@ import {
   type ClaimHistoryQuery,
   type ClaimReviewConfirmations,
   type ClaimReviewDecision,
+  type ClaimReviewDecisionResult,
   type ClaimReviewEvidenceInfo,
   type ClaimReviewInput,
   type ClaimReviewPolicyResult,
@@ -140,6 +141,22 @@ const REVIEW_DECISION_CONFIDENCES: Readonly<
   dispute: ["disputed"],
   mark_outdated: ["outdated"],
 };
+
+/**
+ * T-203: single source of truth for allowed decision/confidence pairs.
+ * Shared by payload parsing and the core review service so a direct service
+ * call can never record a decision that contradicts the target confidence.
+ */
+export function checkClaimReviewDecision(
+  decision: ClaimReviewDecision,
+  confidence: ClaimConfidence,
+): ClaimReviewDecisionResult {
+  const allowed: readonly ClaimConfidence[] | undefined = REVIEW_DECISION_CONFIDENCES[decision];
+  if (allowed === undefined || !allowed.includes(confidence)) {
+    return { ok: false, error: "decision_confidence_mismatch" };
+  }
+  return { ok: true };
+}
 
 /** Legacy polymorphic revision columns; clients must use `subject` instead. */
 const POLYMORPHIC_SUBJECT_KEYS = new Set<string>(
@@ -905,8 +922,7 @@ const reviewClaimSchema = z
       seenIds.add(id);
     }
 
-    const allowedConfidences = REVIEW_DECISION_CONFIDENCES[value.decision];
-    if (!allowedConfidences.includes(value.confidence)) {
+    if (!checkClaimReviewDecision(value.decision, value.confidence).ok) {
       addClaimIssue(
         ctx,
         ["confidence"],

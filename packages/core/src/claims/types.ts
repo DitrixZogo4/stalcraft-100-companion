@@ -217,6 +217,7 @@ export type ClaimErrorCode =
   | "evidence_limit_exceeded"
   | "evidence_not_found"
   | "confidence_policy_failed"
+  | "decision_confidence_mismatch"
   | "reviewer_not_found";
 
 export type ClaimMutationResult =
@@ -332,6 +333,9 @@ export type ClaimReviewPolicyResult =
       readonly error:
         "confidence_requires_evidence" | "manual_only_confidence" | "confidence_policy_failed";
     };
+
+export type ClaimReviewDecisionResult =
+  { readonly ok: true } | { readonly ok: false; readonly error: "decision_confidence_mismatch" };
 
 /** Resolved source facts needed for manual/confidence policy checks. */
 export interface ClaimEvidenceSourceInfo {
