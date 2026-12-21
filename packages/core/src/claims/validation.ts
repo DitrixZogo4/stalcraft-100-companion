@@ -10,10 +10,18 @@ import {
   CLAIM_EVIDENCE_MAX_PER_REQUEST,
   CLAIM_EVIDENCE_QUOTE_MAX_LENGTH,
   CLAIM_EVIDENCE_URL_MAX_LENGTH,
+  CLAIM_HISTORY_DEFAULT_PAGE_SIZE,
+  CLAIM_HISTORY_MAX_PAGE,
+  CLAIM_HISTORY_MAX_PAGE_SIZE,
   CLAIM_KEY_MAX_LENGTH,
   CLAIM_KEY_MIN_LENGTH,
   CLAIM_MANUAL_FORBIDDEN_CONFIDENCES,
   CLAIM_NOTES_MAX_LENGTH,
+  CLAIM_REVIEW_CONFIRM_CONFIDENCES,
+  CLAIM_REVIEW_DECISIONS,
+  CLAIM_REVIEW_EVIDENCE_MAX,
+  CLAIM_REVIEW_REASON_MAX_LENGTH,
+  CLAIM_REVIEW_REASON_MIN_LENGTH,
   CLAIM_SUBJECT_COLUMNS,
   CLAIM_SUBJECT_TYPES,
   CLAIM_SUBJECT_TYPE_FILTERS,
@@ -27,6 +35,13 @@ import {
   type ClaimCreateInput,
   type ClaimEvidenceInput,
   type ClaimEvidenceSourceInfo,
+  type ClaimHistoryQuery,
+  type ClaimReviewConfirmations,
+  type ClaimReviewDecision,
+  type ClaimReviewDecisionResult,
+  type ClaimReviewEvidenceInfo,
+  type ClaimReviewInput,
+  type ClaimReviewPolicyResult,
   type ClaimSubject,
   type ClaimSubjectType,
   type ClaimSubjectTypeFilter,
@@ -78,6 +93,70 @@ const CLAIM_SYSTEM_KEYS = new Set([
   "evidenceCount",
   "evidence_count",
 ]);
+
+/** T-203: server-managed review fields clients must never send. */
+const REVIEW_SYSTEM_KEYS = new Set<string>([
+  ...CLAIM_SYSTEM_KEYS,
+  "claimId",
+  "claim_id",
+  "reviewerId",
+  "reviewer_id",
+  "reviewedBy",
+  "reviewed_by",
+  "reviewer",
+  "actorId",
+  "actor_id",
+  "actorAccountId",
+  "actor_account_id",
+  "accountId",
+  "account_id",
+  "changedBy",
+  "changed_by",
+  "changeEventId",
+  "change_event_id",
+  "requestId",
+  "request_id",
+  "auditLog",
+  "audit_log",
+]);
+
+const REVIEW_ALLOWED_KEYS = new Set([
+  "decision",
+  "confidence",
+  "reason",
+  "value",
+  "evidenceIds",
+  "criteriaConfirmed",
+  "independenceConfirmed",
+  "noContradictionConfirmed",
+  "gameChangeConfirmed",
+  "clearNeedsReview",
+]);
+
+const REVIEW_DECISION_CONFIDENCES: Readonly<
+  Record<ClaimReviewDecision, readonly ClaimConfidence[]>
+> = {
+  confirm: CLAIM_REVIEW_CONFIRM_CONFIDENCES,
+  reject: ["unconfirmed"],
+  dispute: ["disputed"],
+  mark_outdated: ["outdated"],
+};
+
+/**
+ * T-203: single source of truth for allowed decision/confidence pairs.
+ * Shared by payload parsing and the core review service so a direct service
+ * call can never record a decision that contradicts the target confidence.
+ */
+export function checkClaimReviewDecision(
+  decision: ClaimReviewDecision,
+  confidence: ClaimConfidence,
+): ClaimReviewDecisionResult {
+  const allowed: readonly ClaimConfidence[] | undefined = REVIEW_DECISION_CONFIDENCES[decision];
+  if (allowed === undefined || !allowed.includes(confidence)) {
+    return { ok: false, error: "decision_confidence_mismatch" };
+  }
+  return { ok: true };
+}
 
 /** Legacy polymorphic revision columns; clients must use `subject` instead. */
 const POLYMORPHIC_SUBJECT_KEYS = new Set<string>(
@@ -180,6 +259,119 @@ export function checkClaimCreateConfidence(
     return { ok: true };
   }
   return { ok: false, error: CLAIM_CONFIDENCE_REVIEW_REQUIRED_CODE };
+}
+
+/**
+ * T-203 pure confidence policy for explicit administrative review decisions.
+ * The database triggers from 0008/0009 stay the final protection; this policy
+ * enforces the SOURCES.md criteria on the evidence the reviewer explicitly
+ * referenced:
+ *
+ * - `unconfirmed` (reject) never requires evidence;
+ * - any other confidence requires at least one evidence row on the claim;
+ * - `verified_official`: a referenced non-manual S0 source + criteria check;
+ * - `verified_multi`: >= 2 distinct non-manual S1-S2 `source_id`s (multiple
+ *   evidence rows of one source count once) + criteria, independence and
+ *   no-contradiction confirmations;
+ * - `community`: a referenced S2-S3 source (manual observation is S3 and is
+ *   allowed only here) + criteria and no-contradiction confirmations;
+ * - `disputed`: referenced evidence from >= 2 distinct sources;
+ * - `outdated`: explicit confirmation that a game/version change caused it.
+ */
+export function checkClaimReviewPolicy(
+  confidence: ClaimConfidence,
+  allEvidence: readonly Pick<
+    ClaimReviewEvidenceInfo,
+    "id" | "sourceId" | "sourceTier" | "isManual"
+  >[],
+  referencedEvidence: readonly Pick<
+    ClaimReviewEvidenceInfo,
+    "id" | "sourceId" | "sourceTier" | "isManual"
+  >[],
+  confirmations: ClaimReviewConfirmations,
+): ClaimReviewPolicyResult {
+  if (confidence === "unconfirmed") {
+    return { ok: true };
+  }
+  if (allEvidence.length === 0) {
+    return { ok: false, error: "confidence_requires_evidence" };
+  }
+
+  const nonManualReferenced = referencedEvidence.filter((evidence) => !evidence.isManual);
+
+  if (confidence === "verified_official") {
+    if (referencedEvidence.length === 0) {
+      return { ok: false, error: "confidence_requires_evidence" };
+    }
+    if (!confirmations.criteriaConfirmed) {
+      return { ok: false, error: "confidence_policy_failed" };
+    }
+    if (referencedEvidence.every((evidence) => evidence.isManual)) {
+      return { ok: false, error: "manual_only_confidence" };
+    }
+    if (!nonManualReferenced.some((evidence) => evidence.sourceTier === 0)) {
+      return { ok: false, error: "confidence_policy_failed" };
+    }
+    return { ok: true };
+  }
+
+  if (confidence === "verified_multi") {
+    if (referencedEvidence.length === 0) {
+      return { ok: false, error: "confidence_requires_evidence" };
+    }
+    if (
+      !confirmations.criteriaConfirmed ||
+      !confirmations.independenceConfirmed ||
+      !confirmations.noContradictionConfirmed
+    ) {
+      return { ok: false, error: "confidence_policy_failed" };
+    }
+    if (referencedEvidence.every((evidence) => evidence.isManual)) {
+      return { ok: false, error: "manual_only_confidence" };
+    }
+    const distinctSources = new Set(
+      nonManualReferenced
+        .filter((evidence) => evidence.sourceTier === 1 || evidence.sourceTier === 2)
+        .map((evidence) => evidence.sourceId),
+    );
+    if (distinctSources.size < 2) {
+      return { ok: false, error: "confidence_policy_failed" };
+    }
+    return { ok: true };
+  }
+
+  if (confidence === "community") {
+    if (referencedEvidence.length === 0) {
+      return { ok: false, error: "confidence_requires_evidence" };
+    }
+    if (!confirmations.criteriaConfirmed || !confirmations.noContradictionConfirmed) {
+      return { ok: false, error: "confidence_policy_failed" };
+    }
+    if (
+      !referencedEvidence.some((evidence) => evidence.sourceTier === 2 || evidence.sourceTier === 3)
+    ) {
+      return { ok: false, error: "confidence_policy_failed" };
+    }
+    return { ok: true };
+  }
+
+  if (confidence === "disputed") {
+    if (referencedEvidence.length === 0) {
+      return { ok: false, error: "confidence_requires_evidence" };
+    }
+    const distinctSources = new Set(referencedEvidence.map((evidence) => evidence.sourceId));
+    if (distinctSources.size < 2) {
+      return { ok: false, error: "confidence_policy_failed" };
+    }
+    return { ok: true };
+  }
+
+  // outdated: the reason is mandatory in validation; the reviewer must also
+  // explicitly confirm that a game/version change caused it.
+  if (!confirmations.gameChangeConfirmed) {
+    return { ok: false, error: "confidence_policy_failed" };
+  }
+  return { ok: true };
 }
 
 const subjectSchema = z
@@ -525,6 +717,18 @@ function fallbackIssueCode(path: string): string {
       return "invalid_value";
     case "confidence":
       return "invalid_confidence";
+    case "decision":
+      return "invalid_decision";
+    case "reason":
+      return "review_reason_required";
+    case "evidenceIds":
+      return "invalid_evidence_ids";
+    case "criteriaConfirmed":
+    case "independenceConfirmed":
+    case "noContradictionConfirmed":
+    case "gameChangeConfirmed":
+    case "clearNeedsReview":
+      return "invalid_confirmation";
     case "notes":
       return "invalid_notes";
     case "evidence":
@@ -609,6 +813,271 @@ export function parseClaimEvidenceInput(raw: unknown): ClaimValidationResult<Cla
     return { success: false, issues: mapZodIssues(parsed.error) };
   }
   return { success: true, data: parsed.data };
+}
+
+const reviewEvidenceIdSchema = z
+  .string()
+  .trim()
+  .superRefine((value, ctx) => {
+    if (!UUID_PATTERN.test(value)) {
+      addClaimIssue(ctx, [], "invalid_evidence_id", "Each evidenceIds entry must be a valid UUID.");
+    }
+  });
+
+const reviewClaimSchema = z
+  .looseObject({
+    decision: z.enum(CLAIM_REVIEW_DECISIONS),
+    confidence: z.enum(CLAIM_CONFIDENCES),
+    reason: z.string(),
+    value: z.unknown().optional(),
+    evidenceIds: z
+      .array(reviewEvidenceIdSchema)
+      .max(
+        CLAIM_REVIEW_EVIDENCE_MAX,
+        `At most ${CLAIM_REVIEW_EVIDENCE_MAX} evidence ids are allowed per review.`,
+      )
+      .optional(),
+    criteriaConfirmed: z.boolean().optional(),
+    independenceConfirmed: z.boolean().optional(),
+    noContradictionConfirmed: z.boolean().optional(),
+    gameChangeConfirmed: z.boolean().optional(),
+    clearNeedsReview: z.boolean().optional(),
+  })
+  .superRefine((value, ctx) => {
+    for (const key of Object.keys(value)) {
+      if (REVIEW_ALLOWED_KEYS.has(key)) {
+        continue;
+      }
+      if (REVIEW_SYSTEM_KEYS.has(key)) {
+        addClaimIssue(
+          ctx,
+          [key.slice(0, 64)],
+          "immutable_field",
+          `Field "${key.slice(0, 64)}" is managed by the server and cannot be set.`,
+        );
+        continue;
+      }
+      addClaimIssue(
+        ctx,
+        [key.slice(0, 64)],
+        "unknown_field",
+        `Unknown field "${key.slice(0, 64)}".`,
+      );
+    }
+
+    const reason = value.reason.trim();
+    if (reason.length === 0) {
+      addClaimIssue(ctx, ["reason"], "review_reason_required", "A review reason is required.");
+    } else if (reason.length < CLAIM_REVIEW_REASON_MIN_LENGTH) {
+      addClaimIssue(
+        ctx,
+        ["reason"],
+        "review_reason_required",
+        `Review reason must contain at least ${CLAIM_REVIEW_REASON_MIN_LENGTH} characters.`,
+      );
+    } else if (reason.length > CLAIM_REVIEW_REASON_MAX_LENGTH) {
+      addClaimIssue(
+        ctx,
+        ["reason"],
+        "review_reason_too_long",
+        `Review reason must contain at most ${CLAIM_REVIEW_REASON_MAX_LENGTH} characters.`,
+      );
+    }
+
+    if (Object.hasOwn(value, "value")) {
+      if (value.value === undefined || value.value === null) {
+        addClaimIssue(ctx, ["value"], "invalid_value", "value must be a non-null JSON value.");
+      } else {
+        let serialized: string | undefined;
+        try {
+          serialized = JSON.stringify(value.value);
+        } catch {
+          serialized = undefined;
+        }
+        if (serialized === undefined) {
+          addClaimIssue(ctx, ["value"], "invalid_value", "value must be JSON-serializable.");
+        } else if (serialized.length > CLAIM_VALUE_MAX_JSON_CHARS) {
+          addClaimIssue(
+            ctx,
+            ["value"],
+            "value_too_large",
+            `value must serialize to at most ${CLAIM_VALUE_MAX_JSON_CHARS} characters.`,
+          );
+        }
+      }
+    }
+
+    const evidenceIds = value.evidenceIds ?? [];
+    const seenIds = new Set<string>();
+    for (const id of evidenceIds) {
+      if (seenIds.has(id)) {
+        addClaimIssue(
+          ctx,
+          ["evidenceIds"],
+          "duplicate_evidence_id",
+          "evidenceIds must not contain duplicates.",
+        );
+        break;
+      }
+      seenIds.add(id);
+    }
+
+    if (!checkClaimReviewDecision(value.decision, value.confidence).ok) {
+      addClaimIssue(
+        ctx,
+        ["confidence"],
+        "decision_confidence_mismatch",
+        `Decision "${value.decision}" cannot assign confidence "${value.confidence}".`,
+      );
+    }
+
+    const isConfirm = (CLAIM_REVIEW_CONFIRM_CONFIDENCES as readonly string[]).includes(
+      value.confidence,
+    );
+    if (isConfirm) {
+      if (evidenceIds.length === 0) {
+        addClaimIssue(
+          ctx,
+          ["evidenceIds"],
+          "review_evidence_required",
+          "A confirming review requires explicit evidenceIds reviewed by the owner.",
+        );
+      }
+      if (value.criteriaConfirmed !== true) {
+        addClaimIssue(
+          ctx,
+          ["criteriaConfirmed"],
+          "review_confirmation_required",
+          "The owner must explicitly confirm that the selected evidence was reviewed and meets the criteria of the target confidence.",
+        );
+      }
+    }
+    if (value.confidence === "verified_multi") {
+      if (value.independenceConfirmed !== true) {
+        addClaimIssue(
+          ctx,
+          ["independenceConfirmed"],
+          "independence_confirmation_required",
+          "verified_multi requires explicit confirmation that the distinct sources are independent.",
+        );
+      }
+      if (value.noContradictionConfirmed !== true) {
+        addClaimIssue(
+          ctx,
+          ["noContradictionConfirmed"],
+          "no_contradiction_confirmation_required",
+          "verified_multi requires explicit confirmation that the sources do not contradict each other.",
+        );
+      }
+    }
+    if (value.confidence === "community" && value.noContradictionConfirmed !== true) {
+      addClaimIssue(
+        ctx,
+        ["noContradictionConfirmed"],
+        "no_contradiction_confirmation_required",
+        "community requires explicit confirmation that there is no contradiction with S0-S1 sources.",
+      );
+    }
+    if (value.confidence === "disputed" && evidenceIds.length < 2) {
+      addClaimIssue(
+        ctx,
+        ["evidenceIds"],
+        "review_evidence_required",
+        "A disputed review requires at least two evidence rows from conflicting sources.",
+      );
+    }
+    if (value.confidence === "outdated" && value.gameChangeConfirmed !== true) {
+      addClaimIssue(
+        ctx,
+        ["gameChangeConfirmed"],
+        "game_change_confirmation_required",
+        "outdated requires explicit confirmation that the reason is a game or version change.",
+      );
+    }
+  })
+  .transform((value): ClaimReviewInput => ({
+    decision: value.decision,
+    confidence: value.confidence,
+    reason: value.reason.trim(),
+    hasValue: Object.hasOwn(value, "value"),
+    value: value.value,
+    evidenceIds: value.evidenceIds ?? [],
+    criteriaConfirmed: value.criteriaConfirmed === true,
+    independenceConfirmed: value.independenceConfirmed === true,
+    noContradictionConfirmed: value.noContradictionConfirmed === true,
+    gameChangeConfirmed: value.gameChangeConfirmed === true,
+    clearNeedsReview: value.clearNeedsReview === true,
+  }));
+
+/** Parses and validates an owner review payload (never accepts reviewer ids). */
+export function parseReviewClaimInput(raw: unknown): ClaimValidationResult<ClaimReviewInput> {
+  if (!isPlainObject(raw)) {
+    return {
+      success: false,
+      issues: [{ path: "", code: "invalid_body", message: "Request body must be a JSON object." }],
+    };
+  }
+  const parsed = reviewClaimSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { success: false, issues: mapZodIssues(parsed.error) };
+  }
+  return { success: true, data: parsed.data };
+}
+
+const claimHistoryQuerySchema = z.object({
+  page: z
+    .string()
+    .regex(POSITIVE_INT_PATTERN, `page must be an integer between 1 and ${CLAIM_HISTORY_MAX_PAGE}.`)
+    .transform((value) => Number(value))
+    .pipe(
+      z
+        .number()
+        .int()
+        .min(1, `page must be an integer between 1 and ${CLAIM_HISTORY_MAX_PAGE}.`)
+        .max(
+          CLAIM_HISTORY_MAX_PAGE,
+          `page must be an integer between 1 and ${CLAIM_HISTORY_MAX_PAGE}.`,
+        ),
+    )
+    .optional(),
+  pageSize: z
+    .string()
+    .regex(
+      POSITIVE_INT_PATTERN,
+      `pageSize must be an integer between 1 and ${CLAIM_HISTORY_MAX_PAGE_SIZE}.`,
+    )
+    .transform((value) => Number(value))
+    .pipe(
+      z
+        .number()
+        .int()
+        .min(1, `pageSize must be an integer between 1 and ${CLAIM_HISTORY_MAX_PAGE_SIZE}.`)
+        .max(
+          CLAIM_HISTORY_MAX_PAGE_SIZE,
+          `pageSize must be an integer between 1 and ${CLAIM_HISTORY_MAX_PAGE_SIZE}.`,
+        ),
+    )
+    .optional(),
+});
+
+export function parseClaimHistoryQuery(
+  raw: Record<string, unknown> | URLSearchParams,
+): ClaimValidationResult<ClaimHistoryQuery> {
+  const parsed = claimHistoryQuerySchema.safeParse(normalizeRawQuery(raw));
+  if (!parsed.success) {
+    return { success: false, issues: mapZodIssues(parsed.error) };
+  }
+  return {
+    success: true,
+    data: {
+      page: parsed.data.page ?? 1,
+      pageSize: parsed.data.pageSize ?? CLAIM_HISTORY_DEFAULT_PAGE_SIZE,
+    },
+  };
+}
+
+export function defaultClaimHistoryQuery(): ClaimHistoryQuery {
+  return { page: 1, pageSize: CLAIM_HISTORY_DEFAULT_PAGE_SIZE };
 }
 
 function normalizeRawQuery(

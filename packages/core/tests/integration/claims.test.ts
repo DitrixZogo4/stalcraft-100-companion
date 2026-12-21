@@ -3,21 +3,28 @@ import { closeDbClient, type DbClient } from "@stalcraft/db/client";
 import { applyMigrations } from "@stalcraft/db/migrations";
 import {
   CLAIM_EVIDENCE_MAX_PER_CLAIM,
+  CLAIM_REVIEW_ACTION,
   CLAIM_SUBJECT_TYPES,
   MANUAL_OWNER_OBSERVATION_CODE,
   MANUAL_OWNER_OBSERVATION_URL,
   addClaimEvidence,
   createClaim,
+  defaultClaimHistoryQuery,
   defaultClaimsListQuery,
   getClaim,
+  getClaimReviewDetail,
+  listClaimHistory,
   listClaims,
   parseClaimEvidenceInput,
   parseCreateClaimInput,
   parseUpdateSourceInput,
+  reviewClaim,
   updateSource,
   type ClaimCreateInput,
   type ClaimEvidenceInput,
   type ClaimMutationResult,
+  type ClaimReviewContext,
+  type ClaimReviewInput,
   type ClaimSubjectType,
 } from "../../src/index.ts";
 import { createTestClient, resetTestDatabase } from "../helpers.ts";
@@ -1234,5 +1241,1119 @@ describe("claims service on PostgreSQL 18", () => {
     expect(jobs.count).toBe(0);
     const runs = await q1<{ count: number }>("select count(*)::int as count from job_runs");
     expect(runs.count).toBe(0);
+  });
+});
+
+describe("claim review, history and audit on PostgreSQL 18 (T-203)", () => {
+  const S0_ID = "0199f0a0-0000-7000-8000-000000007501";
+  const S1_ID = "0199f0a0-0000-7000-8000-000000007502";
+  const S2_ID = "0199f0a0-0000-7000-8000-000000007503";
+  const S2B_ID = "0199f0a0-0000-7000-8000-000000007504";
+  const REVIEWER_ID = "0199f0a0-0000-7000-8000-000000007601";
+  const REVIEWER_2_ID = "0199f0a0-0000-7000-8000-000000007602";
+  const MISSING_REVIEWER_ID = "0199f0a0-0000-7000-8000-000000007699";
+  const MISSING_CLAIM_ID = "0199f0a0-0000-7000-8000-000000007698";
+  const REVIEW_REASON = "Synthetic fixture review: evidence checked and criteria confirmed.";
+  let reviewCounter = 0;
+
+  beforeAll(async () => {
+    // Synthetic review fixtures only (example.invalid, fixture codes/accounts).
+    await q(
+      `insert into sources (id, code, title, url, source_type, tier, fetch_config, is_active, created_at, updated_at)
+       values
+         ($1, 'claims_review_source_s0', 'Claims review fixture S0', 'https://example.invalid/review-s0',
+          'official_site', 0, '{"secret":"fixture-review-secret"}'::jsonb, true, now(), now()),
+         ($2, 'claims_review_source_s1', 'Claims review fixture S1', 'https://example.invalid/review-s1',
+          'official_news', 1, '{}'::jsonb, true, now(), now()),
+         ($3, 'claims_review_source_s2', 'Claims review fixture S2', 'https://example.invalid/review-s2',
+          'wiki', 2, '{}'::jsonb, true, now(), now()),
+         ($4, 'claims_review_source_s2b', 'Claims review fixture S2 B', 'https://example.invalid/review-s2b',
+          'wiki', 2, '{}'::jsonb, true, now(), now())`,
+      [S0_ID, S1_ID, S2_ID, S2B_ID],
+    );
+    await q(
+      `insert into accounts (id, email, password_hash, display_name, created_at, updated_at)
+       values
+         ($1, 'reviewer-fixture@example.invalid', 'fixture-password-hash', 'Fixture Reviewer', now(), now()),
+         ($2, 'reviewer2-fixture@example.invalid', 'fixture-password-hash', 'Fixture Reviewer Two', now(), now())`,
+      [REVIEWER_ID, REVIEWER_2_ID],
+    );
+  });
+
+  async function makeClaim(
+    evidence: Array<{ sourceId: string; url: string; quote?: string }>,
+  ): Promise<ClaimMutationResult & { ok: true }> {
+    reviewCounter += 1;
+    const result = await createClaimFromRaw({
+      subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
+      claimKey: `fixture.review.${reviewCounter}`,
+      value: { fixture: true, index: reviewCounter },
+      evidence: evidence.map((item, idx) => ({
+        sourceId: item.sourceId,
+        url: item.url,
+        quote: item.quote ?? `Fixture review evidence ${idx + 1}`,
+        locator: null,
+        seenAt: null,
+      })),
+    });
+    if (!result.ok) {
+      throw new Error(`Failed to create fixture claim: ${result.error}`);
+    }
+    return result;
+  }
+
+  function reviewInput(overrides: Partial<ClaimReviewInput> = {}): ClaimReviewInput {
+    return {
+      decision: "confirm",
+      confidence: "verified_official",
+      reason: REVIEW_REASON,
+      hasValue: false,
+      value: undefined,
+      evidenceIds: [],
+      criteriaConfirmed: true,
+      independenceConfirmed: false,
+      noContradictionConfirmed: false,
+      gameChangeConfirmed: false,
+      clearNeedsReview: false,
+      ...overrides,
+    };
+  }
+
+  function reviewContext(
+    reviewerAccountId: string = REVIEWER_ID,
+    requestId: string | null = null,
+  ): ClaimReviewContext {
+    return { reviewerAccountId, requestId };
+  }
+
+  async function countsFor(claimId: string): Promise<{
+    history: number;
+    audit: number;
+  }> {
+    const history = await q1<{ count: number }>(
+      "select count(*)::int as count from claim_history where claim_id = $1",
+      [claimId],
+    );
+    const audit = await q1<{ count: number }>(
+      "select count(*)::int as count from audit_log where entity_type = 'claim' and entity_id = $1",
+      [claimId],
+    );
+    return { history: history.count, audit: audit.count };
+  }
+
+  it("reviews a claim atomically: claim, claim_history and audit_log are written with exact old/new values", async () => {
+    const claim = await makeClaim([
+      { sourceId: S0_ID, url: "https://example.invalid/review-s0#evidence-1" },
+    ]);
+    const evidenceId = claim.claim.evidence[0]!.id;
+    const result = await reviewClaim(
+      client,
+      claim.claim.id,
+      reviewInput({
+        evidenceIds: [evidenceId],
+        hasValue: true,
+        value: { fixture: true, corrected: "yes" },
+      }),
+      reviewContext(),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    expect(result.claim.confidence).toBe("verified_official");
+    expect(result.claim.value).toEqual({ fixture: true, corrected: "yes" });
+    expect(result.history.oldConfidence).toBe("unconfirmed");
+    expect(result.history.newConfidence).toBe("verified_official");
+    expect(result.history.oldValue).toEqual(claim.claim.value);
+    expect(result.history.newValue).toEqual({ fixture: true, corrected: "yes" });
+    expect(result.history.changedBy).toBe(REVIEWER_ID);
+    expect(result.history.changedByDisplayName).toBe("Fixture Reviewer");
+    expect(result.history.reason).toBe(REVIEW_REASON);
+    expect(result.history.changeEventId).toBeNull();
+
+    const claimRow = await q1<{
+      confidence: string;
+      value: unknown;
+      verified_at: string | null;
+      verified_by: string | null;
+      needs_review: boolean;
+    }>(
+      `select confidence::text as confidence, value, verified_at::text as verified_at,
+              verified_by, needs_review
+         from claims where id = $1`,
+      [claim.claim.id],
+    );
+    expect(claimRow.confidence).toBe("verified_official");
+    expect(claimRow.value).toEqual({ fixture: true, corrected: "yes" });
+    expect(claimRow.verified_at).not.toBeNull();
+    expect(claimRow.verified_by).toBe(REVIEWER_ID);
+    expect(claimRow.needs_review).toBe(false);
+
+    const historyRow = await q1<{
+      old_value: unknown;
+      new_value: unknown;
+      old_confidence: string;
+      new_confidence: string;
+      reason: string;
+      changed_by: string;
+      change_event_id: string | null;
+      created_at: string;
+    }>(
+      `select old_value, new_value, old_confidence::text as old_confidence,
+              new_confidence::text as new_confidence, reason, changed_by, change_event_id,
+              created_at::text as created_at
+         from claim_history where claim_id = $1`,
+      [claim.claim.id],
+    );
+    expect(historyRow.old_value).toEqual(claim.claim.value);
+    expect(historyRow.new_value).toEqual({ fixture: true, corrected: "yes" });
+    expect(historyRow.old_confidence).toBe("unconfirmed");
+    expect(historyRow.new_confidence).toBe("verified_official");
+    expect(historyRow.reason).toBe(REVIEW_REASON);
+    expect(historyRow.changed_by).toBe(REVIEWER_ID);
+    expect(historyRow.change_event_id).toBeNull();
+    expect(new Date(historyRow.created_at).toISOString()).toBe(
+      new Date(claimRow.verified_at ?? "").toISOString(),
+    );
+
+    const auditRow = await q1<{
+      actor_account_id: string;
+      action: string;
+      entity_type: string;
+      entity_id: string;
+      before: Record<string, unknown>;
+      after: Record<string, unknown>;
+      request_id: string | null;
+    }>(
+      `select actor_account_id, action, entity_type, entity_id, before, after, request_id
+         from audit_log where entity_type = 'claim' and entity_id = $1`,
+      [claim.claim.id],
+    );
+    expect(auditRow.actor_account_id).toBe(REVIEWER_ID);
+    expect(auditRow.action).toBe(CLAIM_REVIEW_ACTION);
+    expect(auditRow.entity_type).toBe("claim");
+    expect(auditRow.entity_id).toBe(claim.claim.id);
+    expect(auditRow.request_id).toBeNull();
+    expect(auditRow.before).toMatchObject({
+      claimKey: claim.claim.claimKey,
+      value: claim.claim.value,
+      confidence: "unconfirmed",
+      verifiedAt: null,
+      verifiedBy: null,
+      needsReview: false,
+    });
+    expect(auditRow.after).toMatchObject({
+      claimKey: claim.claim.claimKey,
+      decision: "confirm",
+      value: { fixture: true, corrected: "yes" },
+      confidence: "verified_official",
+      verifiedBy: REVIEWER_ID,
+      reviewedEvidenceIds: [evidenceId],
+      reviewedSourceIds: [S0_ID],
+      reason: REVIEW_REASON,
+      valueChanged: true,
+    });
+    expect(auditRow.after.confirmations).toEqual({
+      criteriaConfirmed: true,
+      independenceConfirmed: false,
+      noContradictionConfirmed: false,
+      gameChangeConfirmed: false,
+    });
+    const serializedAudit = JSON.stringify(auditRow);
+    expect(serializedAudit).not.toContain("fixture-review-secret");
+    expect(serializedAudit).not.toContain("fetch_config");
+    expect(serializedAudit).not.toContain("raw_object_key");
+    expect(await countsFor(claim.claim.id)).toEqual({ history: 1, audit: 1 });
+  });
+
+  it("lists bounded claim history newest-first with reviewer names and passes request_id through", async () => {
+    const claim = await makeClaim([
+      { sourceId: S2_ID, url: "https://example.invalid/review-s2#evidence-1" },
+    ]);
+    const evidenceId = claim.claim.evidence[0]!.id;
+    const first = await reviewClaim(
+      client,
+      claim.claim.id,
+      reviewInput({
+        confidence: "community",
+        evidenceIds: [evidenceId],
+        criteriaConfirmed: true,
+        noContradictionConfirmed: true,
+      }),
+      reviewContext(REVIEWER_ID, "fixture-request-1"),
+    );
+    expect(first.ok).toBe(true);
+    const second = await reviewClaim(
+      client,
+      claim.claim.id,
+      reviewInput({
+        decision: "mark_outdated",
+        confidence: "outdated",
+        evidenceIds: [],
+        criteriaConfirmed: false,
+        noContradictionConfirmed: false,
+        gameChangeConfirmed: true,
+        reason: "Synthetic fixture outdated reason: game version change.",
+      }),
+      reviewContext(REVIEWER_2_ID, "fixture-request-2"),
+    );
+    expect(second.ok).toBe(true);
+
+    const page = await listClaimHistory(client, claim.claim.id, defaultClaimHistoryQuery());
+    expect(page).not.toBeNull();
+    if (!page) {
+      return;
+    }
+    expect(page.claimId).toBe(claim.claim.id);
+    expect(page.total).toBe(2);
+    expect(page.totalPages).toBe(1);
+    expect(page.query).toEqual({ page: 1, pageSize: 20 });
+    expect(page.items).toHaveLength(2);
+    expect(page.items[0]?.newConfidence).toBe("outdated");
+    expect(page.items[0]?.oldConfidence).toBe("community");
+    expect(page.items[0]?.changedBy).toBe(REVIEWER_2_ID);
+    expect(page.items[0]?.changedByDisplayName).toBe("Fixture Reviewer Two");
+    expect(page.items[0]?.changeEventId).toBeNull();
+    expect(page.items[1]?.newConfidence).toBe("community");
+    expect(page.items[1]?.oldConfidence).toBe("unconfirmed");
+    expect(page.items[1]?.changedBy).toBe(REVIEWER_ID);
+    expect(page.items[1]?.changedByDisplayName).toBe("Fixture Reviewer");
+
+    const secondPage = await listClaimHistory(client, claim.claim.id, { page: 2, pageSize: 1 });
+    expect(secondPage?.total).toBe(2);
+    expect(secondPage?.totalPages).toBe(2);
+    expect(secondPage?.items).toHaveLength(1);
+    expect(secondPage?.items[0]?.newConfidence).toBe("community");
+
+    expect(await listClaimHistory(client, MISSING_CLAIM_ID, defaultClaimHistoryQuery())).toBeNull();
+
+    const auditRows = await q<{ request_id: string | null }>(
+      "select request_id from audit_log where entity_id = $1 order by created_at asc, id asc",
+      [claim.claim.id],
+    );
+    expect(auditRows.map((row) => row.request_id)).toEqual([
+      "fixture-request-1",
+      "fixture-request-2",
+    ]);
+  });
+
+  it("sets verified_at/by on positive statuses and clears them on unconfirmed, disputed and outdated", async () => {
+    const claim = await makeClaim([
+      { sourceId: S0_ID, url: "https://example.invalid/review-s0#lifecycle-0" },
+      { sourceId: S2_ID, url: "https://example.invalid/review-s2#lifecycle-2" },
+    ]);
+    const s0Evidence = claim.claim.evidence[0]!.id;
+    const s2Evidence = claim.claim.evidence[1]!.id;
+    const claimId = claim.claim.id;
+
+    async function verifiedState(): Promise<{
+      verified_at: string | null;
+      verified_by: string | null;
+      confidence: string;
+    }> {
+      return q1(
+        `select verified_at::text as verified_at, verified_by, confidence::text as confidence
+           from claims where id = $1`,
+        [claimId],
+      );
+    }
+
+    const official = await reviewClaim(
+      client,
+      claimId,
+      reviewInput({ evidenceIds: [s0Evidence] }),
+      reviewContext(),
+    );
+    expect(official.ok).toBe(true);
+    expect((await verifiedState()).verified_by).toBe(REVIEWER_ID);
+    expect((await verifiedState()).verified_at).not.toBeNull();
+
+    const disputed = await reviewClaim(
+      client,
+      claimId,
+      reviewInput({
+        decision: "dispute",
+        confidence: "disputed",
+        evidenceIds: [s0Evidence, s2Evidence],
+        criteriaConfirmed: false,
+        reason: "Synthetic fixture dispute: sources contradict each other.",
+      }),
+      reviewContext(REVIEWER_2_ID),
+    );
+    expect(disputed.ok).toBe(true);
+    expect(await verifiedState()).toEqual({
+      verified_at: null,
+      verified_by: null,
+      confidence: "disputed",
+    });
+
+    const outdated = await reviewClaim(
+      client,
+      claimId,
+      reviewInput({
+        decision: "mark_outdated",
+        confidence: "outdated",
+        evidenceIds: [],
+        criteriaConfirmed: false,
+        gameChangeConfirmed: true,
+        reason: "Synthetic fixture outdated: patched in a later version.",
+      }),
+      reviewContext(),
+    );
+    expect(outdated.ok).toBe(true);
+    expect(await verifiedState()).toEqual({
+      verified_at: null,
+      verified_by: null,
+      confidence: "outdated",
+    });
+
+    const rejected = await reviewClaim(
+      client,
+      claimId,
+      reviewInput({
+        decision: "reject",
+        confidence: "unconfirmed",
+        evidenceIds: [],
+        criteriaConfirmed: false,
+        reason: "Synthetic fixture rejection: evidence insufficient.",
+      }),
+      reviewContext(),
+    );
+    expect(rejected.ok).toBe(true);
+    expect(await verifiedState()).toEqual({
+      verified_at: null,
+      verified_by: null,
+      confidence: "unconfirmed",
+    });
+
+    const community = await reviewClaim(
+      client,
+      claimId,
+      reviewInput({
+        confidence: "community",
+        evidenceIds: [s2Evidence],
+        criteriaConfirmed: true,
+        noContradictionConfirmed: true,
+        reason: "Synthetic fixture community: S2 source, no contradiction.",
+      }),
+      reviewContext(REVIEWER_2_ID),
+    );
+    expect(community.ok).toBe(true);
+    const finalState = await verifiedState();
+    expect(finalState.confidence).toBe("community");
+    expect(finalState.verified_by).toBe(REVIEWER_2_ID);
+    expect(finalState.verified_at).not.toBeNull();
+
+    const history = await listClaimHistory(client, claimId, { page: 1, pageSize: 50 });
+    expect(history?.total).toBe(5);
+    const chronological = [...(history?.items ?? [])].reverse();
+    expect(chronological.map((item) => [item.oldConfidence, item.newConfidence])).toEqual([
+      ["unconfirmed", "verified_official"],
+      ["verified_official", "disputed"],
+      ["disputed", "outdated"],
+      ["outdated", "unconfirmed"],
+      ["unconfirmed", "community"],
+    ]);
+  });
+
+  it("enforces the SOURCES.md confidence policy and stable domain errors without partial writes", async () => {
+    const s1Only = await makeClaim([
+      { sourceId: S1_ID, url: "https://example.invalid/review-s1#only" },
+    ]);
+    const s1Evidence = s1Only.claim.evidence[0]!.id;
+    const s1Official = await reviewClaim(
+      client,
+      s1Only.claim.id,
+      reviewInput({ evidenceIds: [s1Evidence] }),
+      reviewContext(),
+    );
+    expect(s1Official).toEqual({ ok: false, error: "confidence_policy_failed" });
+
+    const s0Only = await makeClaim([
+      { sourceId: S0_ID, url: "https://example.invalid/review-s0#only" },
+    ]);
+    const s0Evidence = s0Only.claim.evidence[0]!.id;
+    const s0Community = await reviewClaim(
+      client,
+      s0Only.claim.id,
+      reviewInput({
+        confidence: "community",
+        evidenceIds: [s0Evidence],
+        criteriaConfirmed: true,
+        noContradictionConfirmed: true,
+      }),
+      reviewContext(),
+    );
+    expect(s0Community).toEqual({ ok: false, error: "confidence_policy_failed" });
+    const crossClaimEvidence = await reviewClaim(
+      client,
+      s0Only.claim.id,
+      reviewInput({ evidenceIds: [s1Evidence] }),
+      reviewContext(),
+    );
+    expect(crossClaimEvidence).toEqual({ ok: false, error: "evidence_not_found" });
+
+    const sameSource = await makeClaim([
+      { sourceId: S1_ID, url: "https://example.invalid/review-s1#a" },
+      { sourceId: S1_ID, url: "https://example.invalid/review-s1#b" },
+    ]);
+    const sameSourceEvidence = sameSource.claim.evidence.map((item) => item.id);
+    const multiSameSource = await reviewClaim(
+      client,
+      sameSource.claim.id,
+      reviewInput({
+        confidence: "verified_multi",
+        evidenceIds: sameSourceEvidence,
+        criteriaConfirmed: true,
+        independenceConfirmed: true,
+        noContradictionConfirmed: true,
+      }),
+      reviewContext(),
+    );
+    expect(multiSameSource).toEqual({ ok: false, error: "confidence_policy_failed" });
+    const disputeSameSource = await reviewClaim(
+      client,
+      sameSource.claim.id,
+      reviewInput({
+        decision: "dispute",
+        confidence: "disputed",
+        evidenceIds: sameSourceEvidence,
+        criteriaConfirmed: false,
+      }),
+      reviewContext(),
+    );
+    expect(disputeSameSource).toEqual({ ok: false, error: "confidence_policy_failed" });
+
+    const multiSources = await makeClaim([
+      { sourceId: S1_ID, url: "https://example.invalid/review-s1#multi" },
+      { sourceId: S2_ID, url: "https://example.invalid/review-s2#multi" },
+    ]);
+    const multiEvidence = multiSources.claim.evidence.map((item) => item.id);
+    const multiOk = await reviewClaim(
+      client,
+      multiSources.claim.id,
+      reviewInput({
+        confidence: "verified_multi",
+        evidenceIds: multiEvidence,
+        criteriaConfirmed: true,
+        independenceConfirmed: true,
+        noContradictionConfirmed: true,
+        reason: "Synthetic fixture multi: two independent S1-S2 sources, no contradiction.",
+      }),
+      reviewContext(),
+    );
+    expect(multiOk.ok).toBe(true);
+    if (multiOk.ok) {
+      expect(multiOk.claim.confidence).toBe("verified_multi");
+    }
+
+    const manualClaim = await makeClaim([
+      {
+        sourceId: seedSourceId,
+        url: MANUAL_OWNER_OBSERVATION_URL,
+        quote: "Fixture manual observation",
+      },
+    ]);
+    const manualEvidenceId = manualClaim.claim.evidence[0]!.id;
+    const manualOfficial = await reviewClaim(
+      client,
+      manualClaim.claim.id,
+      reviewInput({ evidenceIds: [manualEvidenceId] }),
+      reviewContext(),
+    );
+    expect(manualOfficial).toEqual({ ok: false, error: "manual_only_confidence" });
+    const manualMulti = await reviewClaim(
+      client,
+      manualClaim.claim.id,
+      reviewInput({
+        confidence: "verified_multi",
+        evidenceIds: [manualEvidenceId],
+        criteriaConfirmed: true,
+        independenceConfirmed: true,
+        noContradictionConfirmed: true,
+      }),
+      reviewContext(),
+    );
+    expect(manualMulti).toEqual({ ok: false, error: "manual_only_confidence" });
+    const manualCommunity = await reviewClaim(
+      client,
+      manualClaim.claim.id,
+      reviewInput({
+        confidence: "community",
+        evidenceIds: [manualEvidenceId],
+        criteriaConfirmed: true,
+        noContradictionConfirmed: true,
+        reason: "Synthetic fixture community: manual observation only.",
+      }),
+      reviewContext(),
+    );
+    expect(manualCommunity.ok).toBe(true);
+    if (manualCommunity.ok) {
+      expect(manualCommunity.claim.confidence).toBe("community");
+    }
+
+    const noEvidence = await makeClaim([]);
+    const noEvidenceCommunity = await reviewClaim(
+      client,
+      noEvidence.claim.id,
+      reviewInput({
+        confidence: "community",
+        evidenceIds: [],
+        criteriaConfirmed: true,
+        noContradictionConfirmed: true,
+      }),
+      reviewContext(),
+    );
+    expect(noEvidenceCommunity).toEqual({ ok: false, error: "confidence_requires_evidence" });
+
+    const outdatedMissingConfirm = await reviewClaim(
+      client,
+      s0Only.claim.id,
+      reviewInput({
+        decision: "mark_outdated",
+        confidence: "outdated",
+        evidenceIds: [],
+        criteriaConfirmed: false,
+        gameChangeConfirmed: false,
+      }),
+      reviewContext(),
+    );
+    expect(outdatedMissingConfirm).toEqual({ ok: false, error: "confidence_policy_failed" });
+
+    const disputedOk = await reviewClaim(
+      client,
+      s0Only.claim.id,
+      reviewInput({
+        decision: "dispute",
+        confidence: "disputed",
+        evidenceIds: [],
+        criteriaConfirmed: false,
+      }),
+      reviewContext(),
+    );
+    // No evidence ids were referenced, so the disputed review has no
+    // conflicting evidence selected.
+    expect(disputedOk).toEqual({ ok: false, error: "confidence_requires_evidence" });
+
+    expect(
+      await reviewClaim(
+        client,
+        MISSING_CLAIM_ID,
+        reviewInput({ evidenceIds: [s0Evidence] }),
+        reviewContext(),
+      ),
+    ).toEqual({ ok: false, error: "not_found" });
+    expect(
+      await reviewClaim(
+        client,
+        s0Only.claim.id,
+        reviewInput({ evidenceIds: [s0Evidence] }),
+        reviewContext(MISSING_REVIEWER_ID),
+      ),
+    ).toEqual({ ok: false, error: "reviewer_not_found" });
+
+    // Failed policy attempts never change the claim or write history/audit.
+    for (const claimId of [
+      s1Only.claim.id,
+      s0Only.claim.id,
+      sameSource.claim.id,
+      noEvidence.claim.id,
+    ]) {
+      const row = await q1<{
+        confidence: string;
+        verified_at: string | null;
+        verified_by: string | null;
+      }>(
+        "select confidence::text as confidence, verified_at::text as verified_at, verified_by from claims where id = $1",
+        [claimId],
+      );
+      expect(row.confidence, claimId).toBe("unconfirmed");
+      expect(row.verified_at, claimId).toBeNull();
+      expect(row.verified_by, claimId).toBeNull();
+      expect(await countsFor(claimId), claimId).toEqual({ history: 0, audit: 0 });
+    }
+  });
+
+  it("rolls back the whole review when claim_history insert fails", async () => {
+    const claim = await makeClaim([
+      { sourceId: S0_ID, url: "https://example.invalid/review-s0#rollback-history" },
+    ]);
+    const evidenceId = claim.claim.evidence[0]!.id;
+    await q(
+      `create or replace function fixture_fail_claim_history() returns trigger language plpgsql as $$
+       begin
+         raise exception 'fixture claim_history insert failure';
+       end;
+       $$`,
+    );
+    await q(
+      `create trigger fixture_fail_claim_history_trg before insert on claim_history
+         for each row execute function fixture_fail_claim_history()`,
+    );
+    try {
+      await expect(
+        reviewClaim(
+          client,
+          claim.claim.id,
+          reviewInput({
+            evidenceIds: [evidenceId],
+            hasValue: true,
+            value: { fixture: true, rolledBack: "history" },
+          }),
+          reviewContext(),
+        ),
+      ).rejects.toThrow(/fixture claim_history insert failure/);
+    } finally {
+      await q("drop trigger if exists fixture_fail_claim_history_trg on claim_history");
+      await q("drop function if exists fixture_fail_claim_history()");
+    }
+    const row = await q1<{
+      confidence: string;
+      value: unknown;
+      verified_at: string | null;
+      verified_by: string | null;
+    }>(
+      `select confidence::text as confidence, value, verified_at::text as verified_at, verified_by
+         from claims where id = $1`,
+      [claim.claim.id],
+    );
+    expect(row).toEqual({
+      confidence: "unconfirmed",
+      value: claim.claim.value,
+      verified_at: null,
+      verified_by: null,
+    });
+    expect(await countsFor(claim.claim.id)).toEqual({ history: 0, audit: 0 });
+  });
+
+  it("rolls back the whole review when audit_log insert fails", async () => {
+    const claim = await makeClaim([
+      { sourceId: S0_ID, url: "https://example.invalid/review-s0#rollback-audit" },
+    ]);
+    const evidenceId = claim.claim.evidence[0]!.id;
+    await q(
+      `create or replace function fixture_fail_audit_log() returns trigger language plpgsql as $$
+       begin
+         raise exception 'fixture audit_log insert failure';
+       end;
+       $$`,
+    );
+    await q(
+      `create trigger fixture_fail_audit_log_trg before insert on audit_log
+         for each row execute function fixture_fail_audit_log()`,
+    );
+    try {
+      await expect(
+        reviewClaim(
+          client,
+          claim.claim.id,
+          reviewInput({
+            evidenceIds: [evidenceId],
+            hasValue: true,
+            value: { fixture: true, rolledBack: "audit" },
+          }),
+          reviewContext(),
+        ),
+      ).rejects.toThrow(/fixture audit_log insert failure/);
+    } finally {
+      await q("drop trigger if exists fixture_fail_audit_log_trg on audit_log");
+      await q("drop function if exists fixture_fail_audit_log()");
+    }
+    const row = await q1<{
+      confidence: string;
+      value: unknown;
+      verified_at: string | null;
+      verified_by: string | null;
+    }>(
+      `select confidence::text as confidence, value, verified_at::text as verified_at, verified_by
+         from claims where id = $1`,
+      [claim.claim.id],
+    );
+    expect(row).toEqual({
+      confidence: "unconfirmed",
+      value: claim.claim.value,
+      verified_at: null,
+      verified_by: null,
+    });
+    expect(await countsFor(claim.claim.id)).toEqual({ history: 0, audit: 0 });
+  });
+
+  it("serializes concurrent reviews of the same claim with SELECT ... FOR UPDATE", async () => {
+    const claim = await makeClaim([
+      { sourceId: S2_ID, url: "https://example.invalid/review-s2#concurrent" },
+    ]);
+    const evidenceId = claim.claim.evidence[0]!.id;
+    const [first, second] = await Promise.all([
+      reviewClaim(
+        client,
+        claim.claim.id,
+        reviewInput({
+          confidence: "community",
+          evidenceIds: [evidenceId],
+          criteriaConfirmed: true,
+          noContradictionConfirmed: true,
+          reason: "Synthetic concurrent review A: community.",
+        }),
+        reviewContext(REVIEWER_ID),
+      ),
+      reviewClaim(
+        client,
+        claim.claim.id,
+        reviewInput({
+          decision: "reject",
+          confidence: "unconfirmed",
+          evidenceIds: [],
+          criteriaConfirmed: false,
+          reason: "Synthetic concurrent review B: reject.",
+        }),
+        reviewContext(REVIEWER_2_ID),
+      ),
+    ]);
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+
+    const rows = await q<{
+      old_confidence: string;
+      new_confidence: string;
+      changed_by: string;
+    }>(
+      `select old_confidence::text as old_confidence, new_confidence::text as new_confidence, changed_by
+         from claim_history where claim_id = $1`,
+      [claim.claim.id],
+    );
+    expect(rows).toHaveLength(2);
+    const firstStep = rows.find((row) => row.old_confidence === "unconfirmed");
+    expect(firstStep).toBeDefined();
+    const secondStep = rows.find((row) => row !== firstStep);
+    expect(secondStep?.old_confidence).toBe(firstStep?.new_confidence);
+    expect(rows.map((row) => row.changed_by).sort()).toEqual([REVIEWER_ID, REVIEWER_2_ID].sort());
+    const finalClaim = await q1<{ confidence: string }>(
+      "select confidence::text as confidence from claims where id = $1",
+      [claim.claim.id],
+    );
+    expect(finalClaim.confidence).toBe(secondStep?.new_confidence);
+    expect(await countsFor(claim.claim.id)).toEqual({ history: 2, audit: 2 });
+  });
+
+  it("never clears needs_review automatically and clears it only with an explicit decision", async () => {
+    const claim = await makeClaim([
+      { sourceId: S2_ID, url: "https://example.invalid/review-s2#needs-review" },
+    ]);
+    const evidenceId = claim.claim.evidence[0]!.id;
+    const flaggedAt = "2026-03-12T10:00:00.000Z";
+    await q(
+      `update claims
+          set needs_review = true,
+              needs_review_reason = 'Fixture change event flagged this claim',
+              needs_review_at = $2::timestamptz
+        where id = $1`,
+      [claim.claim.id, flaggedAt],
+    );
+    const keepFlag = await reviewClaim(
+      client,
+      claim.claim.id,
+      reviewInput({
+        confidence: "community",
+        evidenceIds: [evidenceId],
+        criteriaConfirmed: true,
+        noContradictionConfirmed: true,
+      }),
+      reviewContext(),
+    );
+    expect(keepFlag.ok).toBe(true);
+    if (keepFlag.ok) {
+      expect(keepFlag.claim.needsReview).toBe(true);
+    }
+    const afterKeep = await q1<{
+      needs_review: boolean;
+      needs_review_reason: string | null;
+      needs_review_at: string | null;
+    }>(
+      `select needs_review, needs_review_reason, needs_review_at::text as needs_review_at
+         from claims where id = $1`,
+      [claim.claim.id],
+    );
+    expect(afterKeep.needs_review).toBe(true);
+    expect(afterKeep.needs_review_reason).toBe("Fixture change event flagged this claim");
+    expect(new Date(afterKeep.needs_review_at ?? "").toISOString()).toBe(flaggedAt);
+    const keepAudit = await q1<{ after: Record<string, unknown> }>(
+      "select after from audit_log where entity_id = $1 order by created_at asc, id asc limit 1",
+      [claim.claim.id],
+    );
+    expect(keepAudit.after.needsReview).toBe(true);
+    expect(keepAudit.after.clearNeedsReview).toBe(false);
+
+    const clearFlag = await reviewClaim(
+      client,
+      claim.claim.id,
+      reviewInput({
+        decision: "reject",
+        confidence: "unconfirmed",
+        evidenceIds: [],
+        criteriaConfirmed: false,
+        clearNeedsReview: true,
+        reason: "Synthetic fixture review: owner explicitly clears needs_review.",
+      }),
+      reviewContext(REVIEWER_2_ID),
+    );
+    expect(clearFlag.ok).toBe(true);
+    if (clearFlag.ok) {
+      expect(clearFlag.claim.needsReview).toBe(false);
+    }
+    const afterClear = await q1<{
+      needs_review: boolean;
+      needs_review_reason: string | null;
+      needs_review_at: string | null;
+      needs_review_change_event_id: string | null;
+    }>(
+      `select needs_review, needs_review_reason, needs_review_at::text as needs_review_at,
+              needs_review_change_event_id
+         from claims where id = $1`,
+      [claim.claim.id],
+    );
+    expect(afterClear).toEqual({
+      needs_review: false,
+      needs_review_reason: null,
+      needs_review_at: null,
+      needs_review_change_event_id: null,
+    });
+    const audits = await q<{ before: Record<string, unknown>; after: Record<string, unknown> }>(
+      "select before, after from audit_log where entity_id = $1 order by created_at asc, id asc",
+      [claim.claim.id],
+    );
+    expect(audits).toHaveLength(2);
+    expect(audits[1]?.before.needsReview).toBe(true);
+    expect(audits[1]?.after.needsReview).toBe(false);
+    expect(audits[1]?.after.clearNeedsReview).toBe(true);
+    const history = await listClaimHistory(client, claim.claim.id, { page: 1, pageSize: 10 });
+    expect(history?.items.map((item) => [item.oldConfidence, item.newConfidence])).toEqual([
+      ["community", "unconfirmed"],
+      ["unconfirmed", "community"],
+    ]);
+  });
+
+  it("keeps claim_history and audit_log append-only and preserves existing DB triggers", async () => {
+    const claim = await makeClaim([
+      { sourceId: S0_ID, url: "https://example.invalid/review-s0#append-only" },
+    ]);
+    const evidenceId = claim.claim.evidence[0]!.id;
+    const reviewed = await reviewClaim(
+      client,
+      claim.claim.id,
+      reviewInput({ evidenceIds: [evidenceId] }),
+      reviewContext(),
+    );
+    expect(reviewed.ok).toBe(true);
+    const historyRow = await q1<{ id: string }>(
+      "select id from claim_history where claim_id = $1",
+      [claim.claim.id],
+    );
+    const auditRow = await q1<{ id: string }>("select id from audit_log where entity_id = $1", [
+      claim.claim.id,
+    ]);
+    for (const statement of [
+      "update claim_history set reason = 'tampered' where id = $1",
+      "delete from claim_history where id = $1",
+    ]) {
+      const failure = await expectPgError(client.pool.query(statement, [historyRow.id]));
+      expect(failure.code, statement).toBe(CHECK_VIOLATION);
+    }
+    for (const statement of [
+      "update audit_log set action = 'tampered' where id = $1",
+      "delete from audit_log where id = $1",
+    ]) {
+      const failure = await expectPgError(client.pool.query(statement, [auditRow.id]));
+      expect(failure.code, statement).toBe(CHECK_VIOLATION);
+    }
+    const sourceRow = await q1<{ id: string }>("select id from claim_sources where claim_id = $1", [
+      claim.claim.id,
+    ]);
+    for (const statement of [
+      "update claim_sources set quote = 'tampered' where id = $1",
+      "delete from claim_sources where id = $1",
+    ]) {
+      const failure = await expectPgError(client.pool.query(statement, [sourceRow.id]));
+      expect(failure.code, statement).toBe(CHECK_VIOLATION);
+    }
+
+    const manualOnly = await makeClaim([
+      { sourceId: seedSourceId, url: MANUAL_OWNER_OBSERVATION_URL, quote: "Fixture manual only" },
+    ]);
+    const manualTrigger = await expectTransactionFailure([
+      {
+        text: "update claims set confidence = 'verified_official' where id = $1",
+        params: [manualOnly.claim.id],
+      },
+    ]);
+    expect(manualTrigger.code).toBe(CHECK_VIOLATION);
+    expect(manualTrigger.message).toMatch(/manual_owner_observation cannot have confidence/i);
+
+    const noEvidenceTrigger = await expectTransactionFailure([
+      {
+        text: `insert into claims (claim_key, value, confidence, item_revision_id, created_at, updated_at)
+               values ('fixture.review.db.noevidence', '{}'::jsonb, 'community', $1, now(), now())`,
+        params: [ITEM_REVISION_ID],
+      },
+    ]);
+    expect(noEvidenceTrigger.code).toBe(CHECK_VIOLATION);
+    expect(noEvidenceTrigger.message).toMatch(/requires at least one claim_sources evidence row/i);
+  });
+
+  it("returns safe review details with source metadata and snapshots but no fetch_config or raw keys", async () => {
+    const created = await createClaimFromRaw({
+      subject: { type: "item_revision_id", revisionId: ITEM_REVISION_ID },
+      claimKey: "fixture.review.detail",
+      value: { fixture: true, detail: "safe" },
+      evidence: [
+        {
+          sourceId: SOURCE_A_ID,
+          snapshotId: SNAPSHOT_A_ID,
+          url: "https://example.invalid/claims-source-a#review-detail",
+          quote: "Fixture review detail quote",
+          locator: "fixture locator",
+          seenAt: "2026-03-10T09:00:00.000Z",
+        },
+      ],
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) {
+      return;
+    }
+    const detail = await getClaimReviewDetail(client, created.claim.id);
+    expect(detail).not.toBeNull();
+    if (!detail) {
+      return;
+    }
+    expect(detail.id).toBe(created.claim.id);
+    expect(detail.confidence).toBe("unconfirmed");
+    expect(detail.verifiedAt).toBeNull();
+    expect(detail.verifiedBy).toBeNull();
+    expect(detail.needsReview).toBe(false);
+    expect(detail.needsReviewReason).toBeNull();
+    expect(detail.needsReviewAt).toBeNull();
+    expect(detail.evidence).toHaveLength(1);
+    const evidence = detail.evidence[0]!;
+    expect(evidence.sourceCode).toBe("claims_fixture_source_a");
+    expect(evidence.sourceTitle).toBe("Claims fixture source A");
+    expect(evidence.sourceTier).toBe(1);
+    expect(evidence.sourceIsActive).toBe(true);
+    expect(evidence.sourceIsManual).toBe(false);
+    expect(evidence.url).toBe("https://example.invalid/claims-source-a#review-detail");
+    expect(evidence.quote).toBe("Fixture review detail quote");
+    expect(evidence.locator).toBe("fixture locator");
+    expect(evidence.snapshot).toEqual({
+      id: SNAPSHOT_A_ID,
+      fetchedAt: "2026-03-10T08:00:00.000Z",
+      url: "https://example.invalid/claims-source-a",
+      httpStatus: 200,
+      contentHash: "fixture-claims-hash-a",
+      normalizedTextLength: "Fixture snapshot A text".length,
+    });
+    const serialized = JSON.stringify(detail);
+    expect(serialized).not.toContain(SECRET_RAW_KEY);
+    expect(serialized).not.toContain("raw_object_key");
+    expect(serialized).not.toContain("fetch_config");
+    expect(await getClaimReviewDetail(client, MISSING_CLAIM_ID)).toBeNull();
+    expect(await getClaimReviewDetail(client, "not-a-uuid")).toBeNull();
+  });
+
+  it("rejects mismatched decision/confidence pairs without touching claims, history or audit", async () => {
+    const claim = await makeClaim([
+      { sourceId: S0_ID, url: "https://example.invalid/review-s0#mismatch" },
+      { sourceId: S2_ID, url: "https://example.invalid/review-s2#mismatch" },
+    ]);
+    const evidenceIds = claim.claim.evidence.map((evidence) => evidence.id);
+    const selectClaim = `
+      select confidence::text as confidence, value, verified_at::text as verified_at,
+             verified_by, needs_review, updated_at::text as updated_at
+        from claims where id = $1`;
+    const before = await q1<{
+      confidence: string;
+      value: unknown;
+      verified_at: string | null;
+      verified_by: string | null;
+      needs_review: boolean;
+      updated_at: string;
+    }>(selectClaim, [claim.claim.id]);
+    const mismatchedInputs: ClaimReviewInput[] = [
+      reviewInput({
+        decision: "reject",
+        confidence: "verified_official",
+        evidenceIds: [evidenceIds[0]!],
+        criteriaConfirmed: true,
+      }),
+      reviewInput({
+        decision: "dispute",
+        confidence: "community",
+        evidenceIds,
+        criteriaConfirmed: true,
+        noContradictionConfirmed: true,
+      }),
+      reviewInput({
+        decision: "mark_outdated",
+        confidence: "verified_multi",
+        evidenceIds,
+        criteriaConfirmed: true,
+        independenceConfirmed: true,
+        noContradictionConfirmed: true,
+        gameChangeConfirmed: true,
+      }),
+    ];
+    for (const input of mismatchedInputs) {
+      const result = await reviewClaim(client, claim.claim.id, input, reviewContext());
+      expect(result, `${input.decision}/${input.confidence}`).toEqual({
+        ok: false,
+        error: "decision_confidence_mismatch",
+      });
+    }
+    const after = await q1<{
+      confidence: string;
+      value: unknown;
+      verified_at: string | null;
+      verified_by: string | null;
+      needs_review: boolean;
+      updated_at: string;
+    }>(selectClaim, [claim.claim.id]);
+    expect(after).toEqual(before);
+    expect(await countsFor(claim.claim.id)).toEqual({ history: 0, audit: 0 });
+  });
+
+  it("checks the decision/confidence pair before opening a database connection", async () => {
+    let connectCalls = 0;
+    let queryCalls = 0;
+    const fakeClient = {
+      pool: {
+        connect: async () => {
+          connectCalls += 1;
+          throw new Error("pool.connect must not be called for mismatched decisions.");
+        },
+        query: async () => {
+          queryCalls += 1;
+          throw new Error("pool.query must not be called for mismatched decisions.");
+        },
+      },
+      db: {},
+    } as unknown as DbClient;
+    const pairs: ReadonlyArray<
+      readonly [ClaimReviewInput["decision"], ClaimReviewInput["confidence"]]
+    > = [
+      ["reject", "verified_official"],
+      ["dispute", "community"],
+      ["mark_outdated", "verified_multi"],
+    ];
+    for (const [decision, confidence] of pairs) {
+      const result = await reviewClaim(
+        fakeClient,
+        MISSING_CLAIM_ID,
+        reviewInput({ decision, confidence }),
+        reviewContext(),
+      );
+      expect(result, `${decision}/${confidence}`).toEqual({
+        ok: false,
+        error: "decision_confidence_mismatch",
+      });
+    }
+    expect(connectCalls).toBe(0);
+    expect(queryCalls).toBe(0);
   });
 });

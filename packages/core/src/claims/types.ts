@@ -87,6 +87,34 @@ export const CLAIMS_MAX_PAGE_SIZE = 100;
 export const CLAIMS_MAX_PAGE = 10_000;
 export const CLAIMS_PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
 
+/** T-203: administrative review decisions and their stable policy constants. */
+export const CLAIM_REVIEW_DECISIONS = ["confirm", "reject", "dispute", "mark_outdated"] as const;
+export type ClaimReviewDecision = (typeof CLAIM_REVIEW_DECISIONS)[number];
+
+/** Positive confidences that set `verified_at`/`verified_by` on the server. */
+export const CLAIM_POSITIVE_CONFIDENCES: readonly ClaimConfidence[] = [
+  "verified_official",
+  "verified_multi",
+  "community",
+];
+
+/** Confidences a `confirm` decision may assign. */
+export const CLAIM_REVIEW_CONFIRM_CONFIDENCES: readonly ClaimConfidence[] =
+  CLAIM_POSITIVE_CONFIDENCES;
+
+export const CLAIM_REVIEW_REASON_MIN_LENGTH = 10;
+export const CLAIM_REVIEW_REASON_MAX_LENGTH = 2_000;
+export const CLAIM_REVIEW_EVIDENCE_MAX = 100;
+
+/** Audit trail constants for claim review decisions. */
+export const CLAIM_REVIEW_ACTION = "claim.reviewed" as const;
+export const CLAIM_REVIEW_ENTITY_TYPE = "claim" as const;
+
+export const CLAIM_HISTORY_DEFAULT_PAGE_SIZE = 20;
+export const CLAIM_HISTORY_MAX_PAGE_SIZE = 100;
+export const CLAIM_HISTORY_MAX_PAGE = 10_000;
+export const CLAIM_HISTORY_PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
+
 export const CLAIM_CONFIDENCE_FILTERS = ["all", ...CLAIM_CONFIDENCES] as const;
 export type ClaimConfidenceFilter = (typeof CLAIM_CONFIDENCE_FILTERS)[number];
 
@@ -186,11 +214,128 @@ export type ClaimErrorCode =
   | "confidence_requires_evidence"
   | "manual_only_confidence"
   | "confidence_review_required"
-  | "evidence_limit_exceeded";
+  | "evidence_limit_exceeded"
+  | "evidence_not_found"
+  | "confidence_policy_failed"
+  | "decision_confidence_mismatch"
+  | "reviewer_not_found";
 
 export type ClaimMutationResult =
   | { readonly ok: true; readonly claim: ClaimDetail }
   | { readonly ok: false; readonly error: ClaimErrorCode };
+
+/** Validated administrative review payload (reviewer id comes from the session). */
+export interface ClaimReviewInput {
+  readonly decision: ClaimReviewDecision;
+  readonly confidence: ClaimConfidence;
+  readonly reason: string;
+  /** True when the reviewer explicitly supplied a corrected claim value. */
+  readonly hasValue: boolean;
+  readonly value: unknown;
+  readonly evidenceIds: readonly string[];
+  readonly criteriaConfirmed: boolean;
+  readonly independenceConfirmed: boolean;
+  readonly noContradictionConfirmed: boolean;
+  readonly gameChangeConfirmed: boolean;
+  readonly clearNeedsReview: boolean;
+}
+
+/** Trusted server-side review context; never taken from the request body. */
+export interface ClaimReviewContext {
+  readonly reviewerAccountId: string;
+  readonly requestId: string | null;
+}
+
+export interface ClaimHistoryRecord {
+  readonly id: string;
+  readonly claimId: string;
+  readonly oldValue: unknown;
+  readonly newValue: unknown;
+  readonly oldConfidence: ClaimConfidence | null;
+  readonly newConfidence: ClaimConfidence | null;
+  readonly reason: string | null;
+  readonly changedBy: string | null;
+  readonly changedByDisplayName: string | null;
+  readonly changeEventId: string | null;
+  readonly createdAt: string;
+}
+
+export interface ClaimHistoryQuery {
+  readonly page: number;
+  readonly pageSize: number;
+}
+
+export interface ClaimHistoryPage {
+  readonly generatedAt: string;
+  readonly claimId: string;
+  readonly query: ClaimHistoryQuery;
+  readonly total: number;
+  readonly totalPages: number;
+  readonly items: readonly ClaimHistoryRecord[];
+}
+
+export type ClaimReviewResult =
+  | {
+      readonly ok: true;
+      readonly claim: ClaimReviewDetail;
+      readonly history: ClaimHistoryRecord;
+    }
+  | { readonly ok: false; readonly error: ClaimErrorCode };
+
+/** Safe snapshot summary shown next to evidence (no raw storage keys). */
+export interface ClaimEvidenceSnapshotSummary {
+  readonly id: string;
+  readonly fetchedAt: string;
+  readonly url: string;
+  readonly httpStatus: number;
+  readonly contentHash: string;
+  readonly normalizedTextLength: number | null;
+}
+
+/** Evidence row enriched with safe source metadata for the review UI. */
+export interface ClaimEvidenceReviewRecord extends ClaimEvidenceRecord {
+  readonly sourceCode: string;
+  readonly sourceTitle: string;
+  readonly sourceTier: number;
+  readonly sourceIsActive: boolean;
+  readonly sourceIsManual: boolean;
+  readonly snapshot: ClaimEvidenceSnapshotSummary | null;
+}
+
+/** Owner review view of a claim: current confidence, flags and evidence. */
+export interface ClaimReviewDetail extends ClaimSummary {
+  readonly verifiedAt: string | null;
+  readonly verifiedBy: string | null;
+  readonly needsReviewReason: string | null;
+  readonly needsReviewAt: string | null;
+  readonly evidence: readonly ClaimEvidenceReviewRecord[];
+}
+
+/** Minimal evidence facts used by the pure review confidence policy. */
+export interface ClaimReviewEvidenceInfo {
+  readonly id: string;
+  readonly sourceId: string;
+  readonly sourceTier: number;
+  readonly isManual: boolean;
+}
+
+export interface ClaimReviewConfirmations {
+  readonly criteriaConfirmed: boolean;
+  readonly independenceConfirmed: boolean;
+  readonly noContradictionConfirmed: boolean;
+  readonly gameChangeConfirmed: boolean;
+}
+
+export type ClaimReviewPolicyResult =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly error:
+        "confidence_requires_evidence" | "manual_only_confidence" | "confidence_policy_failed";
+    };
+
+export type ClaimReviewDecisionResult =
+  { readonly ok: true } | { readonly ok: false; readonly error: "decision_confidence_mismatch" };
 
 /** Resolved source facts needed for manual/confidence policy checks. */
 export interface ClaimEvidenceSourceInfo {

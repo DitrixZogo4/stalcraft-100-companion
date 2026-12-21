@@ -3,6 +3,9 @@ import { MANUAL_OWNER_OBSERVATION_CODE, MANUAL_OWNER_OBSERVATION_URL } from "../
 import {
   CLAIM_CONFIDENCES,
   CLAIM_EVIDENCE_MAX_PER_CLAIM,
+  CLAIM_POSITIVE_CONFIDENCES,
+  CLAIM_REVIEW_ACTION,
+  CLAIM_REVIEW_ENTITY_TYPE,
   CLAIM_SUBJECT_TYPES,
   type ClaimConfidence,
   type ClaimConfidencePolicyResult,
@@ -11,8 +14,18 @@ import {
   type ClaimErrorCode,
   type ClaimEvidenceInput,
   type ClaimEvidenceRecord,
+  type ClaimEvidenceReviewRecord,
+  type ClaimEvidenceSnapshotSummary,
   type ClaimEvidenceSourceInfo,
+  type ClaimHistoryPage,
+  type ClaimHistoryQuery,
+  type ClaimHistoryRecord,
   type ClaimMutationResult,
+  type ClaimReviewContext,
+  type ClaimReviewDetail,
+  type ClaimReviewEvidenceInfo,
+  type ClaimReviewInput,
+  type ClaimReviewResult,
   type ClaimSubject,
   type ClaimSummary,
   type ClaimsListPage,
@@ -21,7 +34,10 @@ import {
 import {
   checkClaimConfidencePolicy,
   checkClaimCreateConfidence,
+  checkClaimReviewDecision,
+  checkClaimReviewPolicy,
   claimSubjectColumn,
+  isValidClaimId,
 } from "./validation.ts";
 
 type TimestampValue = Date | string;
@@ -331,6 +347,13 @@ function mapPgError(error: unknown): ClaimErrorCode | null {
   }
   if (info.code === "23503") {
     const constraint = info.constraint ?? "";
+    if (
+      constraint.includes("claim_history_changed_by_accounts_id_fk") ||
+      constraint.includes("audit_log_actor_account_id_accounts_id_fk") ||
+      constraint.includes("claims_verified_by_accounts_id_fk")
+    ) {
+      return "reviewer_not_found";
+    }
     if (constraint.includes("claim_sources_snapshot_same_source_fk")) {
       return "snapshot_source_mismatch";
     }
@@ -545,4 +568,484 @@ export async function addClaimEvidence(
   } finally {
     conn.release();
   }
+}
+
+interface LockedClaimRow extends ClaimRow {
+  readonly verified_at: TimestampValue | null;
+  readonly verified_by: string | null;
+  readonly needs_review_reason: string | null;
+  readonly needs_review_change_event_id: string | null;
+  readonly needs_review_at: TimestampValue | null;
+}
+
+interface ReviewEvidenceRow {
+  readonly id: string;
+  readonly source_id: string;
+  readonly source_code: string;
+  readonly source_tier: number;
+}
+
+interface ClaimHistoryRow {
+  readonly id: string;
+  readonly claim_id: string;
+  readonly old_value: unknown;
+  readonly new_value: unknown;
+  readonly old_confidence: string | null;
+  readonly new_confidence: string | null;
+  readonly reason: string | null;
+  readonly changed_by: string | null;
+  readonly changed_by_display_name: string | null;
+  readonly change_event_id: string | null;
+  readonly created_at: TimestampValue;
+}
+
+function mapHistoryConfidence(value: string | null): ClaimConfidence | null {
+  if (value === null) {
+    return null;
+  }
+  return normalizeConfidence(value);
+}
+
+function mapHistoryRow(row: ClaimHistoryRow): ClaimHistoryRecord {
+  return {
+    id: row.id,
+    claimId: row.claim_id,
+    oldValue: row.old_value,
+    newValue: row.new_value,
+    oldConfidence: mapHistoryConfidence(row.old_confidence),
+    newConfidence: mapHistoryConfidence(row.new_confidence),
+    reason: row.reason,
+    changedBy: row.changed_by,
+    changedByDisplayName: row.changed_by_display_name,
+    changeEventId: row.change_event_id,
+    createdAt: toIso(row.created_at),
+  };
+}
+
+const UPDATE_CLAIM_REVIEW_SQL = `
+  update claims
+     set value = $2::jsonb,
+         confidence = $3::confidence,
+         verified_at = $4::timestamptz,
+         verified_by = $5::uuid,
+         needs_review = $6,
+         needs_review_reason = $7,
+         needs_review_at = $8::timestamptz,
+         needs_review_change_event_id = $9::uuid,
+         updated_at = $10::timestamptz
+   where id = $1
+`;
+
+const INSERT_CLAIM_HISTORY_SQL = `
+  insert into claim_history
+    (claim_id, old_value, new_value, old_confidence, new_confidence, reason, changed_by,
+     change_event_id, created_at)
+  values ($1, $2::jsonb, $3::jsonb, $4::confidence, $5::confidence, $6, $7, null, $8::timestamptz)
+  returning id, created_at
+`;
+
+const INSERT_AUDIT_LOG_SQL = `
+  insert into audit_log
+    (actor_account_id, action, entity_type, entity_id, before, after, request_id, created_at)
+  values ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8::timestamptz)
+`;
+
+/**
+ * T-203: transactional administrative review of one claim.
+ *
+ * The claim row is locked with `SELECT ... FOR UPDATE`, so concurrent reviews
+ * are serialized and never overwrite each other silently. Within one
+ * transaction the service:
+ *   1. loads the claim and its evidence (with source tier/manual flags),
+ *   2. checks the SOURCES.md confidence policy on the evidence the reviewer
+ *      explicitly referenced (never inferring officiality from tier/URL alone),
+ *   3. updates `claims` (value, confidence, verified_at/by, needs_review),
+ *   4. appends an immutable `claim_history` row with exact old/new values and
+ *      confidences, the mandatory reason and the reviewer from the trusted
+ *      session context,
+ *   5. appends an `audit_log` row (`action = claim.reviewed`, entity type
+ *      `claim`) with safe before/after state and reviewed evidence/source ids,
+ *   6. commits only after all three writes succeed; any failure rolls back.
+ *
+ * `needs_review` is never cleared automatically by a confidence change; it is
+ * cleared only when the owner explicitly passes `clearNeedsReview`.
+ */
+export async function reviewClaim(
+  client: DbClient,
+  claimId: string,
+  input: ClaimReviewInput,
+  context: ClaimReviewContext,
+): Promise<ClaimReviewResult> {
+  if (!isValidClaimId(claimId)) {
+    return { ok: false, error: "not_found" };
+  }
+  if (!isValidClaimId(context.reviewerAccountId)) {
+    return { ok: false, error: "reviewer_not_found" };
+  }
+  // Enforce the decision/confidence invariant before opening any connection,
+  // starting a transaction or issuing SQL: the service is its own boundary
+  // and must not rely on the HTTP parser.
+  const decisionCheck = checkClaimReviewDecision(input.decision, input.confidence);
+  if (!decisionCheck.ok) {
+    return { ok: false, error: decisionCheck.error };
+  }
+  const conn = await client.pool.connect();
+  let committed = false;
+  try {
+    await conn.query("begin");
+
+    const actorResult = await conn.query<{ display_name: string }>(
+      "select display_name from accounts where id = $1",
+      [context.reviewerAccountId],
+    );
+    const actor = actorResult.rows[0];
+    if (!actor) {
+      await conn.query("rollback");
+      return { ok: false, error: "reviewer_not_found" };
+    }
+
+    const claimResult = await conn.query<LockedClaimRow>(
+      `select ${CLAIM_COLUMNS},
+              c.verified_at,
+              c.verified_by,
+              c.needs_review_reason,
+              c.needs_review_change_event_id,
+              c.needs_review_at
+         from claims c
+        where c.id = $1
+        for update`,
+      [claimId],
+    );
+    const locked = claimResult.rows[0];
+    if (!locked) {
+      await conn.query("rollback");
+      return { ok: false, error: "not_found" };
+    }
+
+    const evidenceResult = await conn.query<ReviewEvidenceRow>(
+      `select cs.id, cs.source_id, s.code as source_code, s.tier as source_tier
+         from claim_sources cs
+         join sources s on s.id = cs.source_id
+        where cs.claim_id = $1
+        order by cs.seen_at asc, cs.id asc`,
+      [claimId],
+    );
+    const allEvidence: ClaimReviewEvidenceInfo[] = evidenceResult.rows.map((row) => ({
+      id: row.id,
+      sourceId: row.source_id,
+      sourceTier: Number(row.source_tier),
+      isManual: row.source_code === MANUAL_OWNER_OBSERVATION_CODE,
+    }));
+    const evidenceById = new Map(allEvidence.map((evidence) => [evidence.id, evidence]));
+
+    const referencedEvidence: ClaimReviewEvidenceInfo[] = [];
+    for (const evidenceId of input.evidenceIds) {
+      const evidence = evidenceById.get(evidenceId);
+      if (!evidence) {
+        await conn.query("rollback");
+        return { ok: false, error: "evidence_not_found" };
+      }
+      referencedEvidence.push(evidence);
+    }
+
+    const policy = checkClaimReviewPolicy(input.confidence, allEvidence, referencedEvidence, {
+      criteriaConfirmed: input.criteriaConfirmed,
+      independenceConfirmed: input.independenceConfirmed,
+      noContradictionConfirmed: input.noContradictionConfirmed,
+      gameChangeConfirmed: input.gameChangeConfirmed,
+    });
+    if (!policy.ok) {
+      await conn.query("rollback");
+      return { ok: false, error: policy.error };
+    }
+
+    const oldConfidence = normalizeConfidence(locked.confidence);
+    const newConfidence = input.confidence;
+    const oldValue = locked.value;
+    const newValue = input.hasValue ? input.value : oldValue;
+    const positive = CLAIM_POSITIVE_CONFIDENCES.includes(newConfidence);
+    const oldNeedsReview = locked.needs_review === true;
+    const newNeedsReview = input.clearNeedsReview ? false : oldNeedsReview;
+    const newNeedsReviewReason = input.clearNeedsReview ? null : locked.needs_review_reason;
+    const newNeedsReviewChangeEventId = input.clearNeedsReview
+      ? null
+      : locked.needs_review_change_event_id;
+    const newNeedsReviewAt = input.clearNeedsReview
+      ? null
+      : locked.needs_review_at
+        ? toIso(locked.needs_review_at)
+        : null;
+    const oldVerifiedAt = locked.verified_at ? toIso(locked.verified_at) : null;
+    const nowIso = new Date().toISOString();
+    const newVerifiedAt = positive ? nowIso : null;
+    const newVerifiedBy = positive ? context.reviewerAccountId : null;
+    const referencedSourceIds = [...new Set(referencedEvidence.map((item) => item.sourceId))];
+
+    await conn.query(UPDATE_CLAIM_REVIEW_SQL, [
+      claimId,
+      JSON.stringify(newValue),
+      newConfidence,
+      newVerifiedAt,
+      newVerifiedBy,
+      newNeedsReview,
+      newNeedsReviewReason,
+      newNeedsReviewAt,
+      newNeedsReviewChangeEventId,
+      nowIso,
+    ]);
+
+    const historyInserted = await conn.query<{ id: string; created_at: TimestampValue }>(
+      INSERT_CLAIM_HISTORY_SQL,
+      [
+        claimId,
+        JSON.stringify(oldValue),
+        JSON.stringify(newValue),
+        oldConfidence,
+        newConfidence,
+        input.reason,
+        context.reviewerAccountId,
+        nowIso,
+      ],
+    );
+    const historyRow = historyInserted.rows[0];
+    if (!historyRow) {
+      throw new Error("Claim history insert returned no row.");
+    }
+
+    const beforeState = {
+      claimKey: locked.claim_key,
+      value: oldValue,
+      confidence: oldConfidence,
+      verifiedAt: oldVerifiedAt,
+      verifiedBy: locked.verified_by,
+      needsReview: oldNeedsReview,
+      needsReviewReason: locked.needs_review_reason,
+      needsReviewAt: locked.needs_review_at ? toIso(locked.needs_review_at) : null,
+    };
+    const afterState = {
+      claimKey: locked.claim_key,
+      decision: input.decision,
+      value: newValue,
+      confidence: newConfidence,
+      verifiedAt: newVerifiedAt,
+      verifiedBy: newVerifiedBy,
+      needsReview: newNeedsReview,
+      needsReviewReason: newNeedsReviewReason,
+      needsReviewAt: newNeedsReviewAt,
+      clearNeedsReview: input.clearNeedsReview,
+      reviewedEvidenceIds: [...input.evidenceIds],
+      reviewedSourceIds: referencedSourceIds,
+      confirmations: {
+        criteriaConfirmed: input.criteriaConfirmed,
+        independenceConfirmed: input.independenceConfirmed,
+        noContradictionConfirmed: input.noContradictionConfirmed,
+        gameChangeConfirmed: input.gameChangeConfirmed,
+      },
+      reason: input.reason,
+      valueChanged: input.hasValue,
+    };
+    await conn.query(INSERT_AUDIT_LOG_SQL, [
+      context.reviewerAccountId,
+      CLAIM_REVIEW_ACTION,
+      CLAIM_REVIEW_ENTITY_TYPE,
+      claimId,
+      JSON.stringify(beforeState),
+      JSON.stringify(afterState),
+      context.requestId,
+      nowIso,
+    ]);
+
+    await conn.query("commit");
+    committed = true;
+
+    const claim = await getClaimReviewDetail(client, claimId);
+    if (!claim) {
+      throw new Error("Reviewed claim could not be read back.");
+    }
+    const history: ClaimHistoryRecord = {
+      id: historyRow.id,
+      claimId,
+      oldValue,
+      newValue,
+      oldConfidence,
+      newConfidence,
+      reason: input.reason,
+      changedBy: context.reviewerAccountId,
+      changedByDisplayName: actor.display_name,
+      changeEventId: null,
+      createdAt: toIso(historyRow.created_at),
+    };
+    return { ok: true, claim, history };
+  } catch (error) {
+    if (!committed) {
+      await conn.query("rollback").catch(() => {});
+    }
+    const mapped = mapPgError(error);
+    if (mapped) {
+      return { ok: false, error: mapped };
+    }
+    throw error;
+  } finally {
+    conn.release();
+  }
+}
+
+/**
+ * Bounded, newest-first owner history of claim review decisions from
+ * `claim_history` joined with the reviewer display name. Returns `null` when
+ * the claim does not exist.
+ */
+export async function listClaimHistory(
+  client: DbClient,
+  claimId: string,
+  query: ClaimHistoryQuery,
+): Promise<ClaimHistoryPage | null> {
+  if (!isValidClaimId(claimId)) {
+    return null;
+  }
+  const exists = await client.pool.query<{ id: string }>("select id from claims where id = $1", [
+    claimId,
+  ]);
+  if (exists.rows.length === 0) {
+    return null;
+  }
+  const countResult = await client.pool.query<{ total: number }>(
+    "select count(*)::int as total from claim_history where claim_id = $1",
+    [claimId],
+  );
+  const total = Number(countResult.rows[0]?.total ?? 0);
+  const rowsResult = await client.pool.query<ClaimHistoryRow>(
+    `select h.id,
+            h.claim_id,
+            h.old_value,
+            h.new_value,
+            h.old_confidence,
+            h.new_confidence,
+            h.reason,
+            h.changed_by,
+            a.display_name as changed_by_display_name,
+            h.change_event_id,
+            h.created_at
+       from claim_history h
+       left join accounts a on a.id = h.changed_by
+      where h.claim_id = $1
+      order by h.created_at desc, h.id desc
+      limit $2 offset $3`,
+    [claimId, query.pageSize, (query.page - 1) * query.pageSize],
+  );
+  const totalPages = total === 0 ? 0 : Math.ceil(total / query.pageSize);
+  return {
+    generatedAt: new Date().toISOString(),
+    claimId,
+    query,
+    total,
+    totalPages,
+    items: rowsResult.rows.map(mapHistoryRow),
+  };
+}
+
+interface ReviewEvidenceDetailRow extends EvidenceRow {
+  readonly source_code: string;
+  readonly source_title: string;
+  readonly source_tier: number;
+  readonly source_is_active: boolean;
+  readonly snapshot_ref_id: string | null;
+  readonly snapshot_fetched_at: TimestampValue | null;
+  readonly snapshot_url: string | null;
+  readonly snapshot_http_status: number | null;
+  readonly snapshot_content_hash: string | null;
+  readonly snapshot_normalized_length: number | null;
+}
+
+/**
+ * Safe owner review view of one claim: current confidence, `needs_review`
+ * metadata and evidence enriched with source title/tier and a snapshot
+ * summary. `fetch_config` and `raw_object_key` are never selected.
+ */
+export async function getClaimReviewDetail(
+  client: DbClient,
+  claimId: string,
+): Promise<ClaimReviewDetail | null> {
+  if (!isValidClaimId(claimId)) {
+    return null;
+  }
+  const claimResult = await client.pool.query<LockedClaimRow>(
+    `select ${CLAIM_COLUMNS},
+            c.verified_at,
+            c.verified_by,
+            c.needs_review_reason,
+            c.needs_review_change_event_id,
+            c.needs_review_at
+       from claims c
+      where c.id = $1`,
+    [claimId],
+  );
+  const row = claimResult.rows[0];
+  if (!row) {
+    return null;
+  }
+  const evidenceResult = await client.pool.query<ReviewEvidenceDetailRow>(
+    `select cs.id,
+            cs.claim_id,
+            cs.source_id,
+            cs.snapshot_id,
+            cs.url,
+            cs.quote,
+            cs.locator,
+            cs.seen_at,
+            s.code as source_code,
+            s.title as source_title,
+            s.tier as source_tier,
+            s.is_active as source_is_active,
+            ss.id as snapshot_ref_id,
+            ss.fetched_at as snapshot_fetched_at,
+            ss.url as snapshot_url,
+            ss.http_status as snapshot_http_status,
+            ss.content_hash as snapshot_content_hash,
+            length(ss.normalized_text)::int as snapshot_normalized_length
+       from claim_sources cs
+       join sources s on s.id = cs.source_id
+       left join source_snapshots ss
+         on ss.id = cs.snapshot_id and ss.source_id = cs.source_id
+      where cs.claim_id = $1
+      order by cs.seen_at asc, cs.id asc`,
+    [claimId],
+  );
+  const evidence: ClaimEvidenceReviewRecord[] = evidenceResult.rows.map((evidenceRow) => {
+    const snapshot: ClaimEvidenceSnapshotSummary | null =
+      evidenceRow.snapshot_ref_id &&
+      evidenceRow.snapshot_fetched_at !== null &&
+      evidenceRow.snapshot_url !== null &&
+      evidenceRow.snapshot_http_status !== null &&
+      evidenceRow.snapshot_content_hash !== null
+        ? {
+            id: evidenceRow.snapshot_ref_id,
+            fetchedAt: toIso(evidenceRow.snapshot_fetched_at),
+            url: evidenceRow.snapshot_url,
+            httpStatus: Number(evidenceRow.snapshot_http_status),
+            contentHash: evidenceRow.snapshot_content_hash,
+            normalizedTextLength:
+              evidenceRow.snapshot_normalized_length === null
+                ? null
+                : Number(evidenceRow.snapshot_normalized_length),
+          }
+        : null;
+    return {
+      ...mapEvidenceRow(evidenceRow),
+      sourceCode: evidenceRow.source_code,
+      sourceTitle: evidenceRow.source_title,
+      sourceTier: Number(evidenceRow.source_tier),
+      sourceIsActive: evidenceRow.source_is_active === true,
+      sourceIsManual: evidenceRow.source_code === MANUAL_OWNER_OBSERVATION_CODE,
+      snapshot,
+    };
+  });
+  return {
+    ...mapClaimRow(row),
+    verifiedAt: row.verified_at ? toIso(row.verified_at) : null,
+    verifiedBy: row.verified_by,
+    needsReviewReason: row.needs_review_reason,
+    needsReviewAt: row.needs_review_at ? toIso(row.needs_review_at) : null,
+    evidence,
+  };
 }

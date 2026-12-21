@@ -7,20 +7,34 @@ import {
   CLAIM_EVIDENCE_MAX_PER_REQUEST,
   CLAIM_EVIDENCE_QUOTE_MAX_LENGTH,
   CLAIM_EVIDENCE_URL_MAX_LENGTH,
+  CLAIM_HISTORY_DEFAULT_PAGE_SIZE,
+  CLAIM_HISTORY_MAX_PAGE_SIZE,
   CLAIM_KEY_MAX_LENGTH,
   CLAIM_NOTES_MAX_LENGTH,
+  CLAIM_REVIEW_CONFIRM_CONFIDENCES,
+  CLAIM_REVIEW_DECISIONS,
+  CLAIM_REVIEW_REASON_MAX_LENGTH,
+  CLAIM_REVIEW_REASON_MIN_LENGTH,
   CLAIM_SUBJECT_COLUMNS,
   CLAIM_SUBJECT_TYPES,
   CLAIM_VALUE_MAX_JSON_CHARS,
   MANUAL_OWNER_OBSERVATION_URL,
   checkClaimConfidencePolicy,
   checkClaimCreateConfidence,
+  checkClaimReviewDecision,
+  checkClaimReviewPolicy,
+  defaultClaimHistoryQuery,
   defaultClaimsListQuery,
   isClaimSubjectType,
   isValidClaimId,
   parseClaimEvidenceInput,
+  parseClaimHistoryQuery,
   parseClaimsListQuery,
   parseCreateClaimInput,
+  parseReviewClaimInput,
+  type ClaimConfidence,
+  type ClaimReviewDecision,
+  type ClaimReviewEvidenceInfo,
   type ClaimValidationIssue,
   type ClaimValidationResult,
 } from "../../src/index.ts";
@@ -745,5 +759,765 @@ describe("checkClaimConfidencePolicy (existing-claim evidence policy unit)", () 
       expect(checkClaimConfidencePolicy(confidence, mixed)).toEqual({ ok: true });
       expect(checkClaimConfidencePolicy(confidence, ordinary)).toEqual({ ok: true });
     }
+  });
+});
+
+const REVIEW_EVIDENCE_ID_1 = "0199f0a0-0000-7000-8000-000000006301";
+const REVIEW_EVIDENCE_ID_2 = "0199f0a0-0000-7000-8000-000000006302";
+const REVIEW_EVIDENCE_ID_3 = "0199f0a0-0000-7000-8000-000000006303";
+const REVIEW_REASON = "Synthetic fixture review reason: evidence checked by owner.";
+
+function validReview(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    decision: "confirm",
+    confidence: "verified_official",
+    reason: REVIEW_REASON,
+    evidenceIds: [REVIEW_EVIDENCE_ID_1],
+    criteriaConfirmed: true,
+    ...overrides,
+  };
+}
+
+describe("checkClaimReviewDecision (T-203 decision/confidence mapping unit)", () => {
+  const VALID_PAIRS: ReadonlyArray<readonly [ClaimReviewDecision, ClaimConfidence]> = [
+    ["confirm", "verified_official"],
+    ["confirm", "verified_multi"],
+    ["confirm", "community"],
+    ["reject", "unconfirmed"],
+    ["dispute", "disputed"],
+    ["mark_outdated", "outdated"],
+  ];
+
+  it("accepts exactly the allowed decision/confidence pairs", () => {
+    expect(CLAIM_REVIEW_DECISIONS).toEqual(["confirm", "reject", "dispute", "mark_outdated"]);
+    expect(CLAIM_REVIEW_CONFIRM_CONFIDENCES).toEqual([
+      "verified_official",
+      "verified_multi",
+      "community",
+    ]);
+    for (const [decision, confidence] of VALID_PAIRS) {
+      expect(checkClaimReviewDecision(decision, confidence), `${decision}/${confidence}`).toEqual({
+        ok: true,
+      });
+    }
+  });
+
+  it("rejects every other decision/confidence combination with decision_confidence_mismatch", () => {
+    const allowed = new Set(
+      VALID_PAIRS.map(([decision, confidence]) => `${decision}/${confidence}`),
+    );
+    let rejected = 0;
+    for (const decision of CLAIM_REVIEW_DECISIONS) {
+      for (const confidence of CLAIM_CONFIDENCES) {
+        const key = `${decision}/${confidence}`;
+        const result = checkClaimReviewDecision(decision, confidence);
+        if (allowed.has(key)) {
+          expect(result, key).toEqual({ ok: true });
+        } else {
+          rejected += 1;
+          expect(result, key).toEqual({ ok: false, error: "decision_confidence_mismatch" });
+        }
+      }
+    }
+    expect(rejected).toBe(18);
+    for (const [decision, confidence] of [
+      ["reject", "verified_official"],
+      ["dispute", "community"],
+      ["mark_outdated", "verified_multi"],
+    ] as ReadonlyArray<readonly [ClaimReviewDecision, ClaimConfidence]>) {
+      expect(checkClaimReviewDecision(decision, confidence)).toEqual({
+        ok: false,
+        error: "decision_confidence_mismatch",
+      });
+    }
+  });
+
+  it("uses the same mapping in parseReviewClaimInput and the service helper", () => {
+    for (const decision of CLAIM_REVIEW_DECISIONS) {
+      for (const confidence of CLAIM_CONFIDENCES) {
+        const raw = {
+          decision,
+          confidence,
+          reason: REVIEW_REASON,
+          evidenceIds: [REVIEW_EVIDENCE_ID_1, REVIEW_EVIDENCE_ID_2],
+          criteriaConfirmed: true,
+          independenceConfirmed: true,
+          noContradictionConfirmed: true,
+          gameChangeConfirmed: true,
+        };
+        const parsed = parseReviewClaimInput(raw);
+        const issues = parsed.success ? [] : parsed.issues;
+        const mismatchIssues = issues.filter(
+          (issue) => issue.code === "decision_confidence_mismatch",
+        );
+        if (checkClaimReviewDecision(decision, confidence).ok) {
+          expect(mismatchIssues, `${decision}/${confidence}`).toEqual([]);
+        } else {
+          expect(mismatchIssues, `${decision}/${confidence}`).toEqual([
+            expect.objectContaining({
+              path: "confidence",
+              code: "decision_confidence_mismatch",
+            }),
+          ]);
+        }
+      }
+    }
+  });
+});
+
+describe("parseReviewClaimInput (T-203 review validation unit)", () => {
+  it("accepts each valid decision/confidence pair with explicit confirmations", () => {
+    const cases: Array<{ raw: Record<string, unknown>; confidence: string; decision: string }> = [
+      {
+        raw: validReview(),
+        confidence: "verified_official",
+        decision: "confirm",
+      },
+      {
+        raw: validReview({
+          confidence: "verified_multi",
+          evidenceIds: [REVIEW_EVIDENCE_ID_1, REVIEW_EVIDENCE_ID_2],
+          independenceConfirmed: true,
+          noContradictionConfirmed: true,
+        }),
+        confidence: "verified_multi",
+        decision: "confirm",
+      },
+      {
+        raw: validReview({
+          confidence: "community",
+          noContradictionConfirmed: true,
+        }),
+        confidence: "community",
+        decision: "confirm",
+      },
+      {
+        raw: {
+          decision: "reject",
+          confidence: "unconfirmed",
+          reason: REVIEW_REASON,
+        },
+        confidence: "unconfirmed",
+        decision: "reject",
+      },
+      {
+        raw: {
+          decision: "dispute",
+          confidence: "disputed",
+          reason: REVIEW_REASON,
+          evidenceIds: [REVIEW_EVIDENCE_ID_1, REVIEW_EVIDENCE_ID_2],
+        },
+        confidence: "disputed",
+        decision: "dispute",
+      },
+      {
+        raw: {
+          decision: "mark_outdated",
+          confidence: "outdated",
+          reason: REVIEW_REASON,
+          gameChangeConfirmed: true,
+        },
+        confidence: "outdated",
+        decision: "mark_outdated",
+      },
+    ];
+    for (const item of cases) {
+      const parsed = parseReviewClaimInput(item.raw);
+      expect(parsed.success, item.confidence).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.decision).toBe(item.decision);
+        expect(parsed.data.confidence).toBe(item.confidence);
+        expect(parsed.data.reason).toBe(REVIEW_REASON);
+        expect(parsed.data.hasValue).toBe(false);
+        expect(parsed.data.clearNeedsReview).toBe(false);
+      }
+    }
+  });
+
+  it("requires a mandatory, bounded review reason", () => {
+    expect(
+      hasIssue(
+        parseReviewClaimInput(validReview({ reason: undefined })),
+        "reason",
+        "review_reason_required",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(validReview({ reason: "" })),
+        "reason",
+        "review_reason_required",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(validReview({ reason: "   " })),
+        "reason",
+        "review_reason_required",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(validReview({ reason: "too short" })),
+        "reason",
+        "review_reason_required",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(
+          validReview({ reason: "x".repeat(CLAIM_REVIEW_REASON_MAX_LENGTH + 1) }),
+        ),
+        "reason",
+        "review_reason_too_long",
+      ),
+    ).toBe(true);
+    const minReason = "r".repeat(CLAIM_REVIEW_REASON_MIN_LENGTH);
+    const minParsed = parseReviewClaimInput(validReview({ reason: `  ${minReason}  ` }));
+    expect(minParsed.success).toBe(true);
+    if (minParsed.success) {
+      expect(minParsed.data.reason).toBe(minReason);
+    }
+  });
+
+  it("rejects decision/confidence mismatches", () => {
+    expect(
+      hasIssue(
+        parseReviewClaimInput(validReview({ confidence: "unconfirmed" })),
+        "confidence",
+        "decision_confidence_mismatch",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput({
+          decision: "reject",
+          confidence: "community",
+          reason: REVIEW_REASON,
+        }),
+        "confidence",
+        "decision_confidence_mismatch",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput({
+          decision: "dispute",
+          confidence: "unconfirmed",
+          reason: REVIEW_REASON,
+        }),
+        "confidence",
+        "decision_confidence_mismatch",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput({
+          decision: "mark_outdated",
+          confidence: "disputed",
+          reason: REVIEW_REASON,
+        }),
+        "confidence",
+        "decision_confidence_mismatch",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput({
+          decision: "confirm",
+          confidence: "outdated",
+          reason: REVIEW_REASON,
+        }),
+        "confidence",
+        "decision_confidence_mismatch",
+      ),
+    ).toBe(true);
+  });
+
+  it("requires explicit evidence ids and confirmations for each confidence", () => {
+    expect(
+      hasIssue(
+        parseReviewClaimInput(validReview({ evidenceIds: [] })),
+        "evidenceIds",
+        "review_evidence_required",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(validReview({ criteriaConfirmed: false })),
+        "criteriaConfirmed",
+        "review_confirmation_required",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(validReview({ criteriaConfirmed: undefined })),
+        "criteriaConfirmed",
+        "review_confirmation_required",
+      ),
+    ).toBe(true);
+
+    const multi = validReview({
+      confidence: "verified_multi",
+      evidenceIds: [REVIEW_EVIDENCE_ID_1, REVIEW_EVIDENCE_ID_2],
+      independenceConfirmed: false,
+      noContradictionConfirmed: true,
+    });
+    expect(
+      hasIssue(
+        parseReviewClaimInput(multi),
+        "independenceConfirmed",
+        "independence_confirmation_required",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(
+          validReview({
+            confidence: "verified_multi",
+            evidenceIds: [REVIEW_EVIDENCE_ID_1, REVIEW_EVIDENCE_ID_2],
+            independenceConfirmed: true,
+            noContradictionConfirmed: false,
+          }),
+        ),
+        "noContradictionConfirmed",
+        "no_contradiction_confirmation_required",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(
+          validReview({ confidence: "community", noContradictionConfirmed: false }),
+        ),
+        "noContradictionConfirmed",
+        "no_contradiction_confirmation_required",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput({
+          decision: "dispute",
+          confidence: "disputed",
+          reason: REVIEW_REASON,
+          evidenceIds: [REVIEW_EVIDENCE_ID_1],
+        }),
+        "evidenceIds",
+        "review_evidence_required",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput({
+          decision: "mark_outdated",
+          confidence: "outdated",
+          reason: REVIEW_REASON,
+        }),
+        "gameChangeConfirmed",
+        "game_change_confirmation_required",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput({
+          decision: "mark_outdated",
+          confidence: "outdated",
+          reason: REVIEW_REASON,
+          gameChangeConfirmed: false,
+        }),
+        "gameChangeConfirmed",
+        "game_change_confirmation_required",
+      ),
+    ).toBe(true);
+  });
+
+  it("validates evidenceIds entries and duplicates", () => {
+    expect(
+      hasIssue(
+        parseReviewClaimInput(validReview({ evidenceIds: ["not-a-uuid"] })),
+        "evidenceIds.0",
+        "invalid_evidence_id",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(
+          validReview({ evidenceIds: [REVIEW_EVIDENCE_ID_1, REVIEW_EVIDENCE_ID_1] }),
+        ),
+        "evidenceIds",
+        "duplicate_evidence_id",
+      ),
+    ).toBe(true);
+    const threeIds = parseReviewClaimInput(
+      validReview({
+        evidenceIds: [REVIEW_EVIDENCE_ID_1, REVIEW_EVIDENCE_ID_2, REVIEW_EVIDENCE_ID_3],
+        criteriaConfirmed: true,
+      }),
+    );
+    expect(threeIds.success).toBe(true);
+    if (threeIds.success) {
+      expect(threeIds.data.evidenceIds).toEqual([
+        REVIEW_EVIDENCE_ID_1,
+        REVIEW_EVIDENCE_ID_2,
+        REVIEW_EVIDENCE_ID_3,
+      ]);
+    }
+  });
+
+  it("accepts an optional corrected value and rejects invalid values", () => {
+    const withValue = parseReviewClaimInput(
+      validReview({ value: { fixture: true, corrected: 2 } }),
+    );
+    expect(withValue.success).toBe(true);
+    if (withValue.success) {
+      expect(withValue.data.hasValue).toBe(true);
+      expect(withValue.data.value).toEqual({ fixture: true, corrected: 2 });
+    }
+    expect(
+      hasIssue(parseReviewClaimInput(validReview({ value: null })), "value", "invalid_value"),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(
+          validReview({ value: { big: "x".repeat(CLAIM_VALUE_MAX_JSON_CHARS) } }),
+        ),
+        "value",
+        "value_too_large",
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects reviewer ids, server-managed fields and unknown fields", () => {
+    const systemFields = [
+      "reviewerId",
+      "reviewedBy",
+      "changedBy",
+      "actorAccountId",
+      "accountId",
+      "verifiedAt",
+      "verifiedBy",
+      "needsReview",
+      "needsReviewReason",
+      "needsReviewAt",
+      "needsReviewChangeEventId",
+      "claimId",
+      "id",
+      "changeEventId",
+      "requestId",
+      "claimHistory",
+      "auditLog",
+      "createdAt",
+      "updatedAt",
+    ];
+    for (const field of systemFields) {
+      const result = parseReviewClaimInput(
+        validReview({ [field]: "0199f0a0-0000-7000-8000-000000006999" }),
+      );
+      expect(hasIssue(result, field, "immutable_field"), field).toBe(true);
+    }
+    expect(
+      hasIssue(parseReviewClaimInput(validReview({ foo: "bar" })), "foo", "unknown_field"),
+    ).toBe(true);
+    expect(parseReviewClaimInput(null).success).toBe(false);
+    expect(parseReviewClaimInput([]).success).toBe(false);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(validReview({ decision: "approve" })),
+        "decision",
+        "invalid_decision",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(validReview({ confidence: "trusted" })),
+        "confidence",
+        "invalid_confidence",
+      ),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseReviewClaimInput(validReview({ clearNeedsReview: "yes" })),
+        "clearNeedsReview",
+        "invalid_confirmation",
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps clearNeedsReview opt-in and never defaults it to true", () => {
+    const defaulted = parseReviewClaimInput(validReview());
+    expect(defaulted.success).toBe(true);
+    if (defaulted.success) {
+      expect(defaulted.data.clearNeedsReview).toBe(false);
+    }
+    const cleared = parseReviewClaimInput(validReview({ clearNeedsReview: true }));
+    expect(cleared.success).toBe(true);
+    if (cleared.success) {
+      expect(cleared.data.clearNeedsReview).toBe(true);
+    }
+  });
+});
+
+describe("checkClaimReviewPolicy (T-203 confidence policy unit)", () => {
+  const s0: ClaimReviewEvidenceInfo = {
+    id: REVIEW_EVIDENCE_ID_1,
+    sourceId: "0199f0a0-0000-7000-8000-000000006401",
+    sourceTier: 0,
+    isManual: false,
+  };
+  const s1: ClaimReviewEvidenceInfo = {
+    id: REVIEW_EVIDENCE_ID_2,
+    sourceId: "0199f0a0-0000-7000-8000-000000006402",
+    sourceTier: 1,
+    isManual: false,
+  };
+  const s1SecondSource: ClaimReviewEvidenceInfo = {
+    id: REVIEW_EVIDENCE_ID_3,
+    sourceId: "0199f0a0-0000-7000-8000-000000006403",
+    sourceTier: 1,
+    isManual: false,
+  };
+  const s1SameSource: ClaimReviewEvidenceInfo = {
+    id: "0199f0a0-0000-7000-8000-000000006304",
+    sourceId: s1.sourceId,
+    sourceTier: 1,
+    isManual: false,
+  };
+  const s2: ClaimReviewEvidenceInfo = {
+    id: "0199f0a0-0000-7000-8000-000000006305",
+    sourceId: "0199f0a0-0000-7000-8000-000000006404",
+    sourceTier: 2,
+    isManual: false,
+  };
+  const s3: ClaimReviewEvidenceInfo = {
+    id: "0199f0a0-0000-7000-8000-000000006306",
+    sourceId: "0199f0a0-0000-7000-8000-000000006405",
+    sourceTier: 3,
+    isManual: false,
+  };
+  const manual: ClaimReviewEvidenceInfo = {
+    id: "0199f0a0-0000-7000-8000-000000006307",
+    sourceId: "0199f0a0-0000-7000-8000-000000006406",
+    sourceTier: 3,
+    isManual: true,
+  };
+  const allConfirmations = {
+    criteriaConfirmed: true,
+    independenceConfirmed: true,
+    noContradictionConfirmed: true,
+    gameChangeConfirmed: true,
+  };
+  const noConfirmations = {
+    criteriaConfirmed: false,
+    independenceConfirmed: false,
+    noContradictionConfirmed: false,
+    gameChangeConfirmed: false,
+  };
+
+  it("allows unconfirmed without evidence and requires evidence for any other status", () => {
+    expect(checkClaimReviewPolicy("unconfirmed", [], [], noConfirmations)).toEqual({ ok: true });
+    for (const confidence of CLAIM_CONFIDENCES) {
+      if (confidence === "unconfirmed") {
+        continue;
+      }
+      expect(checkClaimReviewPolicy(confidence, [], [], allConfirmations), confidence).toEqual({
+        ok: false,
+        error: "confidence_requires_evidence",
+      });
+    }
+  });
+
+  it("verified_official requires a referenced non-manual S0 source and criteria confirmation", () => {
+    expect(checkClaimReviewPolicy("verified_official", [s0], [s0], allConfirmations)).toEqual({
+      ok: true,
+    });
+    expect(checkClaimReviewPolicy("verified_official", [s0, s1], [s0], allConfirmations)).toEqual({
+      ok: true,
+    });
+    expect(checkClaimReviewPolicy("verified_official", [s1], [s1], allConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_policy_failed",
+    });
+    expect(
+      checkClaimReviewPolicy("verified_official", [s1, s2], [s1, s2], allConfirmations),
+    ).toEqual({
+      ok: false,
+      error: "confidence_policy_failed",
+    });
+    expect(
+      checkClaimReviewPolicy("verified_official", [manual], [manual], allConfirmations),
+    ).toEqual({
+      ok: false,
+      error: "manual_only_confidence",
+    });
+    expect(checkClaimReviewPolicy("verified_official", [s0], [s0], noConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_policy_failed",
+    });
+    expect(checkClaimReviewPolicy("verified_official", [s0], [], allConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_requires_evidence",
+    });
+    // The referenced evidence is what counts, not unreferenced rows on the claim.
+    expect(checkClaimReviewPolicy("verified_official", [s0, s1], [s1], allConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_policy_failed",
+    });
+  });
+
+  it("verified_multi requires two distinct non-manual S1-S2 sources and explicit confirmations", () => {
+    expect(checkClaimReviewPolicy("verified_multi", [s1, s2], [s1, s2], allConfirmations)).toEqual({
+      ok: true,
+    });
+    expect(
+      checkClaimReviewPolicy(
+        "verified_multi",
+        [s1, s1SameSource],
+        [s1, s1SameSource],
+        allConfirmations,
+      ),
+    ).toEqual({ ok: false, error: "confidence_policy_failed" });
+    expect(checkClaimReviewPolicy("verified_multi", [s1], [s1], allConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_policy_failed",
+    });
+    expect(checkClaimReviewPolicy("verified_multi", [s0, s1], [s0, s1], allConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_policy_failed",
+    });
+    expect(checkClaimReviewPolicy("verified_multi", [s1, s3], [s1, s3], allConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_policy_failed",
+    });
+    expect(checkClaimReviewPolicy("verified_multi", [manual], [manual], allConfirmations)).toEqual({
+      ok: false,
+      error: "manual_only_confidence",
+    });
+    expect(
+      checkClaimReviewPolicy("verified_multi", [s1, s1SecondSource], [s1, s1SecondSource], {
+        criteriaConfirmed: true,
+        independenceConfirmed: false,
+        noContradictionConfirmed: true,
+        gameChangeConfirmed: false,
+      }),
+    ).toEqual({ ok: false, error: "confidence_policy_failed" });
+    expect(
+      checkClaimReviewPolicy("verified_multi", [s1, s1SecondSource], [s1, s1SecondSource], {
+        criteriaConfirmed: true,
+        independenceConfirmed: true,
+        noContradictionConfirmed: false,
+        gameChangeConfirmed: false,
+      }),
+    ).toEqual({ ok: false, error: "confidence_policy_failed" });
+    expect(
+      checkClaimReviewPolicy(
+        "verified_multi",
+        [s1, s1SecondSource],
+        [s1, s1SecondSource],
+        noConfirmations,
+      ),
+    ).toEqual({ ok: false, error: "confidence_policy_failed" });
+  });
+
+  it("community requires a referenced S2-S3 source and allows manual-only observations", () => {
+    for (const evidence of [s2, s3, manual]) {
+      expect(checkClaimReviewPolicy("community", [evidence], [evidence], allConfirmations)).toEqual(
+        { ok: true },
+      );
+    }
+    expect(checkClaimReviewPolicy("community", [s0], [s0], allConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_policy_failed",
+    });
+    expect(checkClaimReviewPolicy("community", [s1], [s1], allConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_policy_failed",
+    });
+    expect(checkClaimReviewPolicy("community", [s2], [s2], noConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_policy_failed",
+    });
+    expect(
+      checkClaimReviewPolicy("community", [s2], [s2], {
+        criteriaConfirmed: true,
+        independenceConfirmed: false,
+        noContradictionConfirmed: false,
+        gameChangeConfirmed: false,
+      }),
+    ).toEqual({ ok: false, error: "confidence_policy_failed" });
+    expect(checkClaimReviewPolicy("community", [s2], [], allConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_requires_evidence",
+    });
+  });
+
+  it("disputed requires conflicting evidence from at least two distinct sources", () => {
+    expect(checkClaimReviewPolicy("disputed", [s0, s1], [s0, s1], noConfirmations)).toEqual({
+      ok: true,
+    });
+    expect(checkClaimReviewPolicy("disputed", [s0, manual], [s0, manual], noConfirmations)).toEqual(
+      {
+        ok: true,
+      },
+    );
+    expect(
+      checkClaimReviewPolicy("disputed", [s1, s1SameSource], [s1, s1SameSource], noConfirmations),
+    ).toEqual({ ok: false, error: "confidence_policy_failed" });
+    expect(checkClaimReviewPolicy("disputed", [s1], [s1], noConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_policy_failed",
+    });
+    expect(checkClaimReviewPolicy("disputed", [s1], [], noConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_requires_evidence",
+    });
+  });
+
+  it("outdated requires explicit game/version change confirmation and existing evidence", () => {
+    expect(checkClaimReviewPolicy("outdated", [s1], [], allConfirmations)).toEqual({ ok: true });
+    expect(checkClaimReviewPolicy("outdated", [s1], [], noConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_policy_failed",
+    });
+    expect(checkClaimReviewPolicy("outdated", [], [], allConfirmations)).toEqual({
+      ok: false,
+      error: "confidence_requires_evidence",
+    });
+  });
+});
+
+describe("parseClaimHistoryQuery (T-203 history pagination unit)", () => {
+  it("uses defaults and parses bounded pagination", () => {
+    expect(defaultClaimHistoryQuery()).toEqual({
+      page: 1,
+      pageSize: CLAIM_HISTORY_DEFAULT_PAGE_SIZE,
+    });
+    expect(parseClaimHistoryQuery({})).toEqual({
+      success: true,
+      data: { page: 1, pageSize: CLAIM_HISTORY_DEFAULT_PAGE_SIZE },
+    });
+    expect(parseClaimHistoryQuery(new URLSearchParams("page=3&pageSize=50"))).toEqual({
+      success: true,
+      data: { page: 3, pageSize: 50 },
+    });
+    expect(
+      parseClaimHistoryQuery({ page: "2", pageSize: String(CLAIM_HISTORY_MAX_PAGE_SIZE) }),
+    ).toEqual({
+      success: true,
+      data: { page: 2, pageSize: CLAIM_HISTORY_MAX_PAGE_SIZE },
+    });
+  });
+
+  it("rejects invalid page and pageSize values", () => {
+    expect(hasIssue(parseClaimHistoryQuery({ page: "0" }), "page", "invalid_page")).toBe(true);
+    expect(hasIssue(parseClaimHistoryQuery({ page: "abc" }), "page", "invalid_page")).toBe(true);
+    expect(
+      hasIssue(parseClaimHistoryQuery({ pageSize: "0" }), "pageSize", "invalid_page_size"),
+    ).toBe(true);
+    expect(
+      hasIssue(
+        parseClaimHistoryQuery({ pageSize: String(CLAIM_HISTORY_MAX_PAGE_SIZE + 1) }),
+        "pageSize",
+        "invalid_page_size",
+      ),
+    ).toBe(true);
   });
 });

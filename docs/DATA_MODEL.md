@@ -251,9 +251,9 @@ MATCH SIMPLE (по умолчанию): при `snapshot_id IS NULL` услов�
 
 - Триггер: только INSERT (исправления — новой строкой).
 
-### `claim_history` (append-only)
+### `claim_history` (append-only; T-203)
 
-`id uuid PK`, `claim_id uuid FK → claims ON DELETE CASCADE NOT NULL`, `old_value jsonb NULL`, `new_value jsonb NULL`, `old_confidence enum NULL`, `new_confidence enum NULL`, `reason text NULL`, `changed_by uuid FK → accounts ON DELETE SET NULL NULL`, `change_event_id uuid FK → change_events ON DELETE SET NULL NULL`, `created_at timestamptz NOT NULL`. Индекс `(claim_id, created_at)`.
+`id uuid PK`, `claim_id uuid FK → claims ON DELETE CASCADE NOT NULL`, `old_value jsonb NULL`, `new_value jsonb NULL`, `old_confidence enum NULL`, `new_confidence enum NULL`, `reason text NULL`, `changed_by uuid FK → accounts ON DELETE SET NULL NULL`, `change_event_id uuid FK → change_events ON DELETE SET NULL NULL`, `created_at timestamptz NOT NULL`. Индекс `(claim_id, created_at)`. Триггер `claim_history_append_only_trg` запрещает UPDATE/DELETE (ошибка `23514`). Записи создаёт только `reviewClaim` (T-203) в одной транзакции с обновлением `claims` и вставкой в `audit_log`: точные old/new `value` и `confidence`, обязательная `reason`, `changed_by` = владелец, `change_event_id` только при реальном событии.
 
 ## 5. Игровые сущности: идентичность + неизменяемые ревизии
 
@@ -765,9 +765,9 @@ ADD CONSTRAINT checklist_items_type_ref_chk CHECK (
 
 ## 11. Аудит, бэкапы, экспорт
 
-### `audit_log` (append-only)
+### `audit_log` (append-only; T-203, миграция `0020_audit_log`)
 
-`id uuid PK`, `actor_account_id uuid FK → accounts ON DELETE SET NULL NULL`, `action text NOT NULL`, `entity_type text NOT NULL`, `entity_id uuid NULL`, `before jsonb NULL`, `after jsonb NULL`, `request_id text NULL`, `created_at timestamptz NOT NULL`. Индекс `(entity_type, entity_id, created_at DESC)`. Триггер: только INSERT.
+`id uuid PK DEFAULT uuidv7()`, `actor_account_id uuid FK → accounts ON DELETE SET NULL NULL`, `action text NOT NULL`, `entity_type text NOT NULL`, `entity_id uuid NULL`, `before jsonb NULL`, `after jsonb NULL`, `request_id text NULL`, `created_at timestamptz NOT NULL`. Индекс `audit_log_entity_created_idx (entity_type, entity_id, created_at DESC NULLS LAST)`. Триггер `audit_log_append_only_trg` (BEFORE UPDATE OR DELETE → `prevent_mutation_append_only()` из `0009`): только INSERT. T-203 пишет `action = claim.reviewed`, `entity_type = claim`, `entity_id = claims.id`, безопасные `before`/`after`, `actor_account_id` = владелец, `request_id` пока `null`.
 
 ### `backup_runs` (T-802, миграция `0017_backup_runs`)
 
@@ -798,3 +798,4 @@ ADD CONSTRAINT checklist_items_type_ref_chk CHECK (
 17. **`reward_items` — двусторонний CHECK (T-608, T-801, миграция `0016_reward_items_type_revision_check`):** `reward_items_reward_type_item_chk` (`0009`: `reward_type <> 'item' OR item_revision_id IS NOT NULL`) и `reward_items_reward_type_non_item_chk` (`0016`: `reward_type = 'item' OR item_revision_id IS NULL`) вместе гарантируют, что `item_revision_id` задан ровно для `reward_type = 'item'` и равен `NULL` для остальных типов; down-SQL удаляет CHECK `0016`. T-307 (`choice_consequence_revisions`): матрица допустимых пар не зафиксирована, строгий CHECK не добавлялся — задача остаётся `todo` до решения владельца/архитектора.
 18. **`backup_runs` (T-802, миграция `0017_backup_runs`):** ENUM `backup_type` (5 значений) и `backup_run_status` (`running`/`ok`/`error`), таблица `backup_runs` с `job_run_id → job_runs ON DELETE SET NULL`, `size_bytes bigint`, `checksum` (SHA-256 артефакта) и индексами `(backup_type, started_at DESC)`, `(status)`; каждый запуск бэкапа/проверки пишет строку `backup_runs`, запуск через очередь дополнительно — `job_runs` (`job_type = 'backup'`). `backup-verify` (`verify_restore`) ищет последний успешный `db_full` и `storage_manifest`, сверяет размер и SHA-256 артефактов, восстанавливает дамп в новую временную БД `stalcraft_restore_<12 hex>` (с проверкой строк/контрольных сумм всех таблиц и счётчиков объектов схемы и обязательным удалением временной БД) и проверяет все копии S3-манифеста. Down-SQL удаляет индексы, таблицу и оба ENUM; `0000–0016` не изменялись.
 19. **Индекс списка `job_runs` (T-804, миграция `0018_job_runs_started_at_id_index`):** `job_runs_started_at_id_idx` на `(started_at DESC, id DESC)` — только аддитивный индекс без изменения таблиц/данных/бизнес-логики; обоснован `EXPLAIN (ANALYZE, BUFFERS)` нагрузочного теста (см. `docs/PERFORMANCE.md`). Карта (`map_*`) в T-804 не индексировалась: schema-level бенчмарк эталонного SQL уложился в бюджет без новых индексов. Down-SQL: `DROP INDEX IF EXISTS "job_runs_started_at_id_idx"`; `0000–0017` не изменялись.
+20. **`audit_log` (T-203, миграция `0020_audit_log`):** таблица `audit_log` (`id uuid PK DEFAULT uuidv7()`, `actor_account_id uuid NULL FK → accounts ON DELETE SET NULL`, `action`, `entity_type`, `entity_id uuid NULL`, `before jsonb NULL`, `after jsonb NULL`, `request_id text NULL`, `created_at timestamptz NOT NULL`), индекс `audit_log_entity_created_idx (entity_type, entity_id, created_at DESC NULLS LAST)`, append-only триггер `audit_log_append_only_trg` (переиспользует `prevent_mutation_append_only()` из `0009`; UPDATE/DELETE → `23514`). Down-SQL `drizzle/down/0020_audit_log.down.sql` удаляет триггер и таблицу, функция `0009` сохраняется; `0000–0019` не изменялись. `EXPECTED_TABLE_COUNT` = 68, `EXPECTED_MIGRATION_COUNT` = 21.

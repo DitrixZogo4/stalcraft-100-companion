@@ -72,6 +72,20 @@ export default async function HomePage() {
       </section>
 
       <section className="info-card">
+        <h2>Административное ревью утверждений</h2>
+        <p>
+          Приватный разбор утверждений (claims): доказательства из claim_sources, текущий статус
+          достоверности, отдельный флаг needs_review, решение владельца с обязательной причиной и
+          неизменяемая история решений в claim_history и audit_log.
+        </p>
+        <p>
+          <Link className="button-link" href="/claims">
+            Открыть ревью утверждений
+          </Link>
+        </p>
+      </section>
+
+      <section className="info-card">
         <h2>Владелец</h2>
         <p>
           Вы вошли как {session.account.displayName} ({session.account.email}).

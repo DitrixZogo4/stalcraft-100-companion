@@ -84,6 +84,7 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tables).toContain("impact_items");
     expect(tables).toContain("impact_item_review_items");
     expect(tables).toContain("backup_runs");
+    expect(tables).toContain("audit_log");
 
     const enumCount = await client.pool.query<{ count: string }>(
       "select count(*)::text as count from pg_type t join pg_namespace n on n.oid = t.typnamespace where n.nspname = 'public' and t.typtype = 'e'",
@@ -375,6 +376,90 @@ describe("migrations against real PostgreSQL 18", () => {
     );
   });
 
+  it("creates append-only audit_log with account FK, entity index and the shared append-only trigger", async () => {
+    const columns = await client.pool.query<{
+      column_name: string;
+      data_type: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(
+      `select column_name, data_type, is_nullable, column_default
+         from information_schema.columns
+        where table_schema = 'public' and table_name = 'audit_log'
+        order by ordinal_position`,
+    );
+    expect(columns.rows.map((row) => row.column_name)).toEqual([
+      "id",
+      "actor_account_id",
+      "action",
+      "entity_type",
+      "entity_id",
+      "before",
+      "after",
+      "request_id",
+      "created_at",
+    ]);
+    const byName = new Map(columns.rows.map((row) => [row.column_name, row]));
+    expect(byName.get("id")?.data_type).toBe("uuid");
+    expect(byName.get("id")?.column_default).toMatch(/uuidv7\(\)/);
+    expect(byName.get("actor_account_id")?.is_nullable).toBe("YES");
+    expect(byName.get("action")?.is_nullable).toBe("NO");
+    expect(byName.get("entity_type")?.is_nullable).toBe("NO");
+    expect(byName.get("entity_id")?.is_nullable).toBe("YES");
+    expect(byName.get("before")?.data_type).toBe("jsonb");
+    expect(byName.get("after")?.data_type).toBe("jsonb");
+    expect(byName.get("request_id")?.is_nullable).toBe("YES");
+    expect(byName.get("created_at")?.is_nullable).toBe("NO");
+
+    const fk = await client.pool.query<{ confrelid: string; confdeltype: string }>(
+      `select confrel.relname as confrelid, con.confdeltype::text as confdeltype
+         from pg_constraint con
+         join pg_class rel on rel.oid = con.conrelid
+         join pg_class confrel on confrel.oid = con.confrelid
+         join pg_namespace n on n.oid = rel.relnamespace
+        where n.nspname = 'public' and rel.relname = 'audit_log' and con.contype = 'f'`,
+    );
+    expect(fk.rows).toEqual([{ confrelid: "accounts", confdeltype: "n" }]);
+
+    const indexNames = await client.pool.query<{ indexname: string }>(
+      "select indexname from pg_indexes where schemaname = 'public' and tablename = 'audit_log'",
+    );
+    expect(indexNames.rows.map((row) => row.indexname).sort()).toEqual(
+      ["audit_log_pkey", "audit_log_entity_created_idx"].sort(),
+    );
+    const indexDef = await client.pool.query<{ indexdef: string }>(
+      "select indexdef from pg_indexes where schemaname = 'public' and indexname = 'audit_log_entity_created_idx'",
+    );
+    expect(indexDef.rows[0]?.indexdef).toMatch(/\(entity_type, entity_id, created_at DESC/);
+
+    expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(1);
+    // The append-only checks run in rolled-back transactions so the audit_log
+    // table stays empty for the seed/data assertions below.
+    for (const statement of [
+      "update audit_log set action = 'fixture.changed' where id = $1",
+      "delete from audit_log where id = $1",
+    ]) {
+      const conn = await client.pool.connect();
+      try {
+        await conn.query("begin");
+        const inserted = await conn.query<{ id: string }>(
+          `insert into audit_log (action, entity_type, entity_id, before, after, request_id, created_at)
+           values ('fixture.action', 'claim', gen_random_uuid(), '{"fixture":true}'::jsonb,
+                   '{"fixture":true}'::jsonb, null, now())
+           returning id`,
+        );
+        expect(inserted.rows).toHaveLength(1);
+        await expect(conn.query(statement, [inserted.rows[0]!.id])).rejects.toMatchObject({
+          code: "23514",
+        });
+      } finally {
+        await conn.query("rollback").catch(() => {});
+        conn.release();
+      }
+    }
+    expect(await countRows(client, "audit_log")).toBe(0);
+  });
+
   it("creates every table with a single-column uuid primary key `id`", async () => {
     const result = await client.pool.query<{
       table_name: string;
@@ -556,21 +641,24 @@ describe("migrations against real PostgreSQL 18", () => {
     ).not.toThrow();
   });
 
-  it("rolls back the last four migrations and re-applies them", async () => {
-    const partial = await rollbackMigrations(client, { steps: 4 });
+  it("rolls back the last five migrations and re-applies them", async () => {
+    const partial = await rollbackMigrations(client, { steps: 5 });
     expect(partial.rolledBack).toEqual([
+      "0020_audit_log",
       "0019_sources_no_physical_delete",
       "0018_job_runs_started_at_id_index",
       "0017_backup_runs",
       "0016_reward_items_type_revision_check",
     ]);
-    expect(partial.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 4);
-    expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 4);
+    expect(partial.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 5);
+    expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 5);
     expect(await countRows(client, "sources")).toBe(1);
     // 0009 (triggers), 0010 (seed row), 0013 (idempotency_key) and 0015
-    // (impact tables) are still applied; 0019 (no-delete/no-truncate/seed-config
-    // triggers), 0018 (index), 0017 (backup_runs) and 0016 (CHECK) were rolled back.
+    // (impact tables) are still applied; 0020 (audit_log), 0019 (no-delete/
+    // no-truncate/seed-config triggers), 0018 (index), 0017 (backup_runs) and
+    // 0016 (CHECK) were rolled back.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
+    expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(0);
     expect(await countTriggers(client, "sources_no_delete_trg")).toBe(0);
     expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(0);
     expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(0);
@@ -589,7 +677,8 @@ describe("migrations against real PostgreSQL 18", () => {
       client.pool.query("delete from sources where code = 'manual_owner_observation'"),
     ).rejects.toMatchObject({ code: "23514" });
     const tablesAfterPartial = await getPublicTableNames(client);
-    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 1);
+    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 2);
+    expect(tablesAfterPartial).not.toContain("audit_log");
     expect(tablesAfterPartial).toContain("auth_login_attempts");
     expect(tablesAfterPartial).toContain("job_runs");
     expect(tablesAfterPartial).toContain("monitor_jobs");
@@ -646,6 +735,7 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
     expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);
     expect(await countTriggers(client, "source_snapshots_append_only_trg")).toBe(1);
+    expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(1);
     const functions0019AfterReapply = await client.pool.query<{ proname: string }>(
       "select proname from pg_proc where proname in ('prevent_source_delete', 'prevent_source_truncate', 'protect_manual_owner_source_config') order by proname",
     );
@@ -666,6 +756,7 @@ describe("migrations against real PostgreSQL 18", () => {
       ),
     ).rejects.toMatchObject({ code: "23514" });
     const tablesReapplied = await getPublicTableNames(client);
+    expect(tablesReapplied).toContain("audit_log");
     expect(tablesReapplied).toContain("auth_login_attempts");
     expect(tablesReapplied).toContain("job_runs");
     expect(tablesReapplied).toContain("monitor_jobs");
@@ -710,16 +801,17 @@ describe("migrations against real PostgreSQL 18", () => {
   it("fully rolls back all migrations, removes all objects, and re-applies cleanly", async () => {
     const full = await rollbackMigrations(client);
     expect(full.rolledBack).toHaveLength(EXPECTED_MIGRATION_COUNT);
-    expect(full.rolledBack[0]).toBe("0019_sources_no_physical_delete");
-    expect(full.rolledBack[1]).toBe("0018_job_runs_started_at_id_index");
-    expect(full.rolledBack[2]).toBe("0017_backup_runs");
-    expect(full.rolledBack[3]).toBe("0016_reward_items_type_revision_check");
-    expect(full.rolledBack[4]).toBe("0015_impact_analysis");
-    expect(full.rolledBack[5]).toBe("0014_review_items");
-    expect(full.rolledBack[6]).toBe("0013_source_snapshot_idempotency");
-    expect(full.rolledBack[7]).toBe("0012_job_runs_monitor_jobs");
-    expect(full.rolledBack[8]).toBe("0011_auth_rate_limits");
-    expect(full.rolledBack[9]).toBe("0010_seed_manual_owner_observation");
+    expect(full.rolledBack[0]).toBe("0020_audit_log");
+    expect(full.rolledBack[1]).toBe("0019_sources_no_physical_delete");
+    expect(full.rolledBack[2]).toBe("0018_job_runs_started_at_id_index");
+    expect(full.rolledBack[3]).toBe("0017_backup_runs");
+    expect(full.rolledBack[4]).toBe("0016_reward_items_type_revision_check");
+    expect(full.rolledBack[5]).toBe("0015_impact_analysis");
+    expect(full.rolledBack[6]).toBe("0014_review_items");
+    expect(full.rolledBack[7]).toBe("0013_source_snapshot_idempotency");
+    expect(full.rolledBack[8]).toBe("0012_job_runs_monitor_jobs");
+    expect(full.rolledBack[9]).toBe("0011_auth_rate_limits");
+    expect(full.rolledBack[10]).toBe("0010_seed_manual_owner_observation");
     expect(full.rolledBack.at(-1)).toBe("0000_extensions_and_enums");
     expect(full.remainingApplied).toBe(0);
     expect(await countAppliedMigrations(client)).toBe(0);
@@ -743,6 +835,7 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
     expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);
     expect(await countTriggers(client, "source_snapshots_append_only_trg")).toBe(1);
+    expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(1);
   });
 
   describe("rollback atomicity, connection handling and journal mapping", () => {
@@ -803,13 +896,15 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(result.rolledBack).toEqual([latestTag]);
         expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
 
-        // After COMMIT only the 0019 no-delete trigger/function is gone while
-        // 0018 (index), 0017 (backup_runs), 0016 (CHECK), 0015 (impact tables)
-        // and 0014 (review_items) stay applied. `_rollback_probe` is a
-        // test-local table, so the table count equals EXPECTED_TABLE_COUNT plus
-        // the probe table.
+        // After COMMIT only migration 0020 is rolled back: audit_log (and its
+        // append-only trigger) is gone while 0019 (no-delete/no-truncate/seed
+        // config triggers), 0018 (index), 0017 (backup_runs), 0016 (CHECK),
+        // 0015 (impact tables) and 0014 (review_items) stay applied.
+        // `_rollback_probe` is a test-local table, so the table count equals
+        // EXPECTED_TABLE_COUNT (audit_log removed, probe added).
         const tablesAfterSingleRollback = await getPublicTableNames(client);
-        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT + 1);
+        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT);
+        expect(tablesAfterSingleRollback).not.toContain("audit_log");
         expect(tablesAfterSingleRollback).toContain("backup_runs");
         expect(tablesAfterSingleRollback).toContain("impact_analyses");
         expect(tablesAfterSingleRollback).toContain("impact_items");
@@ -819,15 +914,20 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(tablesAfterSingleRollback).toContain("job_runs");
         expect(tablesAfterSingleRollback).toContain("monitor_jobs");
         expect(tablesAfterSingleRollback).toContain("auth_login_attempts");
-        expect(await countTriggers(client, "sources_no_delete_trg")).toBe(0);
-        expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(0);
-        expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(0);
+        expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(0);
+        expect(await countTriggers(client, "sources_no_delete_trg")).toBe(1);
+        expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
+        expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);
         expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
         const functions0019AfterSingleRollback = await client.pool.query<{ proname: string }>(
           "select proname from pg_proc where proname in ('prevent_source_delete', 'prevent_source_truncate', 'protect_manual_owner_source_config') order by proname",
         );
-        expect(functions0019AfterSingleRollback.rows).toEqual([]);
-        // 0009 still protects the seed after 0019 is rolled back.
+        expect(functions0019AfterSingleRollback.rows.map((row) => row.proname)).toEqual([
+          "prevent_source_delete",
+          "prevent_source_truncate",
+          "protect_manual_owner_source_config",
+        ]);
+        // 0009 still protects the seed; 0019 protections remain applied.
         await expect(
           client.pool.query(
             "update sources set is_active = false where code = 'manual_owner_observation'",
@@ -836,7 +936,7 @@ describe("migrations against real PostgreSQL 18", () => {
         const noDeleteFunctionAfterSingleRollback = await client.pool.query<{ proname: string }>(
           "select proname from pg_proc where proname = 'prevent_source_delete'",
         );
-        expect(noDeleteFunctionAfterSingleRollback.rows).toHaveLength(0);
+        expect(noDeleteFunctionAfterSingleRollback.rows).toHaveLength(1);
         const indexAfterSingleRollback = await client.pool.query<{ indexname: string }>(
           "select indexname from pg_indexes where schemaname = 'public' and indexname = 'job_runs_started_at_id_idx'",
         );
@@ -896,6 +996,7 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
         const tablesAfterReapply = await getPublicTableNames(client);
         expect(tablesAfterReapply).toHaveLength(EXPECTED_TABLE_COUNT);
+        expect(tablesAfterReapply).toContain("audit_log");
         expect(tablesAfterReapply).toContain("review_items");
         expect(tablesAfterReapply).toContain("impact_analyses");
         expect(tablesAfterReapply).toContain("impact_items");
@@ -908,6 +1009,7 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);
         expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
         expect(await countTriggers(client, "source_snapshots_append_only_trg")).toBe(1);
+        expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(1);
         const functions0019AfterSingleReapply = await client.pool.query<{ proname: string }>(
           "select proname from pg_proc where proname in ('prevent_source_delete', 'prevent_source_truncate', 'protect_manual_owner_source_config') order by proname",
         );
