@@ -1176,6 +1176,93 @@ body {
   align-items: center;
 }
 
+.imports-format-card {
+  margin-bottom: 1rem;
+}
+
+.imports-format-card code {
+  overflow-wrap: anywhere;
+}
+
+.imports-form .form-actions {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.form-label {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #d7e0ea;
+}
+
+.imports-summary {
+  margin-bottom: 1rem;
+}
+
+.imports-totals {
+  margin: 0;
+  font-weight: 600;
+  color: #e6edf3;
+}
+
+.imports-total-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  gap: 0.6rem;
+  margin: 0.75rem 0 0;
+}
+
+.imports-total-grid div {
+  padding: 0.55rem 0.75rem;
+  border: 1px solid #1f2a37;
+  border-radius: 0.5rem;
+  background: #0f151d;
+}
+
+.imports-total-grid dt {
+  font-size: 0.78rem;
+  color: #8a9bab;
+}
+
+.imports-total-grid dd {
+  margin: 0.15rem 0 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #e6edf3;
+}
+
+.imports-table td {
+  vertical-align: top;
+}
+
+.import-row-issues {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0;
+  padding-left: 1rem;
+  font-size: 0.85rem;
+  color: #fca5a5;
+  overflow-wrap: anywhere;
+}
+
+.imports-error-list {
+  margin-top: 1rem;
+}
+
+.imports-error-list h3 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.imports-issues {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: #fca5a5;
+}
+
 @media (max-width: 640px) {
   .form-field-wide {
     grid-column: auto;

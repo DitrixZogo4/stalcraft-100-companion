@@ -86,6 +86,20 @@ export default async function HomePage() {
       </section>
 
       <section className="info-card">
+        <h2>Импорт утверждений (JSON/YAML)</h2>
+        <p>
+          Приватный импорт структурированных файлов JSON или YAML с утверждениями и
+          доказательствами: Preview без записи в базу, построчная валидация, отчёт по каждой записи
+          и отдельное применение валидных записей в статусе unconfirmed.
+        </p>
+        <p>
+          <Link className="button-link" href="/imports">
+            Открыть импорт утверждений
+          </Link>
+        </p>
+      </section>
+
+      <section className="info-card">
         <h2>Владелец</h2>
         <p>
           Вы вошли как {session.account.displayName} ({session.account.email}).
