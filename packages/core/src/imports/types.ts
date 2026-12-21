@@ -58,8 +58,8 @@ export interface ClaimImportIssue {
   readonly message: string;
 }
 
-/** File-level failure codes: `file_too_large` maps to HTTP 413. */
-export type ClaimImportFileErrorCode = "invalid_file" | "file_too_large";
+/** File-level failure codes: `file_too_large` maps to HTTP 413, `idempotency_conflict` to 409. */
+export type ClaimImportFileErrorCode = "invalid_file" | "file_too_large" | "idempotency_conflict";
 
 /** Validated import document (records are validated independently later). */
 export interface ClaimImportDocument {
@@ -68,10 +68,24 @@ export interface ClaimImportDocument {
   readonly records: readonly unknown[];
 }
 
-/** Request wrapper accepted by the preview/apply API endpoints. */
+/** Request wrapper accepted by the preview API endpoint. */
 export interface ClaimImportRequest {
   readonly format: ClaimImportFormat;
   readonly content: string;
+}
+
+/** Request wrapper accepted by the apply API endpoint (with idempotency key). */
+export interface ClaimImportApplyRequest extends ClaimImportRequest {
+  readonly idempotencyKey: string;
+}
+
+/**
+ * Server-side idempotency options for one Apply intent. The key is scoped to
+ * the owner account and bound to the SHA-256 digest of `format` + file text.
+ */
+export interface ClaimImportApplyOptions {
+  readonly accountId: string;
+  readonly idempotencyKey: string;
 }
 
 /** Result of validating one record; `claim` is set only when `issues` is empty. */

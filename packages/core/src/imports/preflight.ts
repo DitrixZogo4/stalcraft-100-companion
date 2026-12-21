@@ -13,6 +13,12 @@ import { MANUAL_OWNER_OBSERVATION_CODE, MANUAL_OWNER_OBSERVATION_URL } from "../
 import type { ClaimImportIssue } from "./types.ts";
 
 /**
+ * Minimal query executor accepted by the read-only preflight checks: either
+ * the shared pool (Preview) or the dedicated apply connection.
+ */
+export type ClaimImportQueryExecutor = Pick<DbClient["pool"], "query">;
+
+/**
  * Whitelisted mapping from the 12 typed subject references to their revision
  * tables. Table names are never derived from user input.
  */
@@ -38,11 +44,11 @@ export const CLAIM_IMPORT_SUBJECT_TABLES: Readonly<Record<ClaimSubjectType, stri
  * activated (historical evidence stays valid, same rule as `createClaim`).
  */
 export async function checkClaimImportRecordReferences(
-  client: DbClient,
+  executor: ClaimImportQueryExecutor,
   claim: ClaimCreateInput,
 ): Promise<readonly ClaimImportIssue[]> {
   const issues: ClaimImportIssue[] = [];
-  const pool = client.pool;
+  const pool = executor;
 
   const uniqueSourceIds = [...new Set(claim.evidence.map((item) => item.sourceId))];
   const sourceRows =

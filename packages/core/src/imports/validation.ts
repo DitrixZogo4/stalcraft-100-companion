@@ -17,6 +17,7 @@ import {
   CLAIM_IMPORT_RECORD_KEYS,
   CLAIM_IMPORT_ROOT_KEYS,
   CLAIM_IMPORT_SCHEMA_VERSION,
+  type ClaimImportApplyRequest,
   type ClaimImportDocumentResult,
   type ClaimImportFormat,
   type ClaimImportIssue,
@@ -381,22 +382,31 @@ export function validateClaimImportRecords(
   return rawRecords.map((raw, index) => validateClaimImportRecord(raw, index + 1));
 }
 
+const IDEMPOTENCY_KEY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
- * Validates the JSON request wrapper `{ format, content }` of the preview and
- * apply endpoints. Unknown wrapper fields are rejected instead of ignored.
+ * True for a canonical UUID string usable as an Apply idempotency key. The
+ * client generates one random UUID per Apply intent; the server scopes it to
+ * the owner account and binds it to the request digest.
  */
-export function parseClaimImportRequestInput(
+export function isClaimImportIdempotencyKey(value: unknown): value is string {
+  return typeof value === "string" && IDEMPOTENCY_KEY_PATTERN.test(value);
+}
+
+function parseRequestWrapper(
   raw: unknown,
-): ClaimImportValidationResult<ClaimImportRequest> {
+  allowedKeys: ReadonlySet<string>,
+): { issues: ClaimImportIssue[]; format: ClaimImportFormat; content: string } {
   if (!isPlainObject(raw)) {
     return {
-      success: false,
       issues: [{ path: "", code: "invalid_body", message: "Request body must be a JSON object." }],
+      format: "json",
+      content: "",
     };
   }
   const issues: ClaimImportIssue[] = [];
   for (const key of Object.keys(raw)) {
-    if (key !== "format" && key !== "content") {
+    if (!allowedKeys.has(key)) {
       issues.push({
         path: safeFieldName(key),
         code: "unknown_field",
@@ -420,12 +430,55 @@ export function parseClaimImportRequestInput(
       message: "content must be a string containing the import file text.",
     });
   }
+  return {
+    issues,
+    format: typeof format === "string" ? (format as ClaimImportFormat) : "json",
+    content: typeof content === "string" ? content : "",
+  };
+}
+
+/**
+ * Validates the JSON request wrapper `{ format, content }` of the preview
+ * endpoint. Unknown wrapper fields are rejected instead of ignored.
+ */
+export function parseClaimImportRequestInput(
+  raw: unknown,
+): ClaimImportValidationResult<ClaimImportRequest> {
+  const parsed = parseRequestWrapper(raw, new Set(["format", "content"]));
+  if (parsed.issues.length > 0) {
+    return { success: false, issues: dedupeIssues(parsed.issues) };
+  }
+  return { success: true, data: { format: parsed.format, content: parsed.content } };
+}
+
+/**
+ * Validates the JSON request wrapper `{ format, content, idempotencyKey }` of
+ * the apply endpoint. `idempotencyKey` must be a UUID string; it is normalized
+ * to lowercase before use.
+ */
+export function parseClaimImportApplyRequestInput(
+  raw: unknown,
+): ClaimImportValidationResult<ClaimImportApplyRequest> {
+  const parsed = parseRequestWrapper(raw, new Set(["format", "content", "idempotencyKey"]));
+  const issues = [...parsed.issues];
+  const idempotencyKey = isPlainObject(raw) ? raw.idempotencyKey : undefined;
+  if (!isClaimImportIdempotencyKey(idempotencyKey)) {
+    issues.push({
+      path: "idempotencyKey",
+      code: "invalid_idempotency_key",
+      message: "idempotencyKey must be a UUID string that identifies one apply operation.",
+    });
+  }
   if (issues.length > 0) {
     return { success: false, issues: dedupeIssues(issues) };
   }
   return {
     success: true,
-    data: { format: format as ClaimImportFormat, content: content as string },
+    data: {
+      format: parsed.format,
+      content: parsed.content,
+      idempotencyKey: (idempotencyKey as string).toLowerCase(),
+    },
   };
 }
 

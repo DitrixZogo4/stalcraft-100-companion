@@ -387,10 +387,89 @@ const INSERT_EVIDENCE_SQL = `
 `;
 
 /**
+ * Creates a claim and all its evidence on an already-open transaction owned
+ * by the caller (`BEGIN` must have been executed on `conn`; the caller also
+ * performs `COMMIT`/`ROLLBACK`). The claim detail is read back **before**
+ * returning, while the transaction is still open, so the caller can decide to
+ * commit only after a successful readback and the claim id returned is always
+ * the id of the row that is about to be committed.
+ *
+ * Domain failures are returned as `{ ok: false, error }` without throwing;
+ * unexpected database/infrastructure errors are thrown to the caller, which
+ * must roll back. `createClaim` wraps this helper in its own transaction and
+ * `applyClaimsImport` uses it to store the claim and the idempotent import
+ * journal row in one transaction.
+ */
+export async function createClaimInTransaction(
+  conn: PgPoolClient,
+  input: ClaimCreateInput,
+): Promise<ClaimMutationResult> {
+  const createConfidence = checkClaimCreateConfidence(input.confidence);
+  if (!createConfidence.ok) {
+    return { ok: false, error: createConfidence.error };
+  }
+  const prepared = await prepareEvidence(conn, input.evidence);
+  if (!prepared.ok) {
+    return { ok: false, error: prepared.error ?? "source_not_found" };
+  }
+  const policy: ClaimConfidencePolicyResult = checkClaimConfidencePolicy(
+    input.confidence,
+    prepared.sources,
+  );
+  if (!policy.ok) {
+    return { ok: false, error: policy.error };
+  }
+
+  const column = claimSubjectColumn(input.subject.type);
+  const inserted = await conn.query<{ id: string }>(
+    `insert into claims (claim_key, value, confidence, notes, ${column}, created_at, updated_at)
+     values ($1, $2::jsonb, $3::confidence, $4, $5, now(), now())
+     returning id`,
+    [
+      input.claimKey,
+      JSON.stringify(input.value),
+      input.confidence,
+      input.notes,
+      input.subject.revisionId,
+    ],
+  );
+  const claimId = inserted.rows[0]?.id;
+  if (!claimId) {
+    throw new Error("Claim insert returned no row.");
+  }
+
+  const seenFallback = new Date().toISOString();
+  for (const evidence of prepared.rows) {
+    await conn.query(INSERT_EVIDENCE_SQL, [
+      claimId,
+      evidence.sourceId,
+      evidence.snapshotId,
+      evidence.url,
+      evidence.quote,
+      evidence.locator,
+      evidence.seenAt ?? seenFallback,
+    ]);
+  }
+
+  // Readback happens before COMMIT: if it fails, the caller rolls the whole
+  // transaction back and nothing is persisted. After a successful COMMIT no
+  // further database call is needed to build the result, so a committed claim
+  // can never be reported as failed.
+  const claim = await readClaimDetail(conn, claimId);
+  if (!claim) {
+    throw new Error("Created claim could not be read back.");
+  }
+  return { ok: true, claim };
+}
+
+/**
  * Creates a claim and all its evidence atomically in one transaction. The
  * deferred evidence trigger from 0009 is checked at COMMIT, so the claim, its
  * evidence rows and the confidence value are only visible after a successful
- * commit; any failure rolls the whole operation back.
+ * commit; any failure rolls the whole operation back. The claim detail is
+ * read back inside the open transaction before COMMIT: if the readback fails
+ * the transaction is rolled back, and after a successful COMMIT the already
+ * read detail is returned without any further database call.
  *
  * T-202 fail-closed policy: only `unconfirmed` claims may be created. Any
  * other confidence value is rejected with `confidence_review_required` before
@@ -409,59 +488,14 @@ export async function createClaim(
   let committed = false;
   try {
     await conn.query("begin");
-    const prepared = await prepareEvidence(conn, input.evidence);
-    if (!prepared.ok) {
+    const result = await createClaimInTransaction(conn, input);
+    if (!result.ok) {
       await conn.query("rollback");
-      return { ok: false, error: prepared.error ?? "source_not_found" };
+      return result;
     }
-    const policy: ClaimConfidencePolicyResult = checkClaimConfidencePolicy(
-      input.confidence,
-      prepared.sources,
-    );
-    if (!policy.ok) {
-      await conn.query("rollback");
-      return { ok: false, error: policy.error };
-    }
-
-    const column = claimSubjectColumn(input.subject.type);
-    const inserted = await conn.query<{ id: string }>(
-      `insert into claims (claim_key, value, confidence, notes, ${column}, created_at, updated_at)
-       values ($1, $2::jsonb, $3::confidence, $4, $5, now(), now())
-       returning id`,
-      [
-        input.claimKey,
-        JSON.stringify(input.value),
-        input.confidence,
-        input.notes,
-        input.subject.revisionId,
-      ],
-    );
-    const claimId = inserted.rows[0]?.id;
-    if (!claimId) {
-      throw new Error("Claim insert returned no row.");
-    }
-
-    const seenFallback = new Date().toISOString();
-    for (const evidence of prepared.rows) {
-      await conn.query(INSERT_EVIDENCE_SQL, [
-        claimId,
-        evidence.sourceId,
-        evidence.snapshotId,
-        evidence.url,
-        evidence.quote,
-        evidence.locator,
-        evidence.seenAt ?? seenFallback,
-      ]);
-    }
-
     await conn.query("commit");
     committed = true;
-
-    const claim = await readClaimDetail(conn, claimId);
-    if (!claim) {
-      throw new Error("Created claim could not be read back.");
-    }
-    return { ok: true, claim };
+    return result;
   } catch (error) {
     if (!committed) {
       await conn.query("rollback").catch(() => {});
@@ -548,13 +582,16 @@ export async function addClaimEvidence(
       row.seenAt ?? new Date().toISOString(),
     ]);
 
-    await conn.query("commit");
-    committed = true;
-
+    // Readback before COMMIT: a failed readback rolls the append back, and
+    // after a successful COMMIT no further database call can turn the result
+    // into an error.
     const claim = await readClaimDetail(conn, claimId);
     if (!claim) {
       throw new Error("Updated claim could not be read back.");
     }
+
+    await conn.query("commit");
+    committed = true;
     return { ok: true, claim };
   } catch (error) {
     if (!committed) {
