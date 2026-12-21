@@ -85,6 +85,8 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tables).toContain("impact_item_review_items");
     expect(tables).toContain("backup_runs");
     expect(tables).toContain("audit_log");
+    expect(tables).toContain("claim_import_operations");
+    expect(tables).toContain("claim_import_operation_rows");
 
     const enumCount = await client.pool.query<{ count: string }>(
       "select count(*)::text as count from pg_type t join pg_namespace n on n.oid = t.typnamespace where n.nspname = 'public' and t.typtype = 'e'",
@@ -460,6 +462,211 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(await countRows(client, "audit_log")).toBe(0);
   });
 
+  it("creates claim import idempotency tables with FKs, indexes and CHECK constraints", async () => {
+    const operationColumns = await client.pool.query<{
+      column_name: string;
+      data_type: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(
+      `select column_name, data_type, is_nullable, column_default
+         from information_schema.columns
+        where table_schema = 'public' and table_name = 'claim_import_operations'
+        order by ordinal_position`,
+    );
+    expect(operationColumns.rows.map((row) => row.column_name)).toEqual([
+      "id",
+      "account_id",
+      "idempotency_key",
+      "request_digest",
+      "format",
+      "status",
+      "report",
+      "created_at",
+      "updated_at",
+      "completed_at",
+    ]);
+    const operationByName = new Map(operationColumns.rows.map((row) => [row.column_name, row]));
+    expect(operationByName.get("id")?.column_default).toMatch(/uuidv7\(\)/);
+    expect(operationByName.get("idempotency_key")?.data_type).toBe("uuid");
+    expect(operationByName.get("idempotency_key")?.is_nullable).toBe("NO");
+    expect(operationByName.get("request_digest")?.is_nullable).toBe("NO");
+    expect(operationByName.get("format")?.is_nullable).toBe("NO");
+    expect(operationByName.get("status")?.column_default).toContain("in_progress");
+    expect(operationByName.get("report")?.data_type).toBe("jsonb");
+    expect(operationByName.get("report")?.is_nullable).toBe("YES");
+
+    const rowColumns = await client.pool.query<{
+      column_name: string;
+      data_type: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(
+      `select column_name, data_type, is_nullable, column_default
+         from information_schema.columns
+        where table_schema = 'public' and table_name = 'claim_import_operation_rows'
+        order by ordinal_position`,
+    );
+    expect(rowColumns.rows.map((row) => row.column_name)).toEqual([
+      "id",
+      "operation_id",
+      "row_number",
+      "claim_key",
+      "status",
+      "claim_id",
+      "issues",
+      "created_at",
+    ]);
+    const rowByName = new Map(rowColumns.rows.map((row) => [row.column_name, row]));
+    expect(rowByName.get("row_number")?.data_type).toBe("integer");
+    expect(rowByName.get("row_number")?.is_nullable).toBe("NO");
+    expect(rowByName.get("claim_id")?.is_nullable).toBe("YES");
+    expect(rowByName.get("issues")?.data_type).toBe("jsonb");
+    expect(rowByName.get("issues")?.column_default).toContain("'[]'::jsonb");
+
+    const fks = await client.pool.query<{
+      table_name: string;
+      confrelid: string;
+      confdeltype: string;
+    }>(
+      `select rel.relname as table_name, confrel.relname as confrelid, con.confdeltype::text as confdeltype
+         from pg_constraint con
+         join pg_class rel on rel.oid = con.conrelid
+         join pg_class confrel on confrel.oid = con.confrelid
+         join pg_namespace n on n.oid = rel.relnamespace
+        where n.nspname = 'public'
+          and rel.relname in ('claim_import_operations', 'claim_import_operation_rows')
+          and con.contype = 'f'
+        order by rel.relname, confrel.relname`,
+    );
+    expect(fks.rows).toEqual([
+      {
+        table_name: "claim_import_operation_rows",
+        confrelid: "claim_import_operations",
+        confdeltype: "c",
+      },
+      { table_name: "claim_import_operation_rows", confrelid: "claims", confdeltype: "n" },
+      { table_name: "claim_import_operations", confrelid: "accounts", confdeltype: "c" },
+    ]);
+
+    const operationIndexes = await client.pool.query<{ indexname: string }>(
+      "select indexname from pg_indexes where schemaname = 'public' and tablename = 'claim_import_operations'",
+    );
+    expect(operationIndexes.rows.map((row) => row.indexname).sort()).toEqual(
+      [
+        "claim_import_operations_pkey",
+        "claim_import_operations_account_key_uq",
+        "claim_import_operations_account_created_idx",
+      ].sort(),
+    );
+    const uniqueKeyIndex = await client.pool.query<{ indexdef: string }>(
+      "select indexdef from pg_indexes where schemaname = 'public' and indexname = 'claim_import_operations_account_key_uq'",
+    );
+    expect(uniqueKeyIndex.rows[0]?.indexdef).toMatch(
+      /UNIQUE INDEX .* \(account_id, idempotency_key\)/,
+    );
+
+    const rowIndexes = await client.pool.query<{ indexname: string }>(
+      "select indexname from pg_indexes where schemaname = 'public' and tablename = 'claim_import_operation_rows'",
+    );
+    expect(rowIndexes.rows.map((row) => row.indexname).sort()).toEqual(
+      [
+        "claim_import_operation_rows_pkey",
+        "claim_import_operation_rows_operation_row_uq",
+        "claim_import_operation_rows_claim_idx",
+      ].sort(),
+    );
+
+    const checks = await client.pool.query<{ conname: string }>(
+      `select con.conname
+         from pg_constraint con
+         join pg_class rel on rel.oid = con.conrelid
+         join pg_namespace n on n.oid = rel.relnamespace
+        where n.nspname = 'public'
+          and rel.relname in ('claim_import_operations', 'claim_import_operation_rows')
+          and con.contype = 'c'
+        order by con.conname`,
+    );
+    expect(checks.rows.map((row) => row.conname)).toEqual([
+      "claim_import_operation_rows_row_number_chk",
+      "claim_import_operation_rows_status_chk",
+      "claim_import_operation_rows_success_claim_chk",
+      "claim_import_operations_digest_chk",
+      "claim_import_operations_format_chk",
+      "claim_import_operations_report_chk",
+      "claim_import_operations_status_chk",
+    ]);
+
+    // CHECK constraints are enforced by PostgreSQL itself (rolled-back
+    // transaction so the tables stay empty for later tests).
+    const conn = await client.pool.connect();
+    try {
+      await conn.query("begin");
+      const account = await conn.query<{ id: string }>(
+        `insert into accounts (email, password_hash, display_name, created_at, updated_at)
+         values ('migration-fixture@example.invalid', 'fixture-hash', 'Migration fixture', now(), now())
+         returning id`,
+      );
+      const accountId = account.rows[0]!.id;
+      const digest = "a".repeat(64);
+      const key = "0199f0a0-0000-7000-8000-00000000a101";
+      const inserted = await conn.query<{ id: string }>(
+        `insert into claim_import_operations (account_id, idempotency_key, request_digest, format, status, report)
+         values ($1, $2, $3, 'json', 'in_progress', null)
+         returning id`,
+        [accountId, key, digest],
+      );
+      const operationId = inserted.rows[0]!.id;
+      const expectCheckFailure = async (text: string, params: unknown[], code: string) => {
+        await conn.query("savepoint fixture_sp");
+        await expect(conn.query(text, params)).rejects.toMatchObject({ code });
+        await conn.query("rollback to savepoint fixture_sp");
+      };
+      await expectCheckFailure(
+        `insert into claim_import_operations (account_id, idempotency_key, request_digest, format, status, report)
+         values ($1, $2, $3, 'json', 'in_progress', null)`,
+        [accountId, key, digest],
+        "23505",
+      );
+      await expectCheckFailure(
+        `insert into claim_import_operations (account_id, idempotency_key, request_digest, format, status, report)
+         values ($1, $2, $3, 'json', 'completed', null)`,
+        [accountId, "0199f0a0-0000-7000-8000-00000000a102", digest],
+        "23514",
+      );
+      await expectCheckFailure(
+        `insert into claim_import_operation_rows (operation_id, row_number, status, claim_id)
+         values ($1, 1, 'success', null)`,
+        [operationId],
+        "23514",
+      );
+      await expectCheckFailure(
+        `insert into claim_import_operation_rows (operation_id, row_number, status, claim_id)
+         values ($1, 0, 'failed', null)`,
+        [operationId],
+        "23514",
+      );
+      const failedRow = await conn.query<{ id: string }>(
+        `insert into claim_import_operation_rows (operation_id, row_number, claim_key, status, claim_id, issues)
+         values ($1, 1, 'fixture.row', 'failed', null, '[{"path":"value","code":"invalid_value","message":"fixture"}]'::jsonb)
+         returning id`,
+        [operationId],
+      );
+      await expectCheckFailure(
+        `insert into claim_import_operation_rows (operation_id, row_number, status, claim_id)
+         values ($1, 1, 'failed', null)`,
+        [operationId],
+        "23505",
+      );
+      expect(failedRow.rows).toHaveLength(1);
+    } finally {
+      await conn.query("rollback").catch(() => {});
+      conn.release();
+    }
+    expect(await countRows(client, "claim_import_operations")).toBe(0);
+    expect(await countRows(client, "claim_import_operation_rows")).toBe(0);
+  });
+
   it("creates every table with a single-column uuid primary key `id`", async () => {
     const result = await client.pool.query<{
       table_name: string;
@@ -644,19 +851,20 @@ describe("migrations against real PostgreSQL 18", () => {
   it("rolls back the last five migrations and re-applies them", async () => {
     const partial = await rollbackMigrations(client, { steps: 5 });
     expect(partial.rolledBack).toEqual([
+      "0021_claim_import_operations",
       "0020_audit_log",
       "0019_sources_no_physical_delete",
       "0018_job_runs_started_at_id_index",
       "0017_backup_runs",
-      "0016_reward_items_type_revision_check",
     ]);
     expect(partial.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 5);
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 5);
     expect(await countRows(client, "sources")).toBe(1);
-    // 0009 (triggers), 0010 (seed row), 0013 (idempotency_key) and 0015
-    // (impact tables) are still applied; 0020 (audit_log), 0019 (no-delete/
-    // no-truncate/seed-config triggers), 0018 (index), 0017 (backup_runs) and
-    // 0016 (CHECK) were rolled back.
+    // 0009 (triggers), 0010 (seed row), 0013 (idempotency_key), 0015
+    // (impact tables) and 0016 (reward_items CHECK) are still applied; 0021
+    // (claim import idempotency tables), 0020 (audit_log), 0019 (no-delete/
+    // no-truncate/seed-config triggers), 0018 (index) and 0017 (backup_runs)
+    // were rolled back.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
     expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(0);
     expect(await countTriggers(client, "sources_no_delete_trg")).toBe(0);
@@ -677,7 +885,9 @@ describe("migrations against real PostgreSQL 18", () => {
       client.pool.query("delete from sources where code = 'manual_owner_observation'"),
     ).rejects.toMatchObject({ code: "23514" });
     const tablesAfterPartial = await getPublicTableNames(client);
-    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 2);
+    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 4);
+    expect(tablesAfterPartial).not.toContain("claim_import_operations");
+    expect(tablesAfterPartial).not.toContain("claim_import_operation_rows");
     expect(tablesAfterPartial).not.toContain("audit_log");
     expect(tablesAfterPartial).toContain("auth_login_attempts");
     expect(tablesAfterPartial).toContain("job_runs");
@@ -725,7 +935,11 @@ describe("migrations against real PostgreSQL 18", () => {
         where n.nspname = 'public' and rel.relname = 'reward_items'
           and con.conname = 'reward_items_reward_type_non_item_chk'`,
     );
-    expect(nonItemCheckAfterPartial.rows).toHaveLength(0);
+    // 0016 is still applied after rolling back the last five migrations, so
+    // the bidirectional CHECK remains.
+    expect(nonItemCheckAfterPartial.rows).toEqual([
+      { conname: "reward_items_reward_type_non_item_chk" },
+    ]);
 
     await applyMigrations(client);
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
@@ -756,6 +970,8 @@ describe("migrations against real PostgreSQL 18", () => {
       ),
     ).rejects.toMatchObject({ code: "23514" });
     const tablesReapplied = await getPublicTableNames(client);
+    expect(tablesReapplied).toContain("claim_import_operations");
+    expect(tablesReapplied).toContain("claim_import_operation_rows");
     expect(tablesReapplied).toContain("audit_log");
     expect(tablesReapplied).toContain("auth_login_attempts");
     expect(tablesReapplied).toContain("job_runs");
@@ -801,17 +1017,18 @@ describe("migrations against real PostgreSQL 18", () => {
   it("fully rolls back all migrations, removes all objects, and re-applies cleanly", async () => {
     const full = await rollbackMigrations(client);
     expect(full.rolledBack).toHaveLength(EXPECTED_MIGRATION_COUNT);
-    expect(full.rolledBack[0]).toBe("0020_audit_log");
-    expect(full.rolledBack[1]).toBe("0019_sources_no_physical_delete");
-    expect(full.rolledBack[2]).toBe("0018_job_runs_started_at_id_index");
-    expect(full.rolledBack[3]).toBe("0017_backup_runs");
-    expect(full.rolledBack[4]).toBe("0016_reward_items_type_revision_check");
-    expect(full.rolledBack[5]).toBe("0015_impact_analysis");
-    expect(full.rolledBack[6]).toBe("0014_review_items");
-    expect(full.rolledBack[7]).toBe("0013_source_snapshot_idempotency");
-    expect(full.rolledBack[8]).toBe("0012_job_runs_monitor_jobs");
-    expect(full.rolledBack[9]).toBe("0011_auth_rate_limits");
-    expect(full.rolledBack[10]).toBe("0010_seed_manual_owner_observation");
+    expect(full.rolledBack[0]).toBe("0021_claim_import_operations");
+    expect(full.rolledBack[1]).toBe("0020_audit_log");
+    expect(full.rolledBack[2]).toBe("0019_sources_no_physical_delete");
+    expect(full.rolledBack[3]).toBe("0018_job_runs_started_at_id_index");
+    expect(full.rolledBack[4]).toBe("0017_backup_runs");
+    expect(full.rolledBack[5]).toBe("0016_reward_items_type_revision_check");
+    expect(full.rolledBack[6]).toBe("0015_impact_analysis");
+    expect(full.rolledBack[7]).toBe("0014_review_items");
+    expect(full.rolledBack[8]).toBe("0013_source_snapshot_idempotency");
+    expect(full.rolledBack[9]).toBe("0012_job_runs_monitor_jobs");
+    expect(full.rolledBack[10]).toBe("0011_auth_rate_limits");
+    expect(full.rolledBack[11]).toBe("0010_seed_manual_owner_observation");
     expect(full.rolledBack.at(-1)).toBe("0000_extensions_and_enums");
     expect(full.remainingApplied).toBe(0);
     expect(await countAppliedMigrations(client)).toBe(0);
@@ -896,15 +1113,18 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(result.rolledBack).toEqual([latestTag]);
         expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
 
-        // After COMMIT only migration 0020 is rolled back: audit_log (and its
-        // append-only trigger) is gone while 0019 (no-delete/no-truncate/seed
-        // config triggers), 0018 (index), 0017 (backup_runs), 0016 (CHECK),
-        // 0015 (impact tables) and 0014 (review_items) stay applied.
-        // `_rollback_probe` is a test-local table, so the table count equals
-        // EXPECTED_TABLE_COUNT (audit_log removed, probe added).
+        // After COMMIT only migration 0021 is rolled back: the two claim
+        // import idempotency tables are gone while 0020 (audit_log + trigger),
+        // 0019 (no-delete/no-truncate/seed config triggers), 0018 (index),
+        // 0017 (backup_runs), 0016 (CHECK), 0015 (impact tables) and 0014
+        // (review_items) stay applied. `_rollback_probe` is a test-local
+        // table, so the table count equals EXPECTED_TABLE_COUNT - 1 (two
+        // tables removed, probe added).
         const tablesAfterSingleRollback = await getPublicTableNames(client);
-        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT);
-        expect(tablesAfterSingleRollback).not.toContain("audit_log");
+        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT - 1);
+        expect(tablesAfterSingleRollback).not.toContain("claim_import_operations");
+        expect(tablesAfterSingleRollback).not.toContain("claim_import_operation_rows");
+        expect(tablesAfterSingleRollback).toContain("audit_log");
         expect(tablesAfterSingleRollback).toContain("backup_runs");
         expect(tablesAfterSingleRollback).toContain("impact_analyses");
         expect(tablesAfterSingleRollback).toContain("impact_items");
@@ -914,7 +1134,7 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(tablesAfterSingleRollback).toContain("job_runs");
         expect(tablesAfterSingleRollback).toContain("monitor_jobs");
         expect(tablesAfterSingleRollback).toContain("auth_login_attempts");
-        expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(0);
+        expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(1);
         expect(await countTriggers(client, "sources_no_delete_trg")).toBe(1);
         expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
         expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);
@@ -996,6 +1216,8 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
         const tablesAfterReapply = await getPublicTableNames(client);
         expect(tablesAfterReapply).toHaveLength(EXPECTED_TABLE_COUNT);
+        expect(tablesAfterReapply).toContain("claim_import_operations");
+        expect(tablesAfterReapply).toContain("claim_import_operation_rows");
         expect(tablesAfterReapply).toContain("audit_log");
         expect(tablesAfterReapply).toContain("review_items");
         expect(tablesAfterReapply).toContain("impact_analyses");
