@@ -6,6 +6,7 @@ import { applyMigrations } from "@stalcraft/db/migrations";
 import {
   MANUAL_OWNER_OBSERVATION_CODE,
   CLAIM_IMPORT_IDEMPOTENCY_CONFLICT_MESSAGE,
+  CLAIM_IMPORT_OPERATION_PENDING_MESSAGE,
   MANUAL_OWNER_OBSERVATION_URL,
   applyClaimsImport,
   claimImportRequestDigest,
@@ -1388,6 +1389,195 @@ describe("claims importer on PostgreSQL 18 (T-204)", () => {
     const replay = expectReport(await applyClaimsImport(client, content, "json", options));
     expect(replay).toEqual(recovered);
     expect(await claimsWithKeyPrefix("it.import.resume.")).toHaveLength(3);
+  });
+
+  it("recovers a committed claim when the COMMIT acknowledgement is lost", async () => {
+    const content = importFile([record("it.import.acklost.one")]);
+    const options = applyOptions();
+    const state = { commitCalls: 0 };
+    const lostAckClient = wrapConnectionClient((sql, realQuery) => {
+      if (sql.trim().toLowerCase() === "commit") {
+        state.commitCalls += 1;
+        // First COMMIT belongs to reserveImportOperation; the second one is
+        // the record transaction (claim + evidence + journal row).
+        if (state.commitCalls === 2) {
+          // PostgreSQL really commits, then the acknowledgement is lost.
+          return realQuery().then(() => {
+            throw new Error(`simulated lost COMMIT acknowledgement password=${SECRET_PASSWORD}`);
+          });
+        }
+      }
+      return realQuery();
+    });
+
+    const report = expectReport(await applyClaimsImport(lostAckClient, content, "json", options));
+    expect(state.commitCalls).toBe(2);
+    expect(report.mode).toBe("apply");
+    expect(report.total).toBe(1);
+    expect(report.succeeded).toBe(1);
+    expect(report.failed).toBe(0);
+    expect(report.notProcessed).toBe(0);
+    expect(report.aborted).toBe(false);
+    expect(report.rows.map((row) => row.status)).toEqual(["success"]);
+    expect(rowAt(report, 1).issues).toEqual([]);
+    const claimId = rowAt(report, 1).claimId;
+    expect(typeof claimId).toBe("string");
+    const serialized = JSON.stringify(report);
+    expect(serialized).not.toContain(SECRET_PASSWORD);
+    expect(serialized).not.toMatch(/stack/i);
+
+    // The real COMMIT persisted the claim, its evidence and exactly one
+    // success journal row pointing at that claim.
+    const claims = await claimsWithKeyPrefix("it.import.acklost.");
+    expect(claims).toHaveLength(1);
+    expect(claims[0]?.id).toBe(claimId);
+    expect(claims[0]?.claim_key).toBe("it.import.acklost.one");
+    const detail = await getClaim(client, claimId ?? "");
+    expect(detail).not.toBeNull();
+    expect(detail?.claimKey).toBe("it.import.acklost.one");
+    expect(detail?.evidence).toHaveLength(1);
+    expect(await q("select id from claim_sources where claim_id = $1", [claimId])).toHaveLength(1);
+
+    const operation = await q1<{ id: string; status: string; report: unknown }>(
+      "select id, status, report from claim_import_operations where account_id = $1 and idempotency_key = $2",
+      [options.accountId, options.idempotencyKey],
+    );
+    expect(operation.status).toBe("completed");
+    expect(operation.report).toEqual(report);
+    const journalRows = await q(
+      "select row_number, claim_key, status, claim_id from claim_import_operation_rows where operation_id = $1",
+      [operation.id],
+    );
+    expect(journalRows).toEqual([
+      { row_number: 1, claim_key: "it.import.acklost.one", status: "success", claim_id: claimId },
+    ]);
+
+    // Retry with the same key and digest returns the same result without a
+    // second claim, a second evidence row or a second journal row.
+    const retry = expectReport(await applyClaimsImport(client, content, "json", options));
+    expect(retry).toEqual(report);
+    expect(await claimsWithKeyPrefix("it.import.acklost.")).toHaveLength(1);
+    expect(await q("select id from claim_sources where claim_id = $1", [claimId])).toHaveLength(1);
+    expect(
+      await q("select id from claim_import_operation_rows where operation_id = $1", [operation.id]),
+    ).toHaveLength(1);
+  });
+
+  it("keeps the operation in_progress when the database is unavailable after an uncertain COMMIT", async () => {
+    const content = importFile([record("it.import.outage.one")]);
+    const options = applyOptions();
+    const state = { commitCalls: 0, outage: false };
+    const outageClient = wrapConnectionClient((sql, realQuery) => {
+      if (state.outage) {
+        return Promise.reject(new Error(`simulated database outage password=${SECRET_PASSWORD}`));
+      }
+      if (sql.trim().toLowerCase() === "commit") {
+        state.commitCalls += 1;
+        if (state.commitCalls === 2) {
+          return realQuery().then(() => {
+            state.outage = true;
+            throw new Error(`simulated lost COMMIT acknowledgement password=${SECRET_PASSWORD}`);
+          });
+        }
+      }
+      return realQuery();
+    });
+
+    const pending = await applyClaimsImport(outageClient, content, "json", options);
+    expect(pending.ok).toBe(false);
+    if (pending.ok) {
+      throw new Error("expected a retryable operation_pending error");
+    }
+    expect(pending.error).toBe("operation_pending");
+    expect(pending.issues).toEqual([
+      {
+        path: "idempotencyKey",
+        code: "operation_pending",
+        message: CLAIM_IMPORT_OPERATION_PENDING_MESSAGE,
+      },
+    ]);
+    const pendingSerialized = JSON.stringify(pending);
+    expect(pendingSerialized).not.toContain(SECRET_PASSWORD);
+    expect(pendingSerialized).not.toMatch(/stack/i);
+    expect(pendingSerialized).not.toContain("failed");
+
+    // The COMMIT really happened: claim, evidence and journal row exist, but
+    // the operation was NOT closed with an invented aborted/failed report.
+    const claims = await claimsWithKeyPrefix("it.import.outage.");
+    expect(claims).toHaveLength(1);
+    const claimId = claims[0]?.id;
+    expect(typeof claimId).toBe("string");
+    expect(claims[0]?.claim_key).toBe("it.import.outage.one");
+    expect(await q("select id from claim_sources where claim_id = $1", [claimId])).toHaveLength(1);
+    const midOperation = await q1<{ id: string; status: string; report: unknown }>(
+      "select id, status, report from claim_import_operations where account_id = $1 and idempotency_key = $2",
+      [options.accountId, options.idempotencyKey],
+    );
+    expect(midOperation.status).toBe("in_progress");
+    expect(midOperation.report).toBeNull();
+    const journalRows = await q(
+      "select row_number, claim_key, status, claim_id from claim_import_operation_rows where operation_id = $1",
+      [midOperation.id],
+    );
+    expect(journalRows).toEqual([
+      { row_number: 1, claim_key: "it.import.outage.one", status: "success", claim_id: claimId },
+    ]);
+
+    // Retry with the same key and digest recovers the real result from the
+    // journal without creating a second claim or evidence row.
+    const recovered = expectReport(await applyClaimsImport(client, content, "json", options));
+    expect(recovered.aborted).toBe(false);
+    expect(recovered.succeeded).toBe(1);
+    expect(recovered.failed).toBe(0);
+    expect(rowAt(recovered, 1).claimId).toBe(claimId);
+    expect(await claimsWithKeyPrefix("it.import.outage.")).toHaveLength(1);
+    expect(await q("select id from claim_sources where claim_id = $1", [claimId])).toHaveLength(1);
+    const doneOperation = await q1<{ status: string; report: unknown }>(
+      "select status, report from claim_import_operations where id = $1",
+      [midOperation.id],
+    );
+    expect(doneOperation.status).toBe("completed");
+    expect(doneOperation.report).toEqual(recovered);
+  });
+
+  it("aborts truthfully when COMMIT fails before reaching PostgreSQL", async () => {
+    const content = importFile([record("it.import.commitfail.one")]);
+    const options = applyOptions();
+    const state = { commitCalls: 0 };
+    const failingCommitClient = wrapConnectionClient((sql, realQuery) => {
+      if (sql.trim().toLowerCase() === "commit") {
+        state.commitCalls += 1;
+        if (state.commitCalls === 2) {
+          return Promise.reject(new Error(`simulated COMMIT failure password=${SECRET_PASSWORD}`));
+        }
+      }
+      return realQuery();
+    });
+
+    const report = expectReport(
+      await applyClaimsImport(failingCommitClient, content, "json", options),
+    );
+    expect(report.aborted).toBe(true);
+    expect(report.rows.map((row) => row.status)).toEqual(["failed"]);
+    expect(rowAt(report, 1).issues).toEqual([
+      {
+        path: "",
+        code: "internal",
+        message: "The record could not be processed because of an internal error.",
+      },
+    ]);
+    expect(await claimsWithKeyPrefix("it.import.commitfail.")).toHaveLength(0);
+    const operation = await q1<{ id: string; status: string; report: unknown }>(
+      "select id, status, report from claim_import_operations where account_id = $1 and idempotency_key = $2",
+      [options.accountId, options.idempotencyKey],
+    );
+    expect(operation.status).toBe("aborted");
+    expect(operation.report).toEqual(report);
+    const journalRows = await q(
+      "select row_number from claim_import_operation_rows where operation_id = $1",
+      [operation.id],
+    );
+    expect(journalRows).toHaveLength(0);
   });
 });
 

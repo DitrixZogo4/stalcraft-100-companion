@@ -98,6 +98,9 @@ describe("imports format helpers (unit)", () => {
     expect(
       describeImportIssue({ code: "idempotency_conflict", message: "server fallback" }),
     ).toContain("уже использован для другого файла");
+    expect(
+      describeImportIssue({ code: "operation_pending", message: "server fallback" }),
+    ).toContain("тот же ключ идемпотентности");
   });
 
   it("formats issue lines with and without a field path", () => {
@@ -127,6 +130,7 @@ describe("imports format helpers (unit)", () => {
     expect(describeImportError("idempotency_conflict")).toContain(
       "уже использован для другого файла",
     );
+    expect(describeImportError("operation_pending")).toContain("тот же ключ идемпотентности");
     expect(describeImportError("something_else")).toBe(
       "Не удалось обработать импорт. Попробуйте ещё раз.",
     );
