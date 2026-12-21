@@ -2,13 +2,26 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type ChangeEvent, type FormEvent, type JSX } from "react";
+import {
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ChangeEvent,
+  type FormEvent,
+  type JSX,
+} from "react";
 import type {
   ClaimImportFormat,
   ClaimImportIssue,
   ClaimImportReport,
   ClaimImportRowReport,
 } from "@stalcraft/core";
+import {
+  INITIAL_IMPORT_APPLY_FLOW_STATE,
+  isClaimImportReport,
+  runImportApplyFlow,
+  type ImportApplyFlowState,
+} from "@/lib/imports/apply-flow";
 import {
   IMPORT_FORMAT_LABELS,
   IMPORT_FORMAT_OPTIONS,
@@ -20,32 +33,11 @@ import {
   formatImportFileSize,
   formatImportTotals,
 } from "@/lib/imports/format";
-import {
-  clearPendingImportOperation,
-  computeImportContentDigest,
-  getImportOperationStorage,
-  resolveImportIdempotencyKey,
-} from "@/lib/imports/idempotency";
+import { clearPendingImportOperation, getImportOperationStorage } from "@/lib/imports/idempotency";
 
 interface ImportErrorPayload {
   readonly error?: unknown;
   readonly issues?: unknown;
-}
-
-function isClaimImportReport(value: unknown): value is ClaimImportReport {
-  if (value === null || typeof value !== "object") {
-    return false;
-  }
-  const candidate = value as Record<string, unknown>;
-  return (
-    (candidate.mode === "preview" || candidate.mode === "apply") &&
-    typeof candidate.total === "number" &&
-    typeof candidate.succeeded === "number" &&
-    typeof candidate.failed === "number" &&
-    typeof candidate.notProcessed === "number" &&
-    typeof candidate.aborted === "boolean" &&
-    Array.isArray(candidate.rows)
-  );
 }
 
 function parseIssueList(value: unknown): readonly ClaimImportIssue[] {
@@ -238,6 +230,18 @@ function ImportReportView({
   );
 }
 
+function subscribeToImportStorageAvailability(): () => void {
+  return () => undefined;
+}
+
+function getImportStorageAvailabilitySnapshot(): boolean {
+  return getImportOperationStorage() !== null;
+}
+
+function getImportStorageAvailabilityServerSnapshot(): null {
+  return null;
+}
+
 export function ImportClient({
   csrfToken,
   maxFileBytes,
@@ -260,6 +264,17 @@ export function ImportClient({
   const [previewReport, setPreviewReport] = useState<ClaimImportReport | null>(null);
   const [applyReport, setApplyReport] = useState<ClaimImportReport | null>(null);
   const [busy, setBusy] = useState<"preview" | "apply" | null>(null);
+  // Client-only capability flag: the server snapshot is `null` (unknown) and
+  // the browser snapshot reports whether sessionStorage can be accessed.
+  const storageAvailable = useSyncExternalStore<boolean | null>(
+    subscribeToImportStorageAvailability,
+    getImportStorageAvailabilitySnapshot,
+    getImportStorageAvailabilityServerSnapshot,
+  );
+  // Pending Apply intent of this tab (key, format, digest). Kept in a ref so a
+  // retry after a network error always reuses the same idempotency key; it is
+  // still persisted and verified in sessionStorage before every request.
+  const pendingOperationRef = useRef<ImportApplyFlowState>(INITIAL_IMPORT_APPLY_FLOW_STATE);
 
   const canApply =
     previewReport !== null &&
@@ -334,6 +349,7 @@ export function ImportClient({
       return;
     }
     clearPendingImportOperation(getImportOperationStorage());
+    pendingOperationRef.current = INITIAL_IMPORT_APPLY_FLOW_STATE;
     setFileName(null);
     setFileSize(0);
     setContent(null);
@@ -399,53 +415,36 @@ export function ImportClient({
     setErrorMessage(null);
     setFileIssues([]);
     setApplyReport(null);
-    const storage = getImportOperationStorage();
-    let idempotencyKey: string;
     try {
       // One key per Apply intent, bound to this exact format and file text.
-      // It stays pending (also across a page reload) until the final report
-      // arrives, so a retry after a lost response reuses the same key and the
-      // server does not import the file twice.
-      const contentDigest = await computeImportContentDigest(format, content);
-      idempotencyKey = resolveImportIdempotencyKey(storage, format, contentDigest);
-    } catch {
-      setBusy(null);
-      setErrorMessage(
-        "Не удалось подготовить запрос импорта. Обновите страницу и попробуйте ещё раз.",
-      );
-      return;
-    }
-    try {
-      const response = await fetch("/api/imports/claims/apply", {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-csrf-token": csrfToken },
-        body: JSON.stringify({ format, content, idempotencyKey }),
+      // The flow refuses to send the request unless the key was durably
+      // persisted in sessionStorage; retryable errors keep the pending key.
+      const outcome = await runImportApplyFlow({
+        storage: getImportOperationStorage(),
+        format,
+        content,
+        csrfToken,
+        state: pendingOperationRef.current,
       });
-      const data: unknown = await response.json().catch(() => null);
-      if (response.status === 401) {
+      pendingOperationRef.current = outcome.state;
+      if (outcome.kind === "not_sent") {
+        setErrorMessage(outcome.message);
+        return;
+      }
+      if (outcome.kind === "unauthorized") {
         router.replace(`/login?next=${encodeURIComponent("/imports")}`);
         return;
       }
-      if (response.ok && isClaimImportReport(data)) {
-        // Final result received: the operation is closed and the next Apply
-        // of any file (even the same one) starts a new operation with a new key.
-        clearPendingImportOperation(storage);
+      if (outcome.kind === "report") {
         setPreviewReport(null);
-        setApplyReport(data);
+        setApplyReport(outcome.report);
         return;
       }
-      if (response.status === 409) {
-        // The key is bound to a different file on the server; a fresh attempt
-        // needs a fresh key.
-        clearPendingImportOperation(storage);
+      if (outcome.kind === "network_error") {
+        setErrorMessage(outcome.message);
+        return;
       }
-      applyErrorPayload(response.status, data);
-    } catch {
-      // Network failure / lost response: keep the pending key so the retry
-      // sends the same idempotencyKey and never creates duplicate claims.
-      setErrorMessage(
-        "Не удалось отправить запрос. Проверьте соединение и попробуйте ещё раз: повторная отправка использует тот же ключ идемпотентности и не создаст дубликаты.",
-      );
+      applyErrorPayload(outcome.status, outcome.body);
     } finally {
       setBusy(null);
     }
@@ -547,10 +546,12 @@ export function ImportClient({
         <p className="form-hint">
           Preview (dry-run) проверяет файл и каждую запись, ничего не записывая в базу. Кнопка
           «Применить импорт» доступна только после Preview, если есть валидные записи, и требует
-          явного подтверждения владельца. Во время импорта повторная отправка заблокирована. Ключ
-          идемпотентности операции хранится до получения итогового отчёта: повтор после сетевой
-          ошибки или перезагрузки страницы не создаёт дубликаты, а новый намеренный импорт того же
-          файла после завершения — отдельная операция.
+          явного подтверждения владельца. Во время импорта повторная отправка заблокирована.{" "}
+          {storageAvailable === false
+            ? "Хранилище сессии (sessionStorage) недоступно: импорт не будет отправлен, пока ключ идемпотентности нельзя надёжно сохранить, поэтому повтор после перезагрузки страницы не защищён."
+            : storageAvailable === true
+              ? "Ключ идемпотентности операции сохраняется в sessionStorage до получения итогового отчёта: повтор после сетевой ошибки или перезагрузки страницы не создаёт дубликаты, а новый намеренный импорт того же файла после завершения — отдельная операция."
+              : null}
         </p>
       </form>
 
