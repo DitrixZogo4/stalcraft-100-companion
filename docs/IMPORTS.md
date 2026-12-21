@@ -12,7 +12,9 @@
 - **не** повышает `confidence` и **не** вызывает `reviewClaim`: новые утверждения всегда создаются в статусе `unconfirmed`;
 - **не** выполняет сетевых запросов к игровым источникам, **не** опрашивает `manual_owner_observation` и **не** активирует неактивные источники;
 - **не** публикует ничего автоматически;
-- не использует общую транзакцию на весь файл: каждая валидная запись создаётся отдельным вызовом `createClaim` (одна транзакция на запись).
+- не использует общую транзакцию на весь файл: каждая валидная запись создаётся в отдельной транзакции через существующий путь записи `createClaim` (`createClaimInTransaction`), в той же транзакции сохраняется строка журнала операции импорта;
+- Apply идемпотентен на стороне сервера по ключу `idempotencyKey` владельца (см. §5.2): повтор с тем же ключом и тем же файлом не создаёт дубликаты, а возвращает сохранённый результат;
+- детали `claim` считываются до `COMMIT`, поэтому Apply никогда не возвращает `failed` для утверждения, которое фактически уже закоммичено (см. §5.2).
 
 Ошибка одной записи не отменяет импорт остальных записей и не роняет импорт: отчёт формируется отдельно по каждой записи.
 
@@ -157,7 +159,7 @@ records:
 | `CLAIM_IMPORT_SCHEMA_VERSION`          | `1`                | Поддерживаемая версия формата.                            |
 | `CLAIM_IMPORT_KIND`                    | `"claims"`         | Поддерживаемый вид импорта.                               |
 
-Лимиты длины полей сохраняются из T-202: `claimKey` 2–100, `notes` ≤ 2000, `value` ≤ 8192 символов JSON, `url` ≤ 2048, `quote` ≤ 4000, `locator` ≤ 1000. Лимит HTTP-запроса к API импорта (`IMPORTS_MAX_BODY_BYTES = 3 × 256 КиБ`) учитывает JSON-обёртку `{ format, content }` и экранирование.
+Лимиты длины полей сохраняются из T-202: `claimKey` 2–100, `notes` ≤ 2000, `value` ≤ 8192 символов JSON, `url` ≤ 2048, `quote` ≤ 4000, `locator` ≤ 1000. Лимит HTTP-запроса к API импорта (`IMPORTS_MAX_BODY_BYTES = 3 × 256 КиБ`) учитывает JSON-обёртку `{ format, content }` / `{ format, content, idempotencyKey }` и экранирование. Тело запроса читается потоково с подсчётом фактически полученных байтов и немедленной отменой чтения при превышении лимита (см. §7).
 
 ## 5. Preview и Apply
 
@@ -166,7 +168,45 @@ records:
 - **Preview (dry-run)** — `previewClaimsImport` / `POST /api/imports/claims/preview`: разбор, валидация документа и каждой записи, read-only проверки ссылок в БД (существование источников, снапшотов, принадлежность снапшота источнику, существование ревизии субъекта, правила `manual_owner_observation`). В БД **ничего не пишется**, `createClaim` не вызывается. В отчёте валидные записи имеют статус `success` и `claimId: null`.
 - **Apply** — `applyClaimsImport` / `POST /api/imports/claims/apply`: повторный разбор и валидация, затем каждая валидная запись независимо создаётся через `createClaim` (одна транзакция на запись). Доменные ошибки (`source_not_found`, `snapshot_not_found`, `snapshot_source_mismatch`, `subject_not_found`, `manual_source_url_mismatch`, `manual_url_requires_manual_source`, `manual_observation_description_required`, `confidence_review_required` и др.) отображаются в ошибки конкретной записи; ранее импортированные записи не откатываются.
 - **Неожиданная инфраструктурная ошибка** (сбой БД/соединения): обработка безопасно останавливается. Запись, на которой произошёл сбой, получает статус `failed` с единственным замечанием `{ path: "", code: "internal", message: "The record could not be processed because of an internal error." }`; все оставшиеся записи получают статус `not_processed` с пустым `issues`; в отчёте выставляется `aborted: true`. В отчёт не попадают stack trace, текст ошибки БД, SQL, секреты или содержимое файла. Уже обработанные записи остаются в БД.
-- Прямой `INSERT` в `claims`/`claim_sources` импортёр не выполняет; единственный путь записи — `createClaim`. Автоповышение `confidence` и вызов `reviewClaim` отсутствуют.
+- Прямой `INSERT` в `claims`/`claim_sources` импортёр не выполняет; единственный путь записи — `createClaim`/`createClaimInTransaction`. Автоповышение `confidence` и вызов `reviewClaim` отсутствуют.
+
+### 5.1. Исправленная гарантия `COMMIT` / отката (fix #2)
+
+`createClaim` (и его транзакционная часть `createClaimInTransaction`, используемая импортёром) читает созданное утверждение с доказательствами (`readClaimDetail`) **до** `COMMIT`, в той же транзакции:
+
+1. `BEGIN`;
+2. проверка политики confidence, `INSERT` в `claims`, вставка доказательств в `claim_sources`;
+3. `readClaimDetail` — чтение claim и его evidence внутри ещё открытой транзакции;
+4. ошибка чтения/валидации → `ROLLBACK` всей транзакции (ни claim, ни evidence, ни строка журнала операции не остаются в БД); запись получает `failed` с безопасным `internal` или доменной ошибкой, ранее обработанные записи сохраняются, отчёт получает `aborted: true` при инфраструктурном сбое;
+5. успешное чтение → `COMMIT`; уже прочитанный `ClaimDetail` возвращается вызывающему коду после `COMMIT`, повторного чтения после фиксации нет.
+
+Для импортёра в ту же транзакцию входит `INSERT` строки `claim_import_operation_rows` (статус `success`, `claim_id`), поэтому claim, evidence и журнал операции фиксируются или откатываются атомарно. Ключевой инвариант: **Apply никогда не возвращает `failed` для утверждения, которое фактически уже закоммичено**; успешный `COMMIT` всегда возвращает `success` с действительным `claimId`. Та же схема «readback до `COMMIT`» применена к `addClaimEvidence`. Доменные ошибки (`{ ok: false, error }`) не бросают исключение: транзакция откатывается, запись получает `failed` с кодом и безопасным сообщением; неожиданные ошибки БД не скрываются и не попадают в отчёт (только `internal` без stack trace и секретов).
+
+### 5.2. Идемпотентность Apply (fix #3)
+
+Один намеренный Apply — одна операция с ключом идемпотентности:
+
+1. UI генерирует случайный UUID `idempotencyKey` на одно намерение Apply и хранит его вместе с форматом и SHA-256 дайджестом текста файла до получения итогового результата (см. §8).
+2. Сервер принимает обёртку `{ format, content, idempotencyKey }`; ключ обязан быть UUID (нормализуется в нижний регистр), иначе `400 invalid_body` с замечанием `{ path: "idempotencyKey", code: "invalid_idempotency_key" }` без обращения к БД.
+3. Ключ привязан к владельцу (`account_id`) и к дайджесту запроса `request_digest = sha256(format + "\n" + content)` (hex, 64 символа). Уникальность — `(account_id, idempotency_key)`.
+4. Операция резервируется строкой в `claim_import_operations` (`status = 'in_progress'`, `report = NULL`). Новый ключ создаёт строку; существующая строка с тем же ключом:
+   - другой `request_digest` → `409 idempotency_conflict` с замечанием `{ path: "idempotencyKey", code: "idempotency_conflict" }`, импорт не выполняется;
+   - `status = 'completed' | 'aborted'` → возвращается сохранённый в `report` отчёт без повторного импорта;
+   - `status = 'in_progress'` → операция возобновляется (см. п. 6).
+5. Конкурентные запросы с одним ключом сериализуются сессионной advisory-блокировкой PostgreSQL (`pg_advisory_lock(hashtextextended(operation_id, 0))` на выделенном соединении). Второй запрос ждёт завершения первого, затем перечитывает операцию под блокировкой и возвращает сохранённый отчёт; если процесс упал, соединение закрывается и блокировка снимается автоматически. Два импорта по одному ключу одновременно не выполняются.
+6. Возобновление частично выполненной операции: перед обработкой каждой записи читаются уже сохранённые строки `claim_import_operation_rows` (`(operation_id, row_number)` уникальны). Сохранённые строки (`success` с `claim_id`, `failed` с `issues`) переиспользуются как есть и **не переписываются**; `not_processed` в журнал не пишется и пересчитывается заново; ещё не обработанные записи импортируются обычным образом. Потеря HTTP-ответа после успешного завершения и повтор с тем же ключом и дайджестом возвращают тот же отчёт (те же `claimId`) и не увеличивают число claims. Состояние операции и журнал строк хранятся в PostgreSQL и переживают перезагрузку страницы и перезапуск процесса.
+7. После обработки всех записей операция закрывается (`status = 'completed'`, `report = jsonb`). При инфраструктурном сбое сохраняется безопасный `aborted`-отчёт (`status = 'aborted'`). Ошибка обновления итогового статуса не скрывает уже сохранённые строки: повтор пересоберёт тот же отчёт из `claim_import_operation_rows` и завершит операцию. `claim_key` не уникален; уникальность относится только к паре `(account_id, idempotency_key)` и `(operation_id, row_number)`.
+8. Новый намеренный импорт того же файла после завершения операции получает новый ключ и является отдельной операцией (создаёт новые claims). Другой владелец с тем же ключом — отдельная операция.
+9. Гарантии `createClaim`, `claim_sources`, `claim_history` и `audit_log` не ослаблены: импорт по-прежнему создаёт только `claims`/`claim_sources` в статусе `unconfirmed` через общий путь записи, не вызывает `reviewClaim`, не пишет в `claim_history`/`audit_log` и не меняет источники.
+
+### 5.3. Схема БД и миграция `0021_claim_import_operations`
+
+Аддитивная миграция `packages/db/drizzle/0021_claim_import_operations.sql` (down-SQL — `packages/db/drizzle/down/0021_claim_import_operations.down.sql`, удаляет таблицы в обратном порядке) добавляет две таблицы; миграции `0000–0020` не изменялись:
+
+- `claim_import_operations`: `id uuid PK DEFAULT uuidv7()`, `account_id uuid NOT NULL FK → accounts(id) ON DELETE CASCADE`, `idempotency_key uuid NOT NULL`, `request_digest text NOT NULL`, `format text NOT NULL`, `status text NOT NULL DEFAULT 'in_progress'`, `report jsonb`, `created_at`/`updated_at timestamptz NOT NULL DEFAULT now()`, `completed_at timestamptz`; уникальный индекс `claim_import_operations_account_key_uq (account_id, idempotency_key)`, индекс `claim_import_operations_account_created_idx (account_id, created_at DESC NULLS LAST)`; CHECK `status in ('in_progress','completed','aborted')`, `format in ('json','yaml')`, `length(request_digest) = 64`, `(status = 'in_progress' AND report IS NULL) OR (status <> 'in_progress' AND report IS NOT NULL)`.
+- `claim_import_operation_rows`: `id uuid PK DEFAULT uuidv7()`, `operation_id uuid NOT NULL FK → claim_import_operations(id) ON DELETE CASCADE`, `row_number integer NOT NULL`, `claim_key text`, `status text NOT NULL`, `claim_id uuid FK → claims(id) ON DELETE SET NULL`, `issues jsonb NOT NULL DEFAULT '[]'::jsonb`, `created_at timestamptz NOT NULL DEFAULT now()`; уникальный индекс `claim_import_operation_rows_operation_row_uq (operation_id, row_number)`, индекс `claim_import_operation_rows_claim_idx (claim_id)`; CHECK `row_number >= 1`, `status in ('success','failed','not_processed')`, `status <> 'success' OR claim_id IS NOT NULL`.
+
+Счётчики БД после миграции: **70 таблиц**, **22 миграции** (`0000`…`0021`). Drizzle-схема — `packages/db/src/schema/imports.ts`, журнал и снапшот `0021_snapshot.json` обновлены; drift-проверка чистая; откат, повторное применение и ограничения проверяются DB-тестами.
 
 ## 6. Контракт отчёта
 
@@ -256,6 +296,8 @@ interface ClaimImportReport {
 | `too_many_records`           | корень          | Больше 500 записей.                                                    |
 | `unknown_field`              | корень / запись | Неизвестное поле.                                                      |
 | `immutable_field`            | корень / запись | Служебное поле сервера.                                                |
+| `invalid_idempotency_key`    | обёртка Apply   | `idempotencyKey` отсутствует или не UUID (HTTP `400 invalid_body`).    |
+| `idempotency_conflict`       | обёртка Apply   | Ключ уже использован с другим `request_digest` (HTTP `409`).           |
 
 Записные (в `rows[i].issues`, с `rowNumber` и `path`):
 
@@ -285,18 +327,26 @@ interface ClaimImportReport {
 - `POST /api/imports/claims/preview`
 - `POST /api/imports/claims/apply`
 
-Тело запроса — JSON-объект `{ "format": "json" | "yaml", "content": "<текст файла>" }`; CSRF-токен передаётся заголовком `x-csrf-token` или полем `csrfToken` в теле. Неизвестные поля обёртки отклоняются (`unknown_field`).
+Тело запроса — JSON-объект:
 
-| Статус | Тело                                             | Когда                                                                  |
-| ------ | ------------------------------------------------ | ---------------------------------------------------------------------- |
-| `401`  | `{ "error": "unauthorized" }`                    | Нет/невалидна сессия владельца.                                        |
-| `403`  | `{ "error": "csrf" }`                            | Отсутствует/неверен CSRF-токен или Origin.                             |
-| `400`  | `{ "error": "invalid_body", "issues": [...] }`   | Тело не JSON-объект, неверные `format`/`content`, лишние поля обёртки. |
-| `413`  | `{ "error": "payload_too_large" }`               | Размер HTTP-тела больше `3 × 256 КиБ`.                                 |
-| `413`  | `{ "error": "file_too_large", "issues": [...] }` | Текст файла больше 256 КиБ.                                            |
-| `400`  | `{ "error": "invalid_file", "issues": [...] }`   | Ошибка разбора/корня/версии/`kind`/`records`.                          |
-| `200`  | `ClaimImportReport`                              | Успешный Preview или Apply (включая отчёт с ошибками записей).         |
-| `500`  | `{ "error": "internal" }`                        | Непредвиденная ошибка маршрута; без деталей и stack trace.             |
+- Preview: `{ "format": "json" | "yaml", "content": "<текст файла>" }`;
+- Apply: `{ "format": "json" | "yaml", "content": "<текст файла>", "idempotencyKey": "<uuid>" }`.
+
+CSRF-токен передаётся заголовком `x-csrf-token` или полем `csrfToken` в теле. Неизвестные поля обёртки отклоняются (`unknown_field`). Для Apply `idempotencyKey` обязателен, принимается в любом регистре UUID и нормализуется в нижний регистр; отсутствие/невалидный формат — `400 invalid_body` с замечанием `invalid_idempotency_key` до любых обращений к БД. Preview ключ идемпотентности не принимает (`unknown_field`).
+
+**Ограничение размера тела (потоковое чтение, fix #1).** `readImportsJsonObjectBody` читает `request.body` через `ReadableStreamDefaultReader` и считает фактические полученные байты (`Uint8Array.byteLength`), а не длину строки. Как только суммарное количество байтов превышает `IMPORTS_MAX_BODY_BYTES` (`3 × 256 КиБ`), чтение немедленно отменяется (`reader.cancel()`), лишние чанки не запрашиваются, и возвращается `413 payload_too_large` с `Cache-Control: no-store`; тело не буферизуется и не декодируется целиком до проверки лимита, поэтому chunked-запрос без `Content-Length` не может заставить сервер принять больше лимита. Заголовок `Content-Length` используется только как ранняя оптимизация (при превышении — сразу `413` без чтения потока). Только после завершения ограниченного чтения тело декодируется как строгий UTF-8 (`TextDecoder("utf-8", { fatal: true })`) и разбирается как JSON; пустое тело, ошибка чтения потока, невалидный UTF-8/JSON и не-объект дают `400 invalid_body` с `Cache-Control: no-store` (сообщения: «Request body must be valid JSON.», «Request body could not be read.», «Request body must be valid UTF-8 JSON.», «Request body must be a JSON object.»). CSRF-механизм не изменён.
+
+| Статус | Тело                                                   | Когда                                                                                       |
+| ------ | ------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `401`  | `{ "error": "unauthorized" }`                          | Нет/невалидна сессия владельца.                                                             |
+| `403`  | `{ "error": "csrf" }`                                  | Отсутствует/неверен CSRF-токен или Origin.                                                  |
+| `400`  | `{ "error": "invalid_body", "issues": [...] }`         | Тело не JSON-объект, неверные `format`/`content`/`idempotencyKey`, лишние поля обёртки.     |
+| `413`  | `{ "error": "payload_too_large" }`                     | Фактически получено больше `3 × 256 КиБ` (или заявлено в `Content-Length`).                 |
+| `413`  | `{ "error": "file_too_large", "issues": [...] }`       | Текст файла больше 256 КиБ.                                                                 |
+| `400`  | `{ "error": "invalid_file", "issues": [...] }`         | Ошибка разбора/корня/версии/`kind`/`records`.                                               |
+| `409`  | `{ "error": "idempotency_conflict", "issues": [...] }` | Apply: `idempotencyKey` уже использован с другим `request_digest`; импорт не выполнялся.    |
+| `200`  | `ClaimImportReport`                                    | Успешный Preview или Apply (включая отчёт с ошибками записей и повтор сохранённого отчёта). |
+| `500`  | `{ "error": "internal" }`                              | Непредвиденная ошибка маршрута; без деталей и stack trace.                                  |
 
 ## 8. UI `/imports`
 
@@ -312,6 +362,14 @@ Owner-only страница `/imports` (ссылка с главной — «О�
 8. повторная отправка блокируется на время выполнения запроса;
 9. после Apply — итоговый отчёт; для успешных записей доступна ссылка «Открыть утверждение» (`/claims/<id>`).
 
+**Ключ идемпотентности в UI (`apps/web/lib/imports/idempotency.ts`).** Перед каждым Apply клиент вычисляет SHA-256 дайджест `format + "\n" + content` (та же формула, что на сервере) и получает ключ операции: если в `sessionStorage` (`stalcraft.imports.pendingApplyOperation.v1`) уже есть незавершённая операция с тем же форматом и дайджестом, переиспользуется её `idempotencyKey`; иначе создаётся новый UUID (`crypto.randomUUID()`) и сохраняется вместе с форматом и дайджестом. Ключ остаётся «открытым» до получения итогового результата:
+
+- сетевая ошибка или потерянный ответ — ключ сохраняется, повторная отправка того же файла (в том числе после перезагрузки страницы) использует тот же ключ, и сервер возвращает сохранённый отчёт без дубликатов;
+- успешный ответ `200` с отчётом Apply — операция закрывается (запись удаляется из `sessionStorage`), и новый намеренный импорт того же файла получает новый ключ и является отдельной операцией;
+- `409 idempotency_conflict` — ключ считается непригодным и очищается, следующий Apply получит новый ключ;
+- кнопка «Сбросить» также очищает незавершённую операцию;
+- смена файла или формата меняет дайджест и автоматически создаёт новый ключ.
+
 Файл обрабатывается в памяти; публичного хранилища и внешних сервисов нет. Оформление, ошибки и приватный доступ соответствуют остальным страницам приложения (`/sources`, `/claims`).
 
 ## 9. Безопасность и инварианты
@@ -320,12 +378,14 @@ Owner-only страница `/imports` (ссылка с главной — «О�
 - Импорт не создаёт и не изменяет источники/снапшоты, не активирует неактивные источники, не объявляет источник официальным по URL/tier/имени/полям файла.
 - T-206 остаётся `todo`; импорт не является верификацией источников.
 - Импортированные утверждения всегда `unconfirmed`; `verified_at`/`verified_by` не задаются; `reviewClaim` не вызывается; автоматической публикации нет.
-- `claim_sources`, `claim_history`, `audit_log` остаются append-only; миграции `0008`, `0009`, `0019`, `0020` не ослаблены и не изменены; новых миграций T-204 не добавляет.
+- `claim_sources`, `claim_history`, `audit_log` остаются append-only; миграции `0008`, `0009`, `0019`, `0020` не ослаблены и не изменены; `0000–0020` не изменялись, добавлена только аддитивная миграция `0021_claim_import_operations` с down-SQL (две таблицы идемпотентности Apply, см. §5.3).
+- `claim_key` не уникален; уникальность относится только к `(account_id, idempotency_key)` операций импорта и `(operation_id, row_number)` строк журнала операции.
+- В `claim_import_operations`/`claim_import_operation_rows` не хранятся текст файла, значения записей или секреты: только владелец, ключ, дайджест, формат, статус, безопасный отчёт и ссылки на claims.
 - Все тестовые данные — синтетические фикстуры, явно помеченные как тестовые.
 
 ## 10. Тесты
 
-- Unit (`packages/core/tests/unit/imports.test.ts`): валидные JSON/YAML, пустой файл, невалидные JSON/YAML, дубли YAML-ключей, несколько YAML-документов, неподдерживаемая версия, неверный корень, неизвестные и системные поля, неверные UUID/тип субъекта/confidence, пустые доказательства, превышение лимитов, ошибочная запись среди валидных, корректные `rowNumber`/`path`, безопасные сообщения.
-- Integration PostgreSQL 18 (`packages/core/tests/integration/imports.test.ts`): Preview ничего не пишет; одиночный и множественный успех; отсутствующий источник/ревизия; снапшот чужого источника; ошибка внутри записи без частичной записи доказательств; продолжение после ошибочной записи; все валидные записи сохранены; все импортированные claims — `unconfirmed`; прямой обход сервиса невозможен; правила `manual_owner_observation`; append-only и триггеры; безопасная остановка при инфраструктурной ошибке; файловые ошибки.
-- Web/API (`apps/web/tests/unit/imports-*.test.ts`, `apps/web/tests/integration/imports-http.test.ts`): 401 без сессии, CSRF на POST, 400, 413, 200 Preview/Apply, отсутствие stack trace/секретов, `Cache-Control: no-store`.
-- E2E (`apps/web/e2e/imports.spec.ts`): владелец открывает `/imports`, загружает валидный JSON, Preview, Apply, видит количество успешных; смешанный файл — отчёт по строкам; ошибка одной записи не блокирует другие; неавторизованный пользователь отклонён.
+- Unit (`packages/core/tests/unit/imports.test.ts`): валидные JSON/YAML, пустой файл, невалидные JSON/YAML, дубли YAML-ключей, несколько YAML-документов, неподдерживаемая версия, неверный корень, неизвестные и системные поля, неверные UUID/тип субъекта/confidence, пустые доказательства, превышение лимитов, ошибочная запись среди валидных, корректные `rowNumber`/`path`, безопасные сообщения; обёртка Apply с `idempotencyKey` (валидный/невалидный ключ, неизвестные поля, нормализация регистра), `isClaimImportIdempotencyKey`, детерминированный SHA-256 дайджест `format + "\n" + content`.
+- Integration PostgreSQL 18 (`packages/core/tests/integration/imports.test.ts`): Preview ничего не пишет; одиночный и множественный успех; отсутствующий источник/ревизия; снапшот чужого источника; ошибка внутри записи без частичной записи доказательств; продолжение после ошибочной записи; все валидные записи сохранены; все импортированные claims — `unconfirmed`; прямой обход сервиса невозможен; правила `manual_owner_observation`; append-only и триггеры; безопасная остановка при инфраструктурной ошибке; файловые ошибки; регрессия readback до `COMMIT` (искусственная ошибка чтения после `INSERT` claim/evidence — транзакция откатывается, claim/evidence не остаются, Apply возвращает `failed` + `aborted` с безопасной ошибкой, ранее обработанные claims сохраняются, успешный `COMMIT` возвращает `success` с действительным `claimId`, повтор возвращает сохранённый отчёт); идемпотентность Apply (первый Apply создаёт записи; повтор с тем же ключом и дайджестом возвращает тот же отчёт без роста claims; другой дайджест → `idempotency_conflict`; два конкурентных Apply с одним ключом не создают дубли; привязка ключа к владельцу; невалидный ключ; возобновление частично завершённой операции: строка 1 переиспользуется, статус `in_progress` сохраняется без переписывания сохранённых строк).
+- Web/API (`apps/web/tests/unit/imports-api.test.ts`, `imports-idempotency.test.ts`, `imports-format.test.ts`, `apps/web/tests/integration/imports-http.test.ts`): 401 без сессии, CSRF на POST, 400, 413, 200 Preview/Apply, отсутствие stack trace/секретов, `Cache-Control: no-store`; потоковое чтение тела (запрос без `Content-Length`, превышение лимита в потоке с немедленной отменой reader и без чтения лишних чанков, точная граница лимита, подсчёт UTF-8 байтов, ошибка чтения потока, пустое тело, невалидный UTF-8, `Content-Length` как ранняя проверка); HTTP-идемпотентность (обёртка с `idempotencyKey`, повтор того же ключа/дайджеста, 409 при другом дайджесте, конкурентные запросы, chunked-запрос без `Content-Length`, возобновление `in_progress` без дубликатов); клиентские хелперы ключа (совпадение дайджеста с сервером, переиспользование ключа, закрытие операции, повреждённое хранилище).
+- E2E (`apps/web/e2e/imports.spec.ts`): владелец открывает `/imports`, загружает валидный JSON, Preview, Apply, видит количество успешных; смешанный файл — отчёт по строкам; ошибка одной записи не блокирует другие; неавторизованный пользователь отклонён; потерянный ответ Apply сохраняет ключ идемпотентности после перезагрузки страницы, повтор не создаёт дубликат claim.
