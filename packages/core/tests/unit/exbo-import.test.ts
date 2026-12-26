@@ -136,7 +136,7 @@ describe("EXBO item import preview (T-206)", () => {
     const transaction: string[] = [];
     const connection = {
       query: vi.fn(async (sql: string, values: unknown[] = []) => {
-        transaction.push(sql.trim().split(/\\s+/).slice(0, 3).join(" "));
+        transaction.push(sql.trim().split(/\s+/).slice(0, 3).join(" "));
         if (sql.includes("insert into items")) {
           return { rows: [{ id: "0199f0a0-0000-7000-8000-000000000101" }], rowCount: 1 };
         }
@@ -178,7 +178,15 @@ describe("EXBO item import preview (T-206)", () => {
       archiveSha256: preview.archiveSha256,
     });
     expect(pool.connect).toHaveBeenCalledTimes(1);
-    expect(transaction).toEqual(["begin", "insert into items", "select id, archived_at", "select id, revision_no, source_id,", "select max(revision_no)::int as", "insert into item_revisions", "commit"]);
+    expect(transaction).toEqual([
+      "begin",
+      "insert into items",
+      "select id, archived_at",
+      "select id, revision_no, source_id,",
+      "select max(revision_no)::int as",
+      "insert into item_revisions",
+      "commit",
+    ]);
     expect(revisionInsert).toHaveLength(1);
     const [sql, values] = [revisionInsert[0]!.sql, revisionInsert[0]!.values];
     expect(sql).toContain("external_id, realm, category, source_path, upstream_commit_sha, source_payload");
