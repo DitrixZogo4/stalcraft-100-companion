@@ -31,6 +31,7 @@ export {
 } from "./errors.ts";
 export { formatNormalizedFeed, parseFeedXml, type FeedEntry, type ParsedFeed } from "./feed.ts";
 export { httpGet, type HttpGetOptions, type HttpGetResult } from "./http-client.ts";
+export { httpGetStream, type HttpGetStreamOptions, type HttpGetStreamResult } from "./streaming-http.ts";
 export { normalizeResponseText, sha256Hex } from "./normalize.ts";
 export { createRateLimiter, type RateLimiterOptions } from "./rate-limit.ts";
 export {
