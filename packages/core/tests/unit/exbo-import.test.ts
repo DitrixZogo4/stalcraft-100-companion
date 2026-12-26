@@ -1,0 +1,184 @@
+import { gzipSync } from "node:zlib";
+import { Readable } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
+import {
+  EXBO_ITEM_ARCHIVE_URL_PREFIX,
+  EXBO_ITEM_COMMIT_API_URL,
+  ExboItemImportError,
+  previewExboItemSource,
+  type ExboItemImportTransport,
+  type ExboItemSourceRecord,
+} from "../../src/items/exbo-import.ts";
+
+function octal(value: number, width: number): string {
+  return value.toString(8).padStart(width - 1, "0") + "\0";
+}
+
+function tarEntry(path: string, content: string): Buffer {
+  const body = Buffer.from(content, "utf8");
+  const header = Buffer.alloc(512);
+  header.write(path, 0, 100, "utf8");
+  header.write(octal(0o644, 8), 100, 8, "ascii");
+  header.write(octal(0, 8), 108, 8, "ascii");
+  header.write(octal(0, 8), 116, 8, "ascii");
+  header.write(octal(body.byteLength, 12), 124, 12, "ascii");
+  header.write(octal(1_700_000_000, 12), 136, 12, "ascii");
+  header.fill(0x20, 148, 156);
+  header[156] = "0".charCodeAt(0);
+  header.write("ustar\0", 257, 6, "ascii");
+  header.write("00", 263, 2, "ascii");
+  let checksum = 0;
+  for (const byte of header) checksum += byte;
+  header.write(checksum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+  const padding = Buffer.alloc((512 - (body.byteLength % 512)) % 512);
+  return Buffer.concat([header, body, padding]);
+}
+
+function archiveBuffer(): Buffer {
+  const item = {
+    id: "AbC90",
+    category: "weapon/assault_rifle",
+    name: {
+      type: "translation",
+      key: "item.example.name",
+      args: {},
+      lines: { ru: "Тестовое оружие", en: "Test weapon" },
+    },
+    infoBlocks: [],
+  };
+  return gzipSync(
+    Buffer.concat([
+      tarEntry(
+        "stalzone-database/global/items/weapon/assault_rifle/AbC90.json",
+        JSON.stringify(item),
+      ),
+      Buffer.alloc(1024),
+    ]),
+  );
+}
+
+function source(overrides: Partial<ExboItemSourceRecord> = {}): ExboItemSourceRecord {
+  return {
+    id: "0199f0a0-0000-7000-8000-000000000001",
+    code: "stalzone_item_database_github",
+    title: "EXBO: база предметов STALZONE (GitHub)",
+    url: EXBO_ITEM_COMMIT_API_URL,
+    source_type: "official_site",
+    tier: 0,
+    fetch_config: {
+      adapter: "http",
+      timeoutMs: 15_000,
+      maxResponseBytes: 1_048_576,
+      maxRedirects: 2,
+      rateLimitPerMinute: 1,
+    },
+    is_active: false,
+    ...overrides,
+  };
+}
+
+function makeTransport(
+  overrides: Partial<ExboItemImportTransport> = {},
+): ExboItemImportTransport {
+  return {
+    fetchCommitMetadata: vi.fn(async () => ({
+      finalUrl: EXBO_ITEM_COMMIT_API_URL,
+      status: 200,
+      body: Buffer.from(
+        JSON.stringify({
+          sha: "516f784d1ddc3e69b3d7311424383a32751b914d",
+          commit: { author: { date: "2026-12-26T12:00:00Z" } },
+        }),
+      ),
+    })),
+    fetchArchive: vi.fn(async () => ({
+      finalUrl: `${EXBO_ITEM_ARCHIVE_URL_PREFIX}516f784d1ddc3e69b3d7311424383a32751b914d`,
+      status: 200,
+      body: Readable.from([archiveBuffer()]),
+    })),
+    ...overrides,
+  };
+}
+
+describe("EXBO item import preview (T-206)", () => {
+  it("pins the archive to the fetched commit SHA and returns counts without writing", async () => {
+    const fetcher = makeTransport();
+    const result = await previewExboItemSource(source(), fetcher);
+
+    expect(result).toMatchObject({
+      sourceCode: "stalzone_item_database_github",
+      upstreamCommitSha: "516f784d1ddc3e69b3d7311424383a32751b914d",
+      upstreamCommittedAt: "2026-12-26T12:00:00.000Z",
+      itemFiles: 1,
+      itemsParsed: 1,
+      invalidFiles: 0,
+      canApply: true,
+    });
+    expect(result.samples[0]?.id).toBe("AbC90");
+    expect(fetcher.fetchCommitMetadata).toHaveBeenCalledWith(
+      EXBO_ITEM_COMMIT_API_URL,
+      expect.objectContaining({ maxResponseBytes: 1_048_576, rateLimitPerMinute: 1 }),
+    );
+    expect(fetcher.fetchArchive).toHaveBeenCalledWith(
+      `${EXBO_ITEM_ARCHIVE_URL_PREFIX}516f784d1ddc3e69b3d7311424383a32751b914d`,
+      expect.objectContaining({ rateLimitPerMinute: 1 }),
+    );
+  });
+
+  it("refuses an active source so preview never silently enables a scheduled feed", async () => {
+    await expect(
+      previewExboItemSource(source({ is_active: true }), makeTransport()),
+    ).rejects.toMatchObject({ name: "ExboItemImportError", code: "source_not_inactive" });
+  });
+
+  it("refuses source registry URL or tier changes", async () => {
+    await expect(
+      previewExboItemSource(source({ url: "https://example.invalid/" }), makeTransport()),
+    ).rejects.toMatchObject({ code: "source_url_mismatch" });
+    await expect(
+      previewExboItemSource(source({ tier: 1 }), makeTransport()),
+    ).rejects.toMatchObject({ code: "source_not_official" });
+  });
+
+  it("rejects a redirected commit endpoint outside api.github.com", async () => {
+    const fetcher = makeTransport({
+      fetchCommitMetadata: async () => ({
+        finalUrl: "https://example.invalid/commit.json",
+        status: 200,
+        body: Buffer.from("{}"),
+      }),
+    });
+    await expect(previewExboItemSource(source(), fetcher)).rejects.toMatchObject({
+      code: "upstream_host_mismatch",
+    });
+  });
+
+  it("rejects an archive redirected outside codeload.github.com", async () => {
+    const fetcher = makeTransport({
+      fetchArchive: async () => ({
+        finalUrl: "https://example.invalid/archive.tar.gz",
+        status: 200,
+        body: Readable.from([archiveBuffer()]),
+      }),
+    });
+    await expect(previewExboItemSource(source(), fetcher)).rejects.toMatchObject({
+      code: "archive_host_mismatch",
+    });
+  });
+
+  it("does not allow malformed commit metadata or an invalid fetch config", async () => {
+    const badMetadata = makeTransport({
+      fetchCommitMetadata: async () => ({
+        finalUrl: EXBO_ITEM_COMMIT_API_URL,
+        status: 200,
+        body: Buffer.from(JSON.stringify({ sha: "not-a-sha" })),
+      }),
+    });
+    await expect(previewExboItemSource(source(), badMetadata)).rejects.toBeInstanceOf(
+      ExboItemImportError,
+    );
+    await expect(
+      previewExboItemSource(source({ fetch_config: { adapter: "ftp" } }), makeTransport()),
+    ).rejects.toMatchObject({ code: "source_config_invalid" });
+  });
+});

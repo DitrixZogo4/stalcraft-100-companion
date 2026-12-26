@@ -292,6 +292,9 @@ importers:
       '@stalcraft/shared':
         specifier: workspace:*
         version: link:../shared
+      '@stalcraft/sources':
+        specifier: workspace:*
+        version: link:../sources
       yaml:
         specifier: 2.9.1
         version: 2.9.1
