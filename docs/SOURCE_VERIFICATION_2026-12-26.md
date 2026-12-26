@@ -91,4 +91,4 @@ The database now expects **26 migrations / 71 tables**. This additional protecti
 
 ## Latest CI observation (2026-12-26)
 
-PR #34 head `d9b5747e64755a82d437e0930e783ef2cc051e65` was associated with run [51986160281](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/51986160281). All 11 jobs completed with `runner_id=0`, `steps=[]` and no runner logs. This confirms checks did not execute; it does not establish a lint, typecheck, migration, or test result. Merge remains blocked until a run receives runners and completes successfully.
+PR #34 head `85cb0d496493a83dbbf23cd87f0b6589ad9d0e28` was associated with run [51986322150](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/51986322150). All 11 jobs completed with `runner_id=0`, `steps=[]` and no runner logs. This confirms checks did not execute; it does not establish a lint, typecheck, migration, or test result. Merge remains blocked until a run receives runners and completes successfully.
