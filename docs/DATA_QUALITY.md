@@ -17,17 +17,17 @@ CI runs the same command in the independent **Data-quality checks (PostgreSQL 18
 
 ## Checks
 
-| Check                       | Severity / rule                                                                                                                                                                              |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claim evidence              | A claim with no `claim_sources` row is a warning while confidence is `unconfirmed`; any higher confidence without evidence is an error.                                                      |
-| Source and evidence URLs    | URL syntax must be absolute HTTP(S), include a hostname, contain no credentials, whitespace, or control characters. No DNS or HTTP request is made.                                          |
-| Snapshot/source references  | A `claim_sources.snapshot_id` must belong to its own `source_id`; a `change_events.source_id` must match the source owning its snapshot.                                                     |
+| Check                       | Severity / rule                                                                                                                                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claim evidence              | A claim with no `claim_sources` row is a warning while confidence is `unconfirmed`; any higher confidence without evidence is an error.                                                                                   |
+| Source and evidence URLs    | URL syntax must be absolute HTTP(S), include a hostname, contain no credentials, whitespace, or control characters. No DNS or HTTP request is made.                                                                       |
+| Snapshot/source references  | A `claim_sources.snapshot_id` must belong to its own `source_id`; a `change_events.source_id` must match the source owning its snapshot.                                                                                  |
 | Manual owner observation    | `manual_owner_observation` must never have a `source_snapshots` row or a `monitor_jobs` schedule. Manual evidence must include a non-empty quote or locator and use the exact protected `manual://owner-observation` URL. |
-| Monitor job last run        | `monitor_jobs.last_run_id`, when present, must point to a `job_runs` row whose `monitor_job_id` is the same monitor job.                                                                     |
-| Quest dependencies          | Active `prerequisite` and `unlocks` edges between non-archived quests must be acyclic. `excludes` and `alternative` relationships are not dependency edges.                                  |
-| Review item lifecycle       | `resolved`/`rejected` review items require `resolved_at` and a non-empty `resolution_note`; `open`/`in_progress` items must not have `resolved_at`.                                          |
-| Job and backup lifecycle    | A `running` job/backup run must not have `finished_at`; terminal statuses must have it.                                                                                                      |
-| Guide publication lifecycle | A guide version with status `published` must have `published_at`.                                                                                                                            |
+| Monitor job last run        | `monitor_jobs.last_run_id`, when present, must point to a `job_runs` row whose `monitor_job_id` is the same monitor job.                                                                                                  |
+| Quest dependencies          | Active `prerequisite` and `unlocks` edges between non-archived quests must be acyclic. `excludes` and `alternative` relationships are not dependency edges.                                                               |
+| Review item lifecycle       | `resolved`/`rejected` review items require `resolved_at` and a non-empty `resolution_note`; `open`/`in_progress` items must not have `resolved_at`.                                                                       |
+| Job and backup lifecycle    | A `running` job/backup run must not have `finished_at`; terminal statuses must have it.                                                                                                                                   |
+| Guide publication lifecycle | A guide version with status `published` must have `published_at`.                                                                                                                                                         |
 
 Issues identify the affected entity type and ID. Messages contain no source body, credentials, or raw database errors.
 
