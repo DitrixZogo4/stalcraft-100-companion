@@ -566,12 +566,22 @@ export async function applyExboItemDatabase(
           [current.id],
         );
       } else {
-        const previous = await connection.query<{ max_revision_no: number | null }>(
-          `select max(revision_no)::int as max_revision_no
+        const previous = await connection.query<{
+          max_revision_no: number | null;
+          has_foreign_source: boolean | null;
+        }>(
+          `select max(revision_no)::int as max_revision_no,
+                  bool_or(source_id <> $2) as has_foreign_source
              from item_revisions
             where item_id = $1`,
-          [itemRow.id],
+          [itemRow.id, source.id],
         );
+        if (previous.rows[0]?.has_foreign_source === true) {
+          throw new ExboItemImportError(
+            "item_source_conflict",
+            "The EXBO importer will not adopt a catalogue identity with revisions owned by another source.",
+          );
+        }
         nextRevisionNo = Number(previous.rows[0]?.max_revision_no ?? 0) + 1;
       }
 
