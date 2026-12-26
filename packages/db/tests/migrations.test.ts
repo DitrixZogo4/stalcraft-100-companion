@@ -833,6 +833,42 @@ describe("migrations against real PostgreSQL 18", () => {
     });
     expect(result.rows[0]?.license_note).toMatch(/Apache-2\\.0/);
     expect(result.rows[0]?.license_note).toMatch(/upstream commit SHA/);
+    expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(1);
+
+    await expect(
+      client.pool.query(
+        "update sources set is_active = true where code = 'stalzone_item_database_github'",
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(
+      client.pool.query(
+        "update sources set url = 'https://example.invalid/unreviewed' where code = 'stalzone_item_database_github'",
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(
+      client.pool.query(
+        `update sources set fetch_config = '{"adapter":"http","rateLimitPerMinute":600}'::jsonb where code = 'stalzone_item_database_github'`,
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+
+    const afterRejectedUpdates = await client.pool.query<{
+      url: string;
+      fetch_config: unknown;
+      is_active: boolean;
+    }>(
+      "select url, fetch_config, is_active from sources where code = 'stalzone_item_database_github'",
+    );
+    expect(afterRejectedUpdates.rows[0]).toMatchObject({
+      url: "https://api.github.com/repos/EXBO-Studio/stalzone-database/commits/main",
+      is_active: false,
+      fetch_config: {
+        adapter: "http",
+        timeoutMs: 15_000,
+        maxResponseBytes: 1_048_576,
+        maxRedirects: 2,
+        rateLimitPerMinute: 1,
+      },
+    });
   });
 
   it("protects sources from physical deletion with a dedicated trigger while keeping the seed trigger", async () => {
