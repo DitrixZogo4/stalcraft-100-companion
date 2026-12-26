@@ -211,6 +211,7 @@ describe("worker job_runs and pg-boss on real PostgreSQL 18", () => {
       config,
       client,
       boss,
+      logger,
       exboItemApplyDefinition: applyDefinition,
       workOptions: { batchSize: 1, localConcurrency: 1, pollingIntervalSeconds: 0.5 },
     });
