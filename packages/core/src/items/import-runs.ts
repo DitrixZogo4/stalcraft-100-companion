@@ -302,13 +302,13 @@ export async function requestItemImportApply(
   };
   const result = await client.pool.query(
     `update item_import_runs
-        set preview = jsonb_set(preview, '{application}', $4::jsonb, true)
+        set preview = jsonb_set(preview, '{application}', $3::jsonb, true)
       where id = $1
         and account_id = $2
         and status = 'succeeded'
         and preview->>'canApply' = 'true'
         and coalesce(preview->'application'->>'status', '') not in ('queued', 'running', 'succeeded')`,
-    [runId, accountId, queueJobId, JSON.stringify(application)],
+    [runId, accountId, JSON.stringify(application)],
   );
   if (result.rowCount !== 1) {
     throw new ItemImportRunError(
