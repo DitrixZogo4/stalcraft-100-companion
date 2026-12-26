@@ -123,3 +123,15 @@ export const EXBO_ITEM_PREVIEW_QUEUE_OPTIONS = {
   expireInSeconds: 1800,
   deleteAfterSeconds: 7 * 24 * 60 * 60,
 } satisfies Omit<Queue, "name">;
+
+/** Explicitly-confirmed Apply of a previously reviewed, immutable preview. */
+export const EXBO_ITEM_APPLY_QUEUE = "exbo_item_apply";
+
+export const EXBO_ITEM_APPLY_QUEUE_OPTIONS = {
+  retryLimit: 2,
+  retryDelay: 30,
+  retryBackoff: true,
+  retryDelayMax: 300,
+  expireInSeconds: 1800,
+  deleteAfterSeconds: 7 * 24 * 60 * 60,
+} satisfies Omit<Queue, "name">;
