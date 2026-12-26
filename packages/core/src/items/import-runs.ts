@@ -99,7 +99,9 @@ export async function setItemImportRunQueueJob(
   const result = await client.pool.query(
     `update item_import_runs
         set queue_job_id = $3
-      where id = $1 and account_id = $2 and status = 'queued'`,
+      where id = $1
+        and account_id = $2
+        and (queue_job_id is null or queue_job_id = $3)`,
     [runId, accountId, queueJobId],
   );
   if (result.rowCount !== 1) {
