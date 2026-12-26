@@ -56,7 +56,7 @@ describe("EXBO item icon validation (T-206)", () => {
     expect(result.icon.bytes).toBe(bytes);
   });
 
-  it("rejects malformed, truncated and oversized zlib image data even when the PNG chunk CRC is valid", () => {
+  it("rejects invalid PNG image data with otherwise valid chunk CRCs", () => {
     const path = "global/icons/weapon/AbC90.png";
 
     expect(parseExboItemIcon(path, png(1, 1, Buffer.from("not a zlib stream")))).toMatchObject({
@@ -71,7 +71,10 @@ describe("EXBO item icon validation (T-206)", () => {
       parseExboItemIcon(path, png(1, 1, deflateSync(Buffer.from([5, 0, 0, 0, 0])))),
     ).toMatchObject({ kind: "error", code: "invalid_png_image_data" });
     expect(
-      parseExboItemIcon(path, png(1, 1, Buffer.concat([deflateSync(Buffer.alloc(5)), Buffer.from([0])]))),
+      parseExboItemIcon(
+        path,
+        png(1, 1, Buffer.concat([deflateSync(Buffer.alloc(5)), Buffer.from([0])])),
+      ),
     ).toMatchObject({ kind: "error", code: "invalid_png_image_data" });
   });
 

@@ -92,7 +92,9 @@ function hasValidImageData(
   } catch {
     return false;
   }
-  if (inflated.byteLength !== expectedBytes || consumedBytes !== compressed.byteLength) return false;
+  if (inflated.byteLength !== expectedBytes || consumedBytes !== compressed.byteLength) {
+    return false;
+  }
 
   let offset = 0;
   for (const row of rows) {
@@ -278,7 +280,10 @@ export function parseExboItemIcon(sourcePath: string, bytes: Buffer): ExboItemIc
     return fail("invalid_png_end", "The PNG icon is missing required image data or its final IEND chunk.");
   }
   if (!hasValidImageData(imageDataChunks, width, height, bitDepth, colorType, interlace)) {
-    return fail("invalid_png_image_data", "The PNG image data is not a valid bounded zlib scanline stream.");
+    return fail(
+      "invalid_png_image_data",
+      "The PNG image data is not a valid bounded zlib scanline stream.",
+    );
   }
 
   return {
