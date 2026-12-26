@@ -2,12 +2,17 @@ import { createHash } from "node:crypto";
 import { Transform, type Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
 import { parseExboItemFile, type ExboItemRecord } from "./exbo.ts";
+import { parseExboItemIcon, type ExboItemIconRecord } from "./exbo-icon.ts";
 
 export const EXBO_ARCHIVE_MAX_COMPRESSED_BYTES = 400 * 1024 * 1024;
 export const EXBO_ARCHIVE_MAX_EXPANDED_BYTES = 1_200 * 1024 * 1024;
 export const EXBO_ARCHIVE_MAX_ENTRIES = 40_000;
 export const EXBO_ARCHIVE_MAX_ITEM_FILES = 6_000;
 export const EXBO_ARCHIVE_MAX_ITEM_BYTES = 180 * 1024 * 1024;
+export const EXBO_ARCHIVE_MAX_ICON_FILES = 6_000;
+export const EXBO_ARCHIVE_MAX_ICON_BYTES = 2 * 1024 * 1024;
+export const EXBO_ARCHIVE_MAX_ICON_TOTAL_BYTES = 80 * 1024 * 1024;
+export const EXBO_ARCHIVE_MAX_SINGLE_ENTRY_READ_BYTES = EXBO_ARCHIVE_MAX_ICON_BYTES;
 export const EXBO_ARCHIVE_MAX_PAX_BYTES = 1024 * 1024;
 export const EXBO_ARCHIVE_DEFAULT_SAMPLE_LIMIT = 40;
 
@@ -31,6 +36,11 @@ export interface ExboItemArchiveScanOptions {
   readonly sampleLimit?: number;
   /** Called once for each validated item. Awaiting it provides backpressure. */
   readonly onItem?: (item: ExboItemRecord) => void | Promise<void>;
+  /** Called once for each validated PNG icon. Awaiting it provides backpressure. */
+  readonly onIcon?: (icon: ExboItemIconRecord) => void | Promise<void>;
+  readonly maxIconFiles?: number;
+  readonly maxIconBytes?: number;
+  readonly maxIconTotalBytes?: number;
   readonly maxExpandedBytes?: number;
   readonly maxEntries?: number;
   readonly maxItemFiles?: number;
@@ -47,6 +57,10 @@ export interface ExboItemArchiveScanResult {
   readonly variantFilesSkipped: number;
   readonly invalidFiles: number;
   readonly itemBytes: number;
+  readonly iconFiles: number;
+  readonly iconsParsed: number;
+  readonly invalidIcons: number;
+  readonly iconBytes: number;
   readonly samples: readonly ExboItemArchiveSample[];
   readonly issues: readonly ExboItemArchiveIssue[];
 }
@@ -188,7 +202,7 @@ class AsyncByteReader {
   }
 
   async readExactly(length: number): Promise<Buffer | null> {
-    if (!Number.isSafeInteger(length) || length < 0 || length > EXBO_ARCHIVE_MAX_PAX_BYTES) {
+    if (!Number.isSafeInteger(length) || length < 0 || length > EXBO_ARCHIVE_MAX_SINGLE_ENTRY_READ_BYTES) {
       throw archiveError("invalid_tar_read", "A TAR field requested an invalid read length.");
     }
     if (length === 0) {
@@ -258,6 +272,10 @@ function isVariantItemJson(path: string): boolean {
   return isItemJsonPath(path) && path.split("/").includes("_variants");
 }
 
+function isIconPngPath(path: string): boolean {
+  return (path.startsWith("global/icons/") || path.startsWith("ru/icons/")) && path.endsWith(".png");
+}
+
 function isRegularFile(typeFlag: string): boolean {
   return typeFlag === "\0" || typeFlag === "0" || typeFlag === "7";
 }
@@ -277,6 +295,9 @@ export async function scanExboItemTarGz(
   const maxEntries = options.maxEntries ?? EXBO_ARCHIVE_MAX_ENTRIES;
   const maxItemFiles = options.maxItemFiles ?? EXBO_ARCHIVE_MAX_ITEM_FILES;
   const maxItemBytes = options.maxItemBytes ?? EXBO_ARCHIVE_MAX_ITEM_BYTES;
+  const maxIconFiles = options.maxIconFiles ?? EXBO_ARCHIVE_MAX_ICON_FILES;
+  const maxIconBytes = options.maxIconBytes ?? EXBO_ARCHIVE_MAX_ICON_BYTES;
+  const maxIconTotalBytes = options.maxIconTotalBytes ?? EXBO_ARCHIVE_MAX_ICON_TOTAL_BYTES;
 
   if (!Number.isSafeInteger(sampleLimit) || sampleLimit < 0 || sampleLimit > 500) {
     throw archiveError("invalid_scan_options", "sampleLimit must be an integer from 0 to 500.");
@@ -292,6 +313,16 @@ export async function scanExboItemTarGz(
   }
   if (!Number.isSafeInteger(maxItemBytes) || maxItemBytes < 1 || maxItemBytes > EXBO_ARCHIVE_MAX_ITEM_BYTES) {
     throw archiveError("invalid_scan_options", "maxItemBytes is outside its supported range.");
+  }
+
+  if (!Number.isSafeInteger(maxIconFiles) || maxIconFiles < 1 || maxIconFiles > EXBO_ARCHIVE_MAX_ICON_FILES) {
+    throw archiveError("invalid_scan_options", "maxIconFiles is outside its supported range.");
+  }
+  if (!Number.isSafeInteger(maxIconBytes) || maxIconBytes < 33 || maxIconBytes > EXBO_ARCHIVE_MAX_ICON_BYTES) {
+    throw archiveError("invalid_scan_options", "maxIconBytes is outside its supported range.");
+  }
+  if (!Number.isSafeInteger(maxIconTotalBytes) || maxIconTotalBytes < 1 || maxIconTotalBytes > EXBO_ARCHIVE_MAX_ICON_TOTAL_BYTES) {
+    throw archiveError("invalid_scan_options", "maxIconTotalBytes is outside its supported range.");
   }
 
   const archiveHash = createHash("sha256");
@@ -329,6 +360,10 @@ export async function scanExboItemTarGz(
   let variantFilesSkipped = 0;
   let invalidFiles = 0;
   let itemBytes = 0;
+  let iconFiles = 0;
+  let iconsParsed = 0;
+  let invalidIcons = 0;
+  let iconBytes = 0;
   let globalPax: Record<string, string> = {};
   let localPax: Record<string, string> = {};
   let longName: string | null = null;
@@ -459,10 +494,54 @@ export async function scanExboItemTarGz(
         if (padding > 0) {
           await reader.skip(padding);
         }
+      } else if (isIconPngPath(normalizedPath)) {
+        iconFiles += 1;
+        if (iconFiles > maxIconFiles) {
+          throw archiveError("archive_icon_file_limit", "The archive contains too many PNG icon files.");
+        }
+        if (!isRegularFile(typeFlag)) {
+          throw archiveError("invalid_icon_file_type", "An icon PNG path is not a regular file.");
+        }
+        if (seenPaths.has(normalizedPath)) {
+          throw archiveError("duplicate_icon_path", "The archive contains duplicate icon paths.");
+        }
+        seenPaths.add(normalizedPath);
+        if (entrySize > maxIconBytes) {
+          invalidIcons += 1;
+          if (issues.length < sampleLimit) {
+            issues.push({ path: normalizedPath, code: "icon_too_large", message: "The PNG icon exceeds the configured per-file size limit." });
+          }
+          await reader.skip(entrySize);
+        } else {
+          iconBytes += entrySize;
+          if (iconBytes > maxIconTotalBytes) {
+            throw archiveError("archive_icon_bytes_limit", "The archive exceeds the selected icon byte limit.");
+          }
+          const body = await reader.readExactly(entrySize);
+          if (!body) {
+            throw archiveError("truncated_tar", "A PNG icon file has an empty or truncated body.");
+          }
+          const parsed = parseExboItemIcon(normalizedPath, body);
+          if (parsed.kind === "icon") {
+            iconsParsed += 1;
+            await options.onIcon?.(parsed.icon);
+          } else if (parsed.kind === "skip") {
+            variantFilesSkipped += 1;
+          } else {
+            invalidIcons += 1;
+            if (issues.length < sampleLimit) {
+              issues.push({ path: normalizedPath, code: parsed.code, message: parsed.message });
+            }
+          }
+        }
+        const padding = (512 - (entrySize % 512)) % 512;
+        if (padding > 0) {
+          await reader.skip(padding);
+        }
       } else {
         await reader.skip(entrySize);
       }
-      if (!isItemJsonPath(normalizedPath) && !isVariantItemJson(normalizedPath) && entrySize > 0 && normalizedPath.length > 0) {
+      if (!isItemJsonPath(normalizedPath) && !isVariantItemJson(normalizedPath) && !isIconPngPath(normalizedPath) && entrySize > 0 && normalizedPath.length > 0) {
         const padding = (512 - (entrySize % 512)) % 512;
         if (padding > 0) {
           await reader.skip(padding);
@@ -484,6 +563,10 @@ export async function scanExboItemTarGz(
       variantFilesSkipped,
       invalidFiles,
       itemBytes,
+      iconFiles,
+      iconsParsed,
+      invalidIcons,
+      iconBytes,
       samples,
       issues,
     };
