@@ -244,9 +244,19 @@ function validateSource(source: ExboItemSourceRecord): ReturnType<typeof parseFe
   return config;
 }
 
+let sharedDefaultTransport: ExboItemImportTransport | null = null;
+
+/**
+ * Reuse one runtime for the whole worker process. createAdapterRuntime owns an
+ * in-memory per-host sliding-window rate limiter, so constructing it per job
+ * would reset the reviewed EXBO rate policy on every preview/apply request.
+ */
 function createDefaultTransport(
   config: ReturnType<typeof parseFetchConfig>,
 ): ExboItemImportTransport {
+  if (sharedDefaultTransport) {
+    return sharedDefaultTransport;
+  }
   const resolved = resolveHttpSettings(config);
   const runtime = createAdapterRuntime({
     http: {
@@ -295,6 +305,8 @@ function createDefaultTransport(
       };
     },
   };
+  sharedDefaultTransport = transport;
+  return transport;
 }
 
 /**
