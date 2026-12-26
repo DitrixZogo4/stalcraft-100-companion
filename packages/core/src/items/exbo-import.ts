@@ -282,6 +282,284 @@ function createDefaultTransport(
  * metadata, downloads the archive for that exact SHA, and scans it in a
  * bounded stream. It never writes snapshots, claims, item records or jobs.
  */
+export interface ExboItemIconStorage {
+  putObject(key: string, body: Buffer, contentType?: string | null): Promise<void>;
+}
+
+export interface ExboItemApplyResult {
+  readonly itemsCreated: number;
+  readonly revisionsCreated: number;
+  readonly itemsUnchanged: number;
+  readonly iconsStored: number;
+  readonly upstreamCommitSha: string;
+  readonly archiveSha256: string;
+}
+
+interface ExboItemApplyInput {
+  readonly slug: string;
+  readonly name: string;
+  readonly itemType: string;
+  readonly iconPathCandidate: string;
+  readonly sourcePath: string;
+}
+
+/**
+ * Applies only the exact archive previously approved by preview. The archive
+ * is re-downloaded by immutable commit SHA, re-hashed, and fully scanned before
+ * the first database write. Icon objects are content-addressed and uploaded
+ * before the single PostgreSQL transaction, so a failed import can leave only
+ * harmless unreferenced blobs, never partial item revisions.
+ */
+export async function applyExboItemDatabase(
+  client: DbClient,
+  preview: ExboItemImportPreview,
+  storage: ExboItemIconStorage,
+  transport?: ExboItemImportTransport,
+): Promise<ExboItemApplyResult> {
+  if (
+    !preview.canApply ||
+    preview.invalidFiles !== 0 ||
+    preview.invalidIcons !== 0 ||
+    !/^[a-f0-9]{40}$/.test(preview.upstreamCommitSha) ||
+    !/^[a-f0-9]{64}$/.test(preview.archiveSha256)
+  ) {
+    throw new ExboItemImportError(
+      "preview_not_applicable",
+      "The saved preview is not eligible for application.",
+    );
+  }
+
+  const sourceResult = await client.pool.query<ExboItemSourceRecord>(
+    `select id, code, title, url, source_type, tier, fetch_config, is_active
+       from sources
+      where id = $1`,
+    [preview.sourceId],
+  );
+  const source = sourceResult.rows[0];
+  if (!source) {
+    throw new ExboItemImportError("source_not_found", "The EXBO item source registry entry is missing.");
+  }
+  validateSource(source);
+
+  const expectedArchiveUrl = `${EXBO_ITEM_ARCHIVE_URL_PREFIX}${preview.upstreamCommitSha}`;
+  if (
+    source.id !== preview.sourceId ||
+    source.code !== preview.sourceCode ||
+    preview.sourceCode !== EXBO_ITEM_SOURCE_CODE ||
+    preview.archiveUrl !== expectedArchiveUrl
+  ) {
+    throw new ExboItemImportError(
+      "preview_not_applicable",
+      "The saved preview does not match the currently registered EXBO source.",
+    );
+  }
+
+  const config = validateSource(source);
+  const fetcher = transport ?? createDefaultTransport(config);
+  const archiveResponse = await fetcher.fetchArchive(expectedArchiveUrl, {
+    timeoutMs: EXBO_ITEM_ARCHIVE_TIMEOUT_MS,
+    maxResponseBytes: EXBO_ARCHIVE_MAX_COMPRESSED_BYTES,
+    rateLimitPerMinute: config.rateLimitPerMinute ?? 1,
+    maxRedirects: config.maxRedirects ?? 2,
+  });
+  assertTrustedFinalUrl(
+    archiveResponse.finalUrl,
+    "codeload.github.com",
+    `/EXBO-Studio/stalzone-database/tar.gz/${preview.upstreamCommitSha}`,
+  );
+  if (archiveResponse.status !== 200) {
+    archiveResponse.body.destroy();
+    throw new ExboItemImportError(
+      "archive_status_invalid",
+      "GitHub did not return the pinned repository archive.",
+    );
+  }
+
+  const items: ExboItemApplyInput[] = [];
+  const seenSlugs = new Set<string>();
+  const icons = new Map<string, import("./exbo-icon.ts").ExboItemIconRecord>();
+  const scan = await scanExboItemTarGz(archiveResponse.body, {
+    sampleLimit: 0,
+    onItem(item) {
+      if (seenSlugs.has(item.slug)) {
+        throw new ExboItemImportError(
+          "duplicate_item_slug",
+          "The pinned archive contains multiple item files with the same realm and ID.",
+        );
+      }
+      seenSlugs.add(item.slug);
+      items.push({
+        slug: item.slug,
+        name: item.name,
+        itemType: item.itemType,
+        iconPathCandidate: item.iconPathCandidate,
+        sourcePath: item.sourcePath,
+      });
+    },
+    onIcon(icon) {
+      icons.set(icon.sourcePath, icon);
+    },
+  });
+
+  if (
+    scan.archiveSha256 !== preview.archiveSha256 ||
+    scan.itemsParsed !== preview.itemsParsed ||
+    scan.invalidFiles !== preview.invalidFiles ||
+    scan.invalidIcons !== preview.invalidIcons ||
+    scan.iconsParsed !== preview.iconsParsed ||
+    scan.itemFiles !== preview.itemFiles
+  ) {
+    throw new ExboItemImportError(
+      "archive_changed",
+      "The pinned EXBO archive no longer matches the saved preview. Run preview again before applying.",
+    );
+  }
+  if (items.length === 0 || items.length !== preview.itemsParsed) {
+    throw new ExboItemImportError(
+      "preview_not_applicable",
+      "The pinned archive does not contain the expected validated item records.",
+    );
+  }
+
+  const iconKeys = new Map<string, string>();
+  const uploaded = new Set<string>();
+  for (const item of items) {
+    const icon = icons.get(item.iconPathCandidate);
+    if (!icon) {
+      continue;
+    }
+    const key = `items/exbo/icons/${icon.sha256}.png`;
+    if (!uploaded.has(key)) {
+      await storage.putObject(key, icon.bytes, "image/png");
+      uploaded.add(key);
+    }
+    iconKeys.set(item.slug, key);
+  }
+
+  const connection = await client.pool.connect();
+  let itemsCreated = 0;
+  let revisionsCreated = 0;
+  let itemsUnchanged = 0;
+  try {
+    await connection.query("begin");
+    for (const item of items) {
+      await connection.query(
+        `insert into items (slug, created_at)
+         values ($1, now())
+         on conflict (slug) do nothing`,
+        [item.slug],
+      );
+      const itemResult = await connection.query<{
+        id: string;
+        archived_at: Date | string | null;
+      }>(
+        `select id, archived_at from items where slug = $1 for update`,
+        [item.slug],
+      );
+      const itemRow = itemResult.rows[0];
+      if (!itemRow) {
+        throw new Error("An imported item identity could not be locked.");
+      }
+      if (itemRow.archived_at !== null) {
+        throw new ExboItemImportError(
+          "archived_item",
+          "The EXBO importer will not automatically restore an archived catalogue item.",
+        );
+      }
+
+      const iconObjectKey = iconKeys.get(item.slug) ?? null;
+      const currentResult = await connection.query<{
+        id: string;
+        revision_no: number;
+        source_id: string;
+        name: string;
+        item_type: string | null;
+        icon_object_key: string | null;
+        description: string | null;
+      }>(
+        `select id, revision_no, source_id, name, item_type, icon_object_key, description
+           from item_revisions
+          where item_id = $1 and is_current = true
+          for update`,
+        [itemRow.id],
+      );
+      const current = currentResult.rows[0];
+      if (current && current.source_id !== source.id) {
+        throw new ExboItemImportError(
+          "item_source_conflict",
+          "The EXBO importer will not overwrite a catalogue item owned by another source.",
+        );
+      }
+
+      if (
+        current &&
+        current.name === item.name &&
+        current.item_type === item.itemType &&
+        current.icon_object_key === iconObjectKey &&
+        current.description === null
+      ) {
+        itemsUnchanged += 1;
+        continue;
+      }
+
+      let nextRevisionNo: number;
+      if (current) {
+        nextRevisionNo = Number(current.revision_no) + 1;
+        // The database trigger permits only the is_current flag to change.
+        await connection.query(
+          `update item_revisions set is_current = false where id = $1`,
+          [current.id],
+        );
+      } else {
+        const previous = await connection.query<{ max_revision_no: number | null }>(
+          `select max(revision_no)::int as max_revision_no
+             from item_revisions
+            where item_id = $1`,
+          [itemRow.id],
+        );
+        nextRevisionNo = Number(previous.rows[0]?.max_revision_no ?? 0) + 1;
+        itemsCreated += 1;
+      }
+
+      await connection.query(
+        `insert into item_revisions
+           (item_id, revision_no, confidence, source_id, change_summary,
+            is_current, created_at, name, item_type, icon_object_key, description)
+         values ($1, $2, 'unconfirmed', $3, $4, true, now(), $5, $6, $7, null)`,
+        [
+          itemRow.id,
+          nextRevisionNo,
+          source.id,
+          `EXBO ${preview.upstreamCommitSha.slice(0, 12)} · ${item.sourcePath}`,
+          item.name,
+          item.itemType,
+          iconObjectKey,
+        ],
+      );
+      revisionsCreated += 1;
+    }
+    await connection.query("commit");
+  } catch (error) {
+    try {
+      await connection.query("rollback");
+    } catch {
+      // Preserve the original transaction failure.
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+
+  return {
+    itemsCreated,
+    revisionsCreated,
+    itemsUnchanged,
+    iconsStored: iconKeys.size,
+    upstreamCommitSha: preview.upstreamCommitSha,
+    archiveSha256: scan.archiveSha256,
+  };
+}
+
 export async function previewExboItemSource(
   source: ExboItemSourceRecord,
   transport?: ExboItemImportTransport,
