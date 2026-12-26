@@ -102,6 +102,12 @@ export const itemRevisions = pgTable(
     itemType: itemTypeEnum("item_type"),
     iconObjectKey: text("icon_object_key"),
     description: text("description"),
+    externalId: text("external_id"),
+    realm: text("realm"),
+    category: text("category"),
+    sourcePath: text("source_path"),
+    upstreamCommitSha: text("upstream_commit_sha"),
+    sourcePayload: jsonb("source_payload"),
   },
   (t) => [
     unique("item_revisions_item_revision_uq").on(t.itemId, t.revisionNo),
