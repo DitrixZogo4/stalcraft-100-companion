@@ -94,6 +94,20 @@ describe("EXBO item file parser (T-206)", () => {
     }
   });
 
+  it("converts EXBO at-sign markers to display line breaks without changing raw JSON", () => {
+    const payload = itemPayload({
+      name: { type: "text", text: "First line@Second line" },
+    });
+    const result = parse("global/items/weapon/assault_rifle/AbC90.json", payload);
+    expect(result.kind).toBe("item");
+    if (result.kind === "item") {
+      expect(result.item.name).toBe("First line\nSecond line");
+      expect(result.item.names.default).toBe("First line\nSecond line");
+      expect(result.item.rawPayload).toEqual(payload);
+      expect((result.item.rawPayload.name as { text: string }).text).toBe("First line@Second line");
+    }
+  });
+
   it("uses the English translation when a Russian line is absent", () => {
     const payload = itemPayload({
       name: {
