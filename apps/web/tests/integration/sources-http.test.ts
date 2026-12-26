@@ -992,6 +992,50 @@ describe("sources registry API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
     expect(asRecord(asRecord(after.body).source)).toEqual(beforeSource);
   });
 
+  it("protects the EXBO item source from activation or mutation through the generic registry", async () => {
+    const headers = ownerHeaders();
+    const before = await apiRequest(
+      "/api/sources?search=stalzone_item_database_github",
+      { headers },
+    );
+    expect(before.response.status).toBe(200);
+    const listed = asRecord(before.body);
+    const items = Array.isArray(listed.items) ? listed.items : [];
+    const source = items.map(asRecord).find((item) => item.code === "stalzone_item_database_github");
+    expect(source).toMatchObject({
+      code: "stalzone_item_database_github",
+      isActive: false,
+      isProtected: true,
+    });
+    const detail = await apiRequest(`/api/sources/${String(source?.id)}`, { headers });
+    expect(detail.response.status).toBe(200);
+    const sourceRecord = asRecord(asRecord(detail.body).source);
+    expect(sourceRecord).toMatchObject({
+      code: "stalzone_item_database_github",
+      isActive: false,
+      isProtected: true,
+    });
+
+    for (const body of [
+      { isActive: true },
+      { url: "https://example.invalid/unreviewed" },
+      { fetchConfig: { adapter: "http", rateLimitPerMinute: 600 } },
+      { sourceType: "wiki" },
+      { tier: 3 },
+    ]) {
+      const result = await apiRequest(`/api/sources/${String(source?.id)}`, {
+        method: "PATCH",
+        headers,
+        body,
+      });
+      expect(result.response.status, JSON.stringify(body)).toBe(409);
+      expect(result.body, JSON.stringify(body)).toEqual({ error: "protected_source" });
+    }
+
+    const after = await apiRequest(`/api/sources/${String(source?.id)}`, { headers });
+    expect(asRecord(asRecord(after.body).source)).toEqual(sourceRecord);
+  });
+
   it("protects the manual seed source from updates and does not expose physical deletion", async () => {
     const headers = ownerHeaders();
     const seedBefore = await apiRequest(`/api/sources/${seedSourceId}`, { headers });
