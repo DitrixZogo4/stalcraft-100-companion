@@ -1,13 +1,16 @@
 import { gzipSync } from "node:zlib";
+import type { DbClient } from "@stalcraft/db/client";
 import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import {
   EXBO_ITEM_ARCHIVE_URL_PREFIX,
   EXBO_ITEM_COMMIT_API_URL,
+  applyExboItemDatabase,
   ExboItemImportError,
   previewExboItemSource,
   type ExboItemImportTransport,
   type ExboItemSourceRecord,
+  type ExboItemImportPreview,
 } from "../../src/items/exbo-import.ts";
 
 function octal(value: number, width: number): string {
@@ -123,6 +126,100 @@ describe("EXBO item import preview (T-206)", () => {
       `${EXBO_ITEM_ARCHIVE_URL_PREFIX}516f784d1ddc3e69b3d7311424383a32751b914d`,
       expect.objectContaining({ rateLimitPerMinute: 1 }),
     );
+  });
+
+
+  it("applies the exact preview into immutable source-linked revisions in one transaction", async () => {
+    const fetcher = makeTransport();
+    const preview = await previewExboItemSource(source(), fetcher);
+    const revisionInsert: { sql: string; values: unknown[] }[] = [];
+    const transaction: string[] = [];
+    const connection = {
+      query: vi.fn(async (sql: string, values: unknown[] = []) => {
+        transaction.push(sql.trim().split(/\\s+/).slice(0, 3).join(" "));
+        if (sql.includes("insert into items")) {
+          return { rows: [{ id: "0199f0a0-0000-7000-8000-000000000101" }], rowCount: 1 };
+        }
+        if (sql.includes("select id, archived_at")) {
+          return {
+            rows: [{ id: "0199f0a0-0000-7000-8000-000000000101", archived_at: null }],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes("source_payload IS NOT DISTINCT FROM")) {
+          return { rows: [], rowCount: 0 };
+        }
+        if (sql.includes("max(revision_no)")) {
+          return { rows: [{ max_revision_no: null }], rowCount: 1 };
+        }
+        if (sql.includes("insert into item_revisions")) {
+          revisionInsert.push({ sql, values });
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }),
+      release: vi.fn(),
+    };
+    const pool = {
+      query: vi.fn(async () => ({ rows: [source()], rowCount: 1 })),
+      connect: vi.fn(async () => connection),
+    };
+    const client = { pool } as unknown as DbClient;
+    const storage = { putObject: vi.fn(async () => undefined), getObject: vi.fn() };
+
+    const result = await applyExboItemDatabase(client, preview, storage, fetcher);
+
+    expect(result).toMatchObject({
+      itemsCreated: 1,
+      revisionsCreated: 1,
+      itemsUnchanged: 0,
+      iconsStored: 0,
+      upstreamCommitSha: preview.upstreamCommitSha,
+      archiveSha256: preview.archiveSha256,
+    });
+    expect(pool.connect).toHaveBeenCalledTimes(1);
+    expect(transaction).toEqual(["begin", "insert into items (slug,", "select id, archived_at", "select id, revision_no, source_id,", "select max(revision_no)::int as", "insert into item_revisions", "commit"]);
+    expect(revisionInsert).toHaveLength(1);
+    const [sql, values] = [revisionInsert[0]!.sql, revisionInsert[0]!.values];
+    expect(sql).toContain("external_id, realm, category, source_path, upstream_commit_sha, source_payload");
+    expect(values).toEqual(
+      expect.arrayContaining([
+        "AbC90",
+        "global",
+        "weapon/assault_rifle",
+        "global/items/weapon/assault_rifle/AbC90.json",
+        preview.upstreamCommitSha,
+      ]),
+    );
+    expect(JSON.parse(String(values[12]))).toMatchObject({
+      id: "AbC90",
+      category: "weapon/assault_rifle",
+      color: "RANK_VETERAN",
+    });
+    expect(storage.putObject).not.toHaveBeenCalled();
+    expect(connection.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a changed pinned archive before opening a database transaction", async () => {
+    const fetcher = makeTransport();
+    const preview = await previewExboItemSource(source(), fetcher);
+    const pool = {
+      query: vi.fn(async () => ({ rows: [source()], rowCount: 1 })),
+      connect: vi.fn(),
+    };
+    const client = { pool } as unknown as DbClient;
+    const storage = { putObject: vi.fn(async () => undefined), getObject: vi.fn() };
+    const changedPreview: ExboItemImportPreview = {
+      ...preview,
+      archiveSha256: "a".repeat(64),
+    };
+
+    await expect(applyExboItemDatabase(client, changedPreview, storage, fetcher)).rejects.toMatchObject({
+      name: "ExboItemImportError",
+      code: "archive_changed",
+    });
+    expect(pool.connect).not.toHaveBeenCalled();
+    expect(storage.putObject).not.toHaveBeenCalled();
   });
 
   it("refuses an active source so preview never silently enables a scheduled feed", async () => {
