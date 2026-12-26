@@ -324,6 +324,22 @@ describe("EXBO item import preview (T-206)", () => {
     });
   });
 
+  it("destroys archive streams when GitHub redirects outside the pinned codeload endpoint", async () => {
+    const body = Readable.from([archiveBuffer()]);
+    const fetcher = makeTransport({
+      fetchArchive: vi.fn(async () => ({
+        finalUrl: "https://evil.invalid/EXBO-Studio/stalzone-database.tar.gz/516f784d1ddc3e69b3d7311424383a32751b914d",
+        status: 200,
+        body,
+      })),
+    });
+    await expect(previewExboItemSource(source(), fetcher)).rejects.toMatchObject({
+      name: "ExboItemImportError",
+      code: "archive_host_mismatch",
+    });
+    expect(body.destroyed).toBe(true);
+  });
+
   it("pins the reviewed one-request-per-minute source policy", async () => {
     const fetcher = makeTransport();
     await expect(
