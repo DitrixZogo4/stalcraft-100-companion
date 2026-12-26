@@ -129,10 +129,18 @@ function parseSourcePath(
 
   const fileName = segments.at(-1) ?? "";
   const id = fileName.slice(0, -".json".length);
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+  if (
+    id.length === 0 ||
+    Buffer.byteLength(id, "utf8") > 128 ||
+    /[\u0000-\u001f\u007f]/.test(id)
+  ) {
     return { kind: "error", result: fail("invalid_path", "The source path does not contain a valid opaque item ID.") };
   }
-  const category = segments.slice(2, -1).join("/");
+  const categorySegments = segments.slice(2, -1);
+  if (categorySegments.some((segment) => !/^[A-Za-z0-9_-]+$/.test(segment))) {
+    return { kind: "error", result: fail("invalid_path", "The source path contains an unsupported category segment.") };
+  }
+  const category = categorySegments.join("/");
   return { kind: "valid", realm, id, category };
 }
 
@@ -196,7 +204,7 @@ export function parseExboItemFile(sourcePath: string, content: string): ExboItem
   const item: ExboItemRecord = {
     realm: path.realm,
     id: path.id,
-    slug: `stalzone:${path.realm}:${path.id}`,
+    slug: `stalzone:${path.realm}:${encodeURIComponent(path.id)}`,
     category,
     itemType: resolveItemType(category),
     name,

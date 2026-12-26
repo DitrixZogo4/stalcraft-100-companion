@@ -23,7 +23,11 @@ function itemPayload(overrides: Record<string, unknown> = {}): Record<string, un
 }
 
 function parse(path: string, payload: unknown): ExboItemParseResult {
-  return parseExboItemFile(path, JSON.stringify(payload));
+  const serialized = JSON.stringify(payload);
+  if (serialized === undefined) {
+    throw new Error("The test payload must be JSON serializable.");
+  }
+  return parseExboItemFile(path, serialized);
 }
 
 describe("EXBO item file parser (T-206)", () => {
@@ -47,6 +51,17 @@ describe("EXBO item file parser (T-206)", () => {
       sourcePath: "global/items/weapon/assault_rifle/AbC90.json",
       rawPayload: payload,
     });
+  });
+
+  it("preserves opaque ID characters and case without numeric normalization", () => {
+    const payload = itemPayload({ id: "Item ID-X" });
+    const result = parse("global/items/weapon/assault_rifle/Item ID-X.json", payload);
+
+    expect(result.kind).toBe("item");
+    if (result.kind === "item") {
+      expect(result.item.id).toBe("Item ID-X");
+      expect(result.item.slug).toBe("stalzone:global:Item%20ID-X");
+    }
   });
 
   it("uses the English translation when a Russian line is absent", () => {
