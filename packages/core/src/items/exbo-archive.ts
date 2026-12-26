@@ -107,7 +107,7 @@ function verifyTarChecksum(header: Buffer): void {
 }
 
 function parsePaxHeaders(buffer: Buffer): Record<string, string> {
-  const result: Record<string, string> = {};
+  const result = Object.create(null) as Record<string, string>;
   let offset = 0;
   while (offset < buffer.length) {
     const space = buffer.indexOf(0x20, offset);
