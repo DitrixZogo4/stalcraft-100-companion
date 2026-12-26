@@ -91,7 +91,9 @@ function nonEmptyString(value: unknown): string | null {
 
 function resolveItemType(category: string): ExboItemType {
   const rootCategory = category.split("/")[0] ?? "";
-  return ITEM_TYPE_BY_ROOT_CATEGORY[rootCategory] ?? "other";
+  return Object.hasOwn(ITEM_TYPE_BY_ROOT_CATEGORY, rootCategory)
+    ? ITEM_TYPE_BY_ROOT_CATEGORY[rootCategory]!
+    : "other";
 }
 
 function parseSourcePath(
