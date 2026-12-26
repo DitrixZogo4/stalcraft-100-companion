@@ -361,6 +361,7 @@ export async function scanExboItemTarGz(
   const samples: ExboItemArchiveSample[] = [];
   const issues: ExboItemArchiveIssue[] = [];
   const seenPaths = new Set<string>();
+  const seenSlugs = new Set<string>();
   let entriesScanned = 0;
   let itemFiles = 0;
   let itemsParsed = 0;
@@ -471,19 +472,31 @@ export async function scanExboItemTarGz(
           }
           const parsed = parseExboItemFile(normalizedPath, body.toString("utf8"));
           if (parsed.kind === "item") {
-            itemsParsed += 1;
-            if (samples.length < sampleLimit) {
-              samples.push({
-                realm: parsed.item.realm,
-                id: parsed.item.id,
-                slug: parsed.item.slug,
-                category: parsed.item.category,
-                itemType: parsed.item.itemType,
-                name: parsed.item.name,
-                sourcePath: parsed.item.sourcePath,
-              });
+            if (seenSlugs.has(parsed.item.slug)) {
+              invalidFiles += 1;
+              if (issues.length < sampleLimit) {
+                issues.push({
+                  path: normalizedPath,
+                  code: "duplicate_item_slug",
+                  message: "The archive contains multiple JSON files with the same realm and item ID.",
+                });
+              }
+            } else {
+              seenSlugs.add(parsed.item.slug);
+              itemsParsed += 1;
+              if (samples.length < sampleLimit) {
+                samples.push({
+                  realm: parsed.item.realm,
+                  id: parsed.item.id,
+                  slug: parsed.item.slug,
+                  category: parsed.item.category,
+                  itemType: parsed.item.itemType,
+                  name: parsed.item.name,
+                  sourcePath: parsed.item.sourcePath,
+                });
+              }
+              await options.onItem?.(parsed.item);
             }
-            await options.onItem?.(parsed.item);
           } else if (parsed.kind === "skip") {
             variantFilesSkipped += 1;
           } else {
