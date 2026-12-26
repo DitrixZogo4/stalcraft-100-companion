@@ -92,6 +92,41 @@ describe("migrations against real PostgreSQL 18", () => {
       "select count(*)::text as count from pg_type t join pg_namespace n on n.oid = t.typnamespace where n.nspname = 'public' and t.typtype = 'e'",
     );
     expect(Number(enumCount.rows[0]?.count)).toBe(35);
+
+    const itemRevisionMetadata = await client.pool.query<{
+      column_name: string;
+      is_nullable: string;
+      data_type: string;
+    }>(
+      `select column_name, is_nullable, data_type
+         from information_schema.columns
+        where table_schema = 'public'
+          and table_name = 'item_revisions'
+          and column_name in (
+            'external_id', 'realm', 'category', 'source_path',
+            'upstream_commit_sha', 'source_payload'
+          )
+        order by column_name`,
+    );
+    expect(itemRevisionMetadata.rows).toEqual([
+      { column_name: "category", is_nullable: "YES", data_type: "text" },
+      { column_name: "external_id", is_nullable: "YES", data_type: "text" },
+      { column_name: "realm", is_nullable: "YES", data_type: "text" },
+      { column_name: "source_path", is_nullable: "YES", data_type: "text" },
+      { column_name: "source_payload", is_nullable: "YES", data_type: "jsonb" },
+      { column_name: "upstream_commit_sha", is_nullable: "YES", data_type: "text" },
+    ]);
+
+    const itemRevisionChecks = await client.pool.query<{ conname: string }>(
+      `select conname from pg_constraint
+        where conrelid = 'public.item_revisions'::regclass
+          and conname in ('item_revisions_realm_chk', 'item_revisions_upstream_commit_sha_chk')
+        order by conname`,
+    );
+    expect(itemRevisionChecks.rows.map((row) => row.conname)).toEqual([
+      "item_revisions_realm_chk",
+      "item_revisions_upstream_commit_sha_chk",
+    ]);
   });
 
   it("creates review_items with typed FKs, exactly-one CHECK, partial unique indexes and the change_events snapshot unique index", async () => {
