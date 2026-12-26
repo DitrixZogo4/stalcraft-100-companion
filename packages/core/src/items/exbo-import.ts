@@ -23,6 +23,9 @@ export const EXBO_ITEM_ARCHIVE_URL_PREFIX =
   "https://codeload.github.com/EXBO-Studio/stalzone-database/tar.gz/";
 export const EXBO_ITEM_COMMIT_METADATA_MAX_BYTES = 1024 * 1024;
 export const EXBO_ITEM_ARCHIVE_TIMEOUT_MS = 15 * 60 * 1000;
+export const EXBO_ITEM_RATE_LIMIT_PER_MINUTE = 1;
+export const EXBO_ITEM_MAX_REDIRECTS = 2;
+export const EXBO_ITEM_METADATA_TIMEOUT_MS = 15_000;
 
 export interface ExboItemSourceRecord {
   readonly id: string;
@@ -226,6 +229,18 @@ function validateSource(source: ExboItemSourceRecord): ReturnType<typeof parseFe
       "The EXBO item source must use the HTTP adapter and cannot be a manual source.",
     );
   }
+  if (
+    config.timeoutMs !== EXBO_ITEM_METADATA_TIMEOUT_MS ||
+    config.maxResponseBytes !== EXBO_ITEM_COMMIT_METADATA_MAX_BYTES ||
+    config.maxRedirects !== EXBO_ITEM_MAX_REDIRECTS ||
+    config.rateLimitPerMinute !== EXBO_ITEM_RATE_LIMIT_PER_MINUTE ||
+    Object.keys(config.headers).length !== 0
+  ) {
+    throw new ExboItemImportError(
+      "source_config_invalid",
+      "The EXBO source must retain its reviewed 1-request/minute, two-redirect, bounded metadata policy.",
+    );
+  }
   return config;
 }
 
@@ -242,7 +257,7 @@ function createDefaultTransport(
       userAgent: DEFAULT_SOURCE_HTTP_SETTINGS.userAgent,
     },
   });
-  const maxRedirects = config.maxRedirects ?? DEFAULT_SOURCE_HTTP_SETTINGS.maxRedirects;
+  const maxRedirects = EXBO_ITEM_MAX_REDIRECTS;
   const rateLimitPerMinute = config.rateLimitPerMinute ?? 1;
 
   return {
@@ -256,7 +271,7 @@ function createDefaultTransport(
         timeoutMs: options.timeoutMs,
         maxResponseBytes: options.maxResponseBytes,
         maxRedirects,
-        rateLimitPerMinute: options.rateLimitPerMinute,
+        rateLimitPerMinute: EXBO_ITEM_RATE_LIMIT_PER_MINUTE,
         userAgent: DEFAULT_SOURCE_HTTP_SETTINGS.userAgent,
         runtime,
       });
@@ -269,7 +284,7 @@ function createDefaultTransport(
         timeoutMs: options.timeoutMs,
         maxResponseBytes: options.maxResponseBytes,
         maxRedirects: options.maxRedirects,
-        rateLimitPerMinute: options.rateLimitPerMinute,
+        rateLimitPerMinute: EXBO_ITEM_RATE_LIMIT_PER_MINUTE,
         userAgent: DEFAULT_SOURCE_HTTP_SETTINGS.userAgent,
         runtime,
       });
@@ -369,8 +384,8 @@ export async function applyExboItemDatabase(
   const archiveResponse = await fetcher.fetchArchive(expectedArchiveUrl, {
     timeoutMs: EXBO_ITEM_ARCHIVE_TIMEOUT_MS,
     maxResponseBytes: EXBO_ARCHIVE_MAX_COMPRESSED_BYTES,
-    rateLimitPerMinute: config.rateLimitPerMinute ?? 1,
-    maxRedirects: config.maxRedirects ?? 2,
+    rateLimitPerMinute: EXBO_ITEM_RATE_LIMIT_PER_MINUTE,
+    maxRedirects: EXBO_ITEM_MAX_REDIRECTS,
   });
   assertTrustedFinalUrl(
     archiveResponse.finalUrl,
@@ -605,9 +620,9 @@ export async function previewExboItemSource(
   const config = validateSource(source);
   const fetcher = transport ?? createDefaultTransport(config);
   const commitResponse = await fetcher.fetchCommitMetadata(source.url, {
-    timeoutMs: config.timeoutMs ?? DEFAULT_SOURCE_HTTP_SETTINGS.timeoutMs,
+    timeoutMs: EXBO_ITEM_METADATA_TIMEOUT_MS,
     maxResponseBytes: EXBO_ITEM_COMMIT_METADATA_MAX_BYTES,
-    rateLimitPerMinute: config.rateLimitPerMinute ?? 1,
+    rateLimitPerMinute: EXBO_ITEM_RATE_LIMIT_PER_MINUTE,
   });
   assertTrustedFinalUrl(
     commitResponse.finalUrl,
@@ -625,8 +640,8 @@ export async function previewExboItemSource(
   const archiveResponse = await fetcher.fetchArchive(archiveUrl, {
     timeoutMs: EXBO_ITEM_ARCHIVE_TIMEOUT_MS,
     maxResponseBytes: EXBO_ARCHIVE_MAX_COMPRESSED_BYTES,
-    rateLimitPerMinute: config.rateLimitPerMinute ?? 1,
-    maxRedirects: config.maxRedirects ?? 2,
+    rateLimitPerMinute: EXBO_ITEM_RATE_LIMIT_PER_MINUTE,
+    maxRedirects: EXBO_ITEM_MAX_REDIRECTS,
   });
   assertTrustedFinalUrl(
     archiveResponse.finalUrl,
