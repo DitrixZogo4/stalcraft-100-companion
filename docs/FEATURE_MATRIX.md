@@ -30,3 +30,6 @@
 - Терминология: используется `step_rewards` (не `quest_rewards`), конкретные таблицы прогресса (не `character_progress`), `job_runs` (не `monitor_runs`), `reward_campaigns`/`reward_campaign_revisions`/`account_reward_claims`/`character_reward_claims`.
 - Региональные правила — только `reward_region_rules`; `min_level` в v1 отсутствует; Passkey в v1 отсутствует; внешние брокеры очередей не используются.
 - Ревизия 4: `source_id NOT NULL` + `ON DELETE RESTRICT` и seed `manual_owner_observation`; составной FK `(campaign_revision_id, campaign_id)`; исторические ссылки на ревизии (`step_reward_revisions.item_revision_id`, `choice_consequence_revisions.target_*_revision_id`, `reward_items.item_revision_id`, `character_choices.dialogue_node_revision_id`/`dialogue_option_revision_id`); CHECK `note` для `guide_version_items` (P1–P7, N1–N13).
+
+- T-204 (`done`, PR #30): JSON/YAML claims importer, Preview/Apply, row report, idempotency journal, fail-closed pending UUID; post-merge CI run 51959255994 successful.
+- T-205 (`review`, PR #31): read-only data-quality checks in the separate PostgreSQL 18 CI job; see `docs/DATA_QUALITY.md` for warning/error semantics and scope. No external URL requests or automatic repair.
