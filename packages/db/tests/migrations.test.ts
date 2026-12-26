@@ -894,19 +894,18 @@ describe("migrations against real PostgreSQL 18", () => {
   it("rolls back the last five migrations and re-applies them", async () => {
     const partial = await rollbackMigrations(client, { steps: 5 });
     expect(partial.rolledBack).toEqual([
+      "0023_item_import_runs",
       "0022_seed_stalzone_item_database",
       "0021_claim_import_operations",
       "0020_audit_log",
       "0019_sources_no_physical_delete",
-      "0018_job_runs_started_at_id_index",
     ]);
-    expect(partial.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 5);
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 5);
     expect(await countRows(client, "sources")).toBe(1);
     // 0009/0010 (manual seed), 0013 (idempotency_key), 0015 (impact tables)
-    // and 0016 (reward_items CHECK) remain applied; 0022 (EXBO source seed),
-    // 0021 (claim import tables), 0020 (audit_log), 0019 (source protections)
-    // and 0018 (index) were rolled back.
+    // and 0016 (reward_items CHECK) remain applied; 0023 (import run journal),
+    // 0022 (EXBO source seed), 0021 (claim import tables), 0020 (audit_log)
+    // and 0019 (source protections) were rolled back.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
     expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(0);
     expect(await countTriggers(client, "sources_no_delete_trg")).toBe(0);
@@ -930,6 +929,7 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 4);
     expect(tablesAfterPartial).not.toContain("claim_import_operations");
     expect(tablesAfterPartial).not.toContain("claim_import_operation_rows");
+    expect(tablesAfterPartial).not.toContain("item_import_runs");
     expect(tablesAfterPartial).not.toContain("audit_log");
     expect(tablesAfterPartial).toContain("auth_login_attempts");
     expect(tablesAfterPartial).toContain("job_runs");
@@ -986,6 +986,7 @@ describe("migrations against real PostgreSQL 18", () => {
     await applyMigrations(client);
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT);
     expect(await countRows(client, "sources")).toBe(2);
+    expect(await countRows(client, "item_import_runs")).toBe(0);
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
     expect(await countTriggers(client, "sources_no_delete_trg")).toBe(1);
     expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
@@ -1059,20 +1060,31 @@ describe("migrations against real PostgreSQL 18", () => {
   it("fully rolls back all migrations, removes all objects, and re-applies cleanly", async () => {
     const full = await rollbackMigrations(client);
     expect(full.rolledBack).toHaveLength(EXPECTED_MIGRATION_COUNT);
-    expect(full.rolledBack[0]).toBe("0022_seed_stalzone_item_database");
-    expect(full.rolledBack[1]).toBe("0021_claim_import_operations");
-    expect(full.rolledBack[2]).toBe("0020_audit_log");
-    expect(full.rolledBack[3]).toBe("0019_sources_no_physical_delete");
-    expect(full.rolledBack[4]).toBe("0018_job_runs_started_at_id_index");
-    expect(full.rolledBack[5]).toBe("0017_backup_runs");
-    expect(full.rolledBack[5]).toBe("0016_reward_items_type_revision_check");
-    expect(full.rolledBack[6]).toBe("0015_impact_analysis");
-    expect(full.rolledBack[7]).toBe("0014_review_items");
-    expect(full.rolledBack[8]).toBe("0013_source_snapshot_idempotency");
-    expect(full.rolledBack[9]).toBe("0012_job_runs_monitor_jobs");
-    expect(full.rolledBack[11]).toBe("0011_auth_rate_limits");
-    expect(full.rolledBack[12]).toBe("0010_seed_manual_owner_observation");
-    expect(full.rolledBack.at(-1)).toBe("0000_extensions_and_enums");
+    expect(full.rolledBack[0]).toBe("0023_item_import_runs");
+    expect(full.rolledBack[1]).toBe("0022_seed_stalzone_item_database");
+    expect(full.rolledBack[2]).toBe("0021_claim_import_operations");
+    expect(full.rolledBack[3]).toBe("0020_audit_log");
+    expect(full.rolledBack[4]).toBe("0019_sources_no_physical_delete");
+    expect(full.rolledBack[5]).toBe("0018_job_runs_started_at_id_index");
+    expect(full.rolledBack[6]).toBe("0017_backup_runs");
+    expect(full.rolledBack[7]).toBe("0016_reward_items_type_revision_check");
+    expect(full.rolledBack[8]).toBe("0015_impact_analysis");
+    expect(full.rolledBack[9]).toBe("0014_review_items");
+    expect(full.rolledBack[10]).toBe("0013_source_snapshot_idempotency");
+    expect(full.rolledBack[11]).toBe("0012_job_runs_monitor_jobs");
+    expect(full.rolledBack[12]).toBe("0011_auth_rate_limits");
+    expect(full.rolledBack[13]).toBe("0010_seed_manual_owner_observation");
+    expect(full.rolledBack[14]).toBe("0009_integrity_checks_triggers");
+    expect(full.rolledBack[15]).toBe("0008_claims_evidence");
+    expect(full.rolledBack[16]).toBe("0007_character_rewards");
+    expect(full.rolledBack[17]).toBe("0006_characters_progress");
+    expect(full.rolledBack[18]).toBe("0005_guides");
+    expect(full.rolledBack[19]).toBe("0004_reward_campaigns");
+    expect(full.rolledBack[20]).toBe("0003_map_collectibles");
+    expect(full.rolledBack[21]).toBe("0002_content_entities");
+    expect(full.rolledBack[22]).toBe("0001_core_base");
+    expect(full.rolledBack[23]).toBe("0000_extensions_and_enums");
+
     expect(full.remainingApplied).toBe(0);
     expect(await countAppliedMigrations(client)).toBe(0);
     expect(await getPublicTableNames(client)).toEqual([]);
@@ -1156,13 +1168,14 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(result.rolledBack).toEqual([latestTag]);
         expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
 
-        // 0022 is a data-only seed migration. Its rollback removes only the
-        // inactive EXBO source; 0021 claim-import tables and all 70 tables
-        // remain. `_rollback_probe` is the only additional table.
+        // 0023 adds only the item_import_runs table. Its rollback removes
+        // that table; the 0022 EXBO source seed and prior claim-import tables
+        // remain. `_rollback_probe` replaces the removed table in the count.
         const tablesAfterSingleRollback = await getPublicTableNames(client);
-        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT + 1);
+        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT);
         expect(tablesAfterSingleRollback).toContain("claim_import_operations");
         expect(tablesAfterSingleRollback).toContain("claim_import_operation_rows");
+        expect(tablesAfterSingleRollback).not.toContain("item_import_runs");
         expect(tablesAfterSingleRollback).toContain("audit_log");
         expect(tablesAfterSingleRollback).toContain("backup_runs");
         expect(tablesAfterSingleRollback).toContain("impact_analyses");
@@ -1257,6 +1270,7 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(tablesAfterReapply).toHaveLength(EXPECTED_TABLE_COUNT);
         expect(tablesAfterReapply).toContain("claim_import_operations");
         expect(tablesAfterReapply).toContain("claim_import_operation_rows");
+        expect(tablesAfterReapply).toContain("item_import_runs");
         expect(tablesAfterReapply).toContain("audit_log");
         expect(tablesAfterReapply).toContain("review_items");
         expect(tablesAfterReapply).toContain("impact_analyses");

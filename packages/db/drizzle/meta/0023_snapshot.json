@@ -10746,7 +10746,9 @@
           "name": "item_import_runs_pending_result_chk",
           "value": "\"status\" not in ('queued', 'running') or (\"preview\" is null and \"completed_at\" is null and \"error_code\" is null and \"error_message\" is null)"
         }
-      }
+      },
+      "policies": {},
+      "isRLSEnabled": false
     }
   },
   "enums": {
