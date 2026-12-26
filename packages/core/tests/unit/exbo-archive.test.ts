@@ -1,4 +1,4 @@
-import { gzipSync } from "node:zlib";
+import { deflateSync, gzipSync } from "node:zlib";
 import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { scanExboItemTarGz } from "../../src/items/exbo-archive.ts";
@@ -50,6 +50,41 @@ function makeTarGz(entries: readonly Buffer[]): Buffer {
   return gzipSync(Buffer.concat([...entries, Buffer.alloc(1024)]));
 }
 
+function pngCrc32(bytes: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ ((crc & 1) !== 0 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const result = Buffer.alloc(data.byteLength + 12);
+  result.writeUInt32BE(data.byteLength, 0);
+  result.write(type, 4, 4, "ascii");
+  data.copy(result, 8);
+  result.writeUInt32BE(pngCrc32(result.subarray(4, 8 + data.byteLength)), 8 + data.byteLength);
+  return result;
+}
+
+function validPng(): Buffer {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(1, 0);
+  ihdr.writeUInt32BE(1, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([
+    signature,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", deflateSync(Buffer.from([0, 0, 0, 0, 0]))),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
 function validItem(id = "AbC90"): Record<string, unknown> {
   return {
     id,
@@ -92,6 +127,34 @@ describe("EXBO item TAR.GZ archive scanner (T-206)", () => {
     expect(result.archiveSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(result.compressedBytes).toBeGreaterThan(0);
     expect(result.expandedBytes).toBeGreaterThan(0);
+  });
+
+
+  it("scans only structurally valid PNG icons and provides backpressure to the caller", async () => {
+    const collected: string[] = [];
+    const result = await scan2(
+      [
+        tarEntry(
+          "stalzone-database/global/items/weapon/assault_rifle/AbC90.json",
+          JSON.stringify(validItem()),
+        ),
+        tarEntry(
+          "stalzone-database/global/icons/weapon/assault_rifle/AbC90.png",
+          validPng(),
+        ),
+      ],
+      { onIcon: (icon) => collected.push(icon.sourcePath) },
+    );
+
+    expect(result).toMatchObject({
+      itemFiles: 1,
+      itemsParsed: 1,
+      iconFiles: 1,
+      iconsParsed: 1,
+      invalidIcons: 0,
+    });
+    expect(result.iconBytes).toBeGreaterThan(0);
+    expect(collected).toEqual(["global/icons/weapon/assault_rifle/AbC90.png"]);
   });
 
   it("skips variant JSON without counting it as a primary item", async () => {
