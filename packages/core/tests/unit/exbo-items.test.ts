@@ -64,6 +64,20 @@ describe("EXBO item file parser (T-206)", () => {
     }
   });
 
+  it("supports plain text item names for non-localized values", () => {
+    const payload = itemPayload({
+      name: { type: "text", text: "$5" },
+    });
+    const result = parse("global/items/currency/token/AbC90.json", payload);
+
+    expect(result.kind).toBe("item");
+    if (result.kind === "item") {
+      expect(result.item.name).toBe("$5");
+      expect(result.item.names).toEqual({ default: "$5" });
+      expect(result.item.itemType).toBe("currency");
+    }
+  });
+
   it("uses the English translation when a Russian line is absent", () => {
     const payload = itemPayload({
       name: {

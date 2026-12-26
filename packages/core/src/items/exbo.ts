@@ -207,27 +207,32 @@ export function parseExboItemFile(sourcePath: string, content: string): ExboItem
     );
   }
 
-  if (
-    !isRecord(parsed.name) ||
-    parsed.name.type !== "translation" ||
-    !isRecord(parsed.name.lines)
-  ) {
-    return fail(
-      "missing_name",
-      "The item name must contain a translation object with locale lines.",
-    );
+  if (!isRecord(parsed.name)) {
+    return fail("missing_name", "The item name must be a supported text or translation object.");
   }
 
   const names: Record<string, string> = {};
-  for (const [locale, rawName] of Object.entries(parsed.name.lines)) {
-    const name = nonEmptyString(rawName);
-    if (name) {
-      names[locale] = name;
+  let name: string | null = null;
+  if (parsed.name.type === "translation" && isRecord(parsed.name.lines)) {
+    for (const [locale, rawName] of Object.entries(parsed.name.lines)) {
+      const localizedName = nonEmptyString(rawName);
+      if (localizedName) {
+        names[locale] = localizedName;
+      }
+    }
+    name = names.ru ?? names.en ?? null;
+  } else if (parsed.name.type === "text") {
+    const plainText = nonEmptyString(parsed.name.text);
+    if (plainText) {
+      names.default = plainText;
+      name = plainText;
     }
   }
-  const name = names.ru ?? names.en;
   if (!name) {
-    return fail("missing_name", "The item name must contain a non-empty ru or en translation.");
+    return fail(
+      "missing_name",
+      "The item name must contain a non-empty text value or ru/en translation.",
+    );
   }
   if (parsed.infoBlocks !== undefined && !Array.isArray(parsed.infoBlocks)) {
     return fail("invalid_item", "The item infoBlocks field must be an array when present.");
