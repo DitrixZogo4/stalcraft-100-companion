@@ -80,6 +80,34 @@ describe("EXBO item file parser (T-206)", () => {
     }
   });
 
+  it("accepts the official single-segment backpacks category and matching icon path", () => {
+    const payload = itemPayload({
+      id: "0ndk",
+      category: "backpacks",
+      name: {
+        type: "translation",
+        key: "item.bag.tasche.name",
+        args: {},
+        lines: { ru: "Ягдташ", en: "Jagdtasche" },
+      },
+    });
+    const result = parse("global/items/backpacks/0ndk.json", payload);
+
+    expect(result.kind).toBe("item");
+    if (result.kind === "item") {
+      expect(result.item).toMatchObject({
+        realm: "global",
+        id: "0ndk",
+        slug: "stalzone:global:0ndk",
+        category: "backpacks",
+        itemType: "other",
+        name: "Ягдташ",
+        iconPathCandidate: "global/icons/backpacks/0ndk.png",
+        sourcePath: "global/items/backpacks/0ndk.json",
+      });
+    }
+  });
+
   it("supports plain text item names for non-localized values", () => {
     const payload = itemPayload({
       name: { type: "text", text: "$5" },
