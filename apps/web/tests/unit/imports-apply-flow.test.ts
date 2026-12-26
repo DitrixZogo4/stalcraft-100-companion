@@ -3,12 +3,15 @@ import type { ClaimImportReport } from "@stalcraft/core";
 import {
   IMPORT_APPLY_NETWORK_ERROR_MESSAGE,
   IMPORT_APPLY_PATH,
+  IMPORT_APPLY_PENDING_CONFLICT_MESSAGE,
+  IMPORT_APPLY_PENDING_CORRUPTED_MESSAGE,
   IMPORT_APPLY_STORAGE_UNAVAILABLE_MESSAGE,
   INITIAL_IMPORT_APPLY_FLOW_STATE,
   runImportApplyFlow,
 } from "../../lib/imports/apply-flow.ts";
 import {
   IMPORT_PENDING_OPERATION_STORAGE_KEY,
+  inspectPendingImportOperation,
   isImportIdempotencyKey,
   readPendingImportOperation,
   type ImportOperationStorage,
@@ -78,6 +81,7 @@ function sentKey(call: FetchCall): string {
 }
 
 const CONTENT = '{"schemaVersion":1,"kind":"claims","records":[]}';
+const OTHER_CONTENT = '{"schemaVersion":1,"kind":"claims","records":[{"claimKey":"other"}]}';
 
 describe("imports Apply flow (unit)", () => {
   it("sends Apply with a persisted key, closes the operation on the final report and gives the next intent a new UUID", async () => {
@@ -249,7 +253,7 @@ describe("imports Apply flow (unit)", () => {
     expect(readPendingImportOperation(storage)).toBeNull();
   });
 
-  it("reuses the previous UUID after a reload when sessionStorage is available", async () => {
+  it("reuses the previous UUID after a reload, rejects another file first and never duplicates claims", async () => {
     const storage = memoryStorage();
     const firstFetch = fakeFetch(() => {
       throw new Error("network down");
@@ -264,8 +268,31 @@ describe("imports Apply flow (unit)", () => {
     });
     expect(first.kind).toBe("network_error");
     const firstKey = sentKey(firstFetch.calls[0]!);
+    const rawPending = storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY);
+    expect(readPendingImportOperation(storage)?.idempotencyKey).toBe(firstKey);
 
     // Simulate a page reload: fresh in-memory state, same sessionStorage.
+    // Choosing another file must be rejected without a request or a write.
+    const rejectedFetch = fakeFetch(
+      () => new Response(JSON.stringify(applyReport()), { status: 200 }),
+    );
+    const otherFileAfterReload = await runImportApplyFlow({
+      storage,
+      format: "json",
+      content: OTHER_CONTENT,
+      csrfToken: "csrf-token-fixture",
+      state: INITIAL_IMPORT_APPLY_FLOW_STATE,
+      fetchImpl: rejectedFetch.fetchImpl,
+    });
+    expect(otherFileAfterReload.kind).toBe("not_sent");
+    if (otherFileAfterReload.kind === "not_sent") {
+      expect(otherFileAfterReload.message).toBe(IMPORT_APPLY_PENDING_CONFLICT_MESSAGE);
+    }
+    expect(rejectedFetch.calls).toHaveLength(0);
+    expect(storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY)).toBe(rawPending);
+
+    // Re-selecting the original file after reload verifies the digest and
+    // restores the stored UUID.
     const reloadedFetch = fakeFetch(
       () => new Response(JSON.stringify(applyReport()), { status: 200 }),
     );
@@ -370,6 +397,143 @@ describe("imports Apply flow (unit)", () => {
     });
     expect(fresh.kind).toBe("report");
     expect(sentKey(calls[1]!)).not.toBe(firstKey);
+  });
+
+  it("keeps the pending UUID after a network error, 500 or 503, rejects another file, and retries the original with the same key", async () => {
+    const failureModes = ["network", "500", "503"] as const;
+    for (const mode of failureModes) {
+      const storage = memoryStorage();
+      let fail = true;
+      const { fetchImpl, calls } = fakeFetch(() => {
+        if (!fail) {
+          return new Response(JSON.stringify(applyReport()), { status: 200 });
+        }
+        if (mode === "network") {
+          throw new Error("network down");
+        }
+        return new Response(
+          JSON.stringify(
+            mode === "503"
+              ? {
+                  error: "operation_pending",
+                  issues: [
+                    {
+                      path: "idempotencyKey",
+                      code: "operation_pending",
+                      message: "The import operation result is not confirmed yet.",
+                    },
+                  ],
+                }
+              : { error: "internal", issues: [] },
+          ),
+          { status: mode === "503" ? 503 : 500 },
+        );
+      });
+
+      const first = await runImportApplyFlow({
+        storage,
+        format: "json",
+        content: CONTENT,
+        csrfToken: "csrf-token-fixture",
+        state: INITIAL_IMPORT_APPLY_FLOW_STATE,
+        fetchImpl,
+      });
+      expect(first.kind, mode).not.toBe("report");
+      const firstKey = sentKey(calls[0]!);
+      expect(isImportIdempotencyKey(firstKey), mode).toBe(true);
+      const rawPending = storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY);
+      expect(rawPending, mode).toBeDefined();
+      expect(readPendingImportOperation(storage)?.idempotencyKey, mode).toBe(firstKey);
+      expect(first.state.pending?.idempotencyKey, mode).toBe(firstKey);
+
+      // Another file/format while unconfirmed is rejected before any request
+      // and never replaces the stored key or digest.
+      const rejected = await runImportApplyFlow({
+        storage,
+        format: "json",
+        content: OTHER_CONTENT,
+        csrfToken: "csrf-token-fixture",
+        state: first.state,
+        fetchImpl,
+      });
+      expect(rejected.kind, mode).toBe("not_sent");
+      if (rejected.kind === "not_sent") {
+        expect(rejected.message, mode).toBe(IMPORT_APPLY_PENDING_CONFLICT_MESSAGE);
+      }
+      expect(calls, mode).toHaveLength(1);
+      expect(storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY), mode).toBe(rawPending);
+      expect(rejected.state.pending?.idempotencyKey, mode).toBe(firstKey);
+
+      // Retrying the original file reuses the same UUID and closes the op.
+      fail = false;
+      const retry = await runImportApplyFlow({
+        storage,
+        format: "json",
+        content: CONTENT,
+        csrfToken: "csrf-token-fixture",
+        state: rejected.state,
+        fetchImpl,
+      });
+      expect(retry.kind, mode).toBe("report");
+      expect(calls, mode).toHaveLength(2);
+      expect(sentKey(calls[1]!), mode).toBe(firstKey);
+      expect(readPendingImportOperation(storage), mode).toBeNull();
+      expect(retry.state, mode).toEqual({ pending: null, forceNew: false });
+    }
+  });
+
+  it("refuses to send Apply when the stored pending record is corrupted and leaves it untouched", async () => {
+    const storage = memoryStorage();
+    const corrupted = "{ not valid pending json";
+    storage.setItem(IMPORT_PENDING_OPERATION_STORAGE_KEY, corrupted);
+    const { fetchImpl, calls } = fakeFetch(
+      () => new Response(JSON.stringify(applyReport()), { status: 200 }),
+    );
+    const outcome = await runImportApplyFlow({
+      storage,
+      format: "json",
+      content: CONTENT,
+      csrfToken: "csrf-token-fixture",
+      state: INITIAL_IMPORT_APPLY_FLOW_STATE,
+      fetchImpl,
+    });
+    expect(outcome.kind).toBe("not_sent");
+    if (outcome.kind === "not_sent") {
+      expect(outcome.message).toBe(IMPORT_APPLY_PENDING_CORRUPTED_MESSAGE);
+    }
+    expect(calls).toHaveLength(0);
+    expect(storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY)).toBe(corrupted);
+    expect(outcome.state).toEqual(INITIAL_IMPORT_APPLY_FLOW_STATE);
+  });
+
+  it("does not send Apply when the stored key cannot be confirmed by reading it back", async () => {
+    const storage = memoryStorage();
+    const readbackMismatch: ImportOperationStorage = {
+      getItem: storage.getItem,
+      setItem: (key, value) => {
+        // Store a damaged value: the write was not confirmed by readback.
+        storage.setItem(key, value.slice(0, -1));
+      },
+      removeItem: storage.removeItem,
+    };
+    const { fetchImpl, calls } = fakeFetch(
+      () => new Response(JSON.stringify(applyReport()), { status: 200 }),
+    );
+    const outcome = await runImportApplyFlow({
+      storage: readbackMismatch,
+      format: "json",
+      content: CONTENT,
+      csrfToken: "csrf-token-fixture",
+      state: INITIAL_IMPORT_APPLY_FLOW_STATE,
+      fetchImpl,
+    });
+    expect(outcome.kind).toBe("not_sent");
+    if (outcome.kind === "not_sent") {
+      expect(outcome.message).toBe(IMPORT_APPLY_STORAGE_UNAVAILABLE_MESSAGE);
+    }
+    expect(calls).toHaveLength(0);
+    expect(inspectPendingImportOperation(storage)).toEqual({ kind: "corrupted" });
+    expect(outcome.state).toEqual(INITIAL_IMPORT_APPLY_FLOW_STATE);
   });
 
   it("forces a new key after a finished operation whose storage cleanup failed", async () => {

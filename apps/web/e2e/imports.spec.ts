@@ -50,6 +50,59 @@ function jsonImportFile(records: unknown[]): string {
   return JSON.stringify({ schemaVersion: 1, kind: "claims", records }, null, 2);
 }
 
+function yamlImportFile(claimKey: string): string {
+  return [
+    "schemaVersion: 1",
+    "kind: claims",
+    "records:",
+    `  - claimKey: ${claimKey}`,
+    "    subject:",
+    "      type: item_revision_id",
+    `      revisionId: "${ITEM_REVISION_ID}"`,
+    "    value:",
+    "      fixture: true",
+    `      claimKey: ${claimKey}`,
+    '    notes: "E2E reload YAML note"',
+    "    evidence:",
+    `      - sourceId: "${OFFICIAL_SOURCE_ID}"`,
+    `        snapshotId: "${OFFICIAL_SNAPSHOT_ID}"`,
+    '        url: "https://example.invalid/e2e-fixture#import-yaml-reload"',
+    '        quote: "E2E reload YAML quote"',
+    "        locator: null",
+    '        seenAt: "2026-01-05T10:00:00.000Z"',
+  ].join("\n");
+}
+
+const PENDING_OPERATION_STORAGE_KEY = "stalcraft.imports.pendingApplyOperation.v1";
+
+function readPendingOperationRaw(page: Page): Promise<string | null> {
+  return page.evaluate(
+    (storageKey) => window.sessionStorage.getItem(storageKey),
+    PENDING_OPERATION_STORAGE_KEY,
+  );
+}
+
+function parsePendingOperation(raw: string | null): {
+  idempotencyKey: string;
+  format: string;
+  contentDigest: string;
+} {
+  if (raw === null) {
+    throw new Error("expected a stored pending operation");
+  }
+  return JSON.parse(raw) as {
+    idempotencyKey: string;
+    format: string;
+    contentDigest: string;
+  };
+}
+
+function acceptNextDialog(page: Page): void {
+  page.once("dialog", (dialog) => {
+    void dialog.accept();
+  });
+}
+
 async function uploadImportFile(
   page: Page,
   name: string,
@@ -525,5 +578,396 @@ test.describe("claims JSON/YAML importer (E2E, T-204)", () => {
       has: page.getByText("e2e.imports.retry.one", { exact: true }),
     });
     await expect(claimRows).toHaveCount(1);
+  });
+
+  test("7. network error keeps the pending key; Reset is rejected until the final report and the retry reuses the same UUID", async ({
+    page,
+  }) => {
+    await loginThroughForm(page, E2E_OWNER_EMAIL, E2E_OWNER_PASSWORD);
+    await page.goto("/imports");
+    await expect(page.getByRole("heading", { name: "Импорт утверждений (claims)" })).toBeVisible();
+
+    const claimKey = "e2e.imports.reset.retry.one";
+    const fileContent = jsonImportFile([importRecord(claimKey)]);
+    const keys: Array<string | null> = [];
+    let applyRequests = 0;
+    let firstClaimId: string | null = null;
+
+    await page.route("**/api/imports/claims/apply", async (route) => {
+      applyRequests += 1;
+      const payload = route.request().postDataJSON() as { idempotencyKey?: unknown };
+      keys.push(typeof payload.idempotencyKey === "string" ? payload.idempotencyKey : null);
+      if (applyRequests === 1) {
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        const body = (await response.json()) as {
+          rows?: Array<{ claimId?: string | null }>;
+        };
+        firstClaimId = body.rows?.[0]?.claimId ?? null;
+        await route.abort("failed");
+        return;
+      }
+      await route.continue();
+    });
+
+    await uploadImportFile(page, "e2e-imports-reset-retry.json", "application/json", fileContent);
+    await page.getByRole("button", { name: /Preview/ }).click();
+    await expect(previewReport(page)).toBeVisible();
+    acceptNextDialog(page);
+    await page.getByRole("button", { name: "Применить импорт" }).click();
+
+    await expect(page.locator(".form-error")).toContainText("Не удалось отправить запрос");
+    const pendingNotice = page.locator("[data-import-pending-notice]");
+    await expect(pendingNotice).toBeVisible();
+    await expect(pendingNotice).toContainText("не подтверждена сервером");
+    await expect(pendingNotice).toContainText("Сбросить");
+    expect(applyRequests).toBe(1);
+    expect(typeof firstClaimId).toBe("string");
+    const rawAfterError = await readPendingOperationRaw(page);
+    const pendingAfterError = parsePendingOperation(rawAfterError);
+    expect(Object.keys(pendingAfterError).sort()).toEqual([
+      "contentDigest",
+      "format",
+      "idempotencyKey",
+    ]);
+    expect(rawAfterError).not.toContain(claimKey);
+    expect(rawAfterError).not.toContain("E2E import quote");
+    expect(pendingAfterError.idempotencyKey).toBe(keys[0]);
+    expect(pendingAfterError.format).toBe("json");
+    expect(pendingAfterError.contentDigest).toMatch(/^[0-9a-f]{64}$/);
+
+    // Reset while the result is unconfirmed is rejected: it does not clear
+    // the pending key, the selected original file or the preview.
+    await page.getByRole("button", { name: "Сбросить" }).click();
+    await expect(page.locator(".form-error")).toContainText("Сброс временно недоступен");
+    await expect(previewReport(page)).toBeVisible();
+    await expect(page.locator("[data-import-file-info]")).toContainText(
+      "e2e-imports-reset-retry.json",
+    );
+    expect(await readPendingOperationRaw(page)).toBe(rawAfterError);
+    const applyButton = page.getByRole("button", { name: "Применить импорт" });
+    await expect(applyButton).toBeEnabled();
+
+    // Retry the same file: the same UUID is sent and the stored report is
+    // returned without importing the record twice.
+    acceptNextDialog(page);
+    await applyButton.click();
+    const applied = applyReport(page);
+    await expect(applied).toBeVisible();
+    await expect(applied.locator('[data-import-total="succeeded"]')).toHaveText("1");
+    if (firstClaimId !== null) {
+      await expect(applied.locator('tr[data-import-row="1"]')).toContainText(firstClaimId);
+    }
+    expect(applyRequests).toBe(2);
+    expect(keys[1]).toBe(keys[0]);
+    await expect(pendingNotice).toHaveCount(0);
+    expect(await readPendingOperationRaw(page)).toBeNull();
+
+    // After the terminal report Reset works normally.
+    await page.getByRole("button", { name: "Сбросить" }).click();
+    await expect(page.locator("[data-import-file-info]")).toContainText("Файл не выбран.");
+    await expect(applyReport(page)).toHaveCount(0);
+    expect(await readPendingOperationRaw(page)).toBeNull();
+
+    await page.goto("/claims");
+    await expect(page.getByRole("heading", { name: "Утверждения (claims)" })).toBeVisible();
+    const claimRows = page.locator("tr", {
+      has: page.getByText(claimKey, { exact: true }),
+    });
+    await expect(claimRows).toHaveCount(1);
+  });
+
+  test("8. 503 keeps operation A pending; format change and file B are rejected without overwriting key A; returning to A reuses its UUID", async ({
+    page,
+  }) => {
+    await loginThroughForm(page, E2E_OWNER_EMAIL, E2E_OWNER_PASSWORD);
+    await page.goto("/imports");
+    await expect(page.getByRole("heading", { name: "Импорт утверждений (claims)" })).toBeVisible();
+
+    const claimKeyA = "e2e.imports.pending.file.a";
+    const claimKeyB = "e2e.imports.pending.file.b";
+    const contentA = jsonImportFile([importRecord(claimKeyA)]);
+    const contentB = jsonImportFile([importRecord(claimKeyB)]);
+    const keys: Array<string | null> = [];
+    let applyRequests = 0;
+    let failWith503 = true;
+
+    await page.route("**/api/imports/claims/apply", async (route) => {
+      applyRequests += 1;
+      const payload = route.request().postDataJSON() as { idempotencyKey?: unknown };
+      keys.push(typeof payload.idempotencyKey === "string" ? payload.idempotencyKey : null);
+      if (failWith503) {
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({
+            error: "operation_pending",
+            issues: [
+              {
+                path: "idempotencyKey",
+                code: "operation_pending",
+                message: "The import operation result is not confirmed yet.",
+              },
+            ],
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await uploadImportFile(page, "e2e-imports-file-a.json", "application/json", contentA);
+    await page.getByRole("button", { name: /Preview/ }).click();
+    await expect(previewReport(page)).toBeVisible();
+    acceptNextDialog(page);
+    await page.getByRole("button", { name: "Применить импорт" }).click();
+
+    await expect(page.locator(".form-error")).toContainText("operation_pending");
+    await expect(page.locator("[data-import-pending-notice]")).toBeVisible();
+    expect(applyRequests).toBe(1);
+    const rawPending = await readPendingOperationRaw(page);
+    const pendingA = parsePendingOperation(rawPending);
+    expect(pendingA.idempotencyKey).toBe(keys[0]);
+    expect(pendingA.format).toBe("json");
+
+    // Format change is prohibited while the operation is unresolved.
+    const formatSelect = page.getByLabel("Формат файла");
+    await formatSelect.selectOption("yaml");
+    await expect(formatSelect).toHaveValue("json");
+    await expect(page.locator(".form-error")).toContainText("формат операции менять нельзя");
+    expect(await readPendingOperationRaw(page)).toBe(rawPending);
+    expect(applyRequests).toBe(1);
+
+    // Another file B is rejected and cannot replace the stored key/digest.
+    await uploadImportFile(page, "e2e-imports-file-b.json", "application/json", contentB);
+    await expect(page.locator(".form-error")).toContainText("другой файл применить нельзя");
+    await expect(page.locator("[data-import-file-info]")).toContainText("Файл не выбран.");
+    expect(await readPendingOperationRaw(page)).toBe(rawPending);
+    expect(applyRequests).toBe(1);
+
+    // Returning to A restores the pending operation and retries with key A.
+    await uploadImportFile(page, "e2e-imports-file-a.json", "application/json", contentA);
+    await expect(page.locator("[data-import-file-info]")).toContainText("e2e-imports-file-a.json");
+    await expect(page.locator(".form-error")).toHaveCount(0);
+    // Preview stays read-only and leaves the stored pending operation intact.
+    await page.getByRole("button", { name: /Preview/ }).click();
+    await expect(previewReport(page)).toBeVisible();
+    expect(await readPendingOperationRaw(page)).toBe(rawPending);
+    failWith503 = false;
+    acceptNextDialog(page);
+    await page.getByRole("button", { name: "Применить импорт" }).click();
+
+    const applied = applyReport(page);
+    await expect(applied).toBeVisible();
+    await expect(applied.locator('[data-import-total="succeeded"]')).toHaveText("1");
+    expect(applyRequests).toBe(2);
+    expect(keys[1]).toBe(pendingA.idempotencyKey);
+    expect(await readPendingOperationRaw(page)).toBeNull();
+    await expect(page.locator("[data-import-pending-notice]")).toHaveCount(0);
+
+    await page.goto("/claims");
+    await expect(page.getByRole("heading", { name: "Утверждения (claims)" })).toBeVisible();
+    await expect(
+      page.locator("tr", { has: page.getByText(claimKeyA, { exact: true }) }),
+    ).toHaveCount(1);
+    await expect(
+      page.locator("tr", { has: page.getByText(claimKeyB, { exact: true }) }),
+    ).toHaveCount(0);
+  });
+
+  test("9. after reload the pending YAML operation is detected; choosing A restores its UUID and a wrong file is rejected", async ({
+    page,
+  }) => {
+    await loginThroughForm(page, E2E_OWNER_EMAIL, E2E_OWNER_PASSWORD);
+    await page.goto("/imports");
+    await expect(page.getByRole("heading", { name: "Импорт утверждений (claims)" })).toBeVisible();
+
+    const claimKeyA = "e2e.imports.reload.yaml.one";
+    const claimKeyB = "e2e.imports.reload.yaml.other";
+    const contentA = yamlImportFile(claimKeyA);
+    const contentB = yamlImportFile(claimKeyB);
+    const keys: Array<string | null> = [];
+    let applyRequests = 0;
+    let firstClaimId: string | null = null;
+
+    await page.route("**/api/imports/claims/apply", async (route) => {
+      applyRequests += 1;
+      const payload = route.request().postDataJSON() as { idempotencyKey?: unknown };
+      keys.push(typeof payload.idempotencyKey === "string" ? payload.idempotencyKey : null);
+      if (applyRequests === 1) {
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        const body = (await response.json()) as {
+          rows?: Array<{ claimId?: string | null }>;
+        };
+        firstClaimId = body.rows?.[0]?.claimId ?? null;
+        await route.abort("failed");
+        return;
+      }
+      await route.continue();
+    });
+
+    await uploadImportFile(page, "e2e-imports-reload-a.yaml", "application/yaml", contentA);
+    await expect(page.getByLabel("Формат файла")).toHaveValue("yaml");
+    await page.getByRole("button", { name: /Preview/ }).click();
+    await expect(previewReport(page)).toBeVisible();
+    acceptNextDialog(page);
+    await page.getByRole("button", { name: "Применить импорт" }).click();
+
+    await expect(page.locator(".form-error")).toContainText("Не удалось отправить запрос");
+    const rawPending = await readPendingOperationRaw(page);
+    const pendingA = parsePendingOperation(rawPending);
+    expect(pendingA.format).toBe("yaml");
+    expect(pendingA.idempotencyKey).toBe(keys[0]);
+    expect(typeof firstClaimId).toBe("string");
+
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Импорт утверждений (claims)" })).toBeVisible();
+    await expect(page.locator("[data-import-pending-notice]")).toContainText(
+      "не подтверждена сервером",
+    );
+    await expect(page.getByLabel("Формат файла")).toHaveValue("yaml");
+
+    // After reload a different file cannot replace A, but A is selectable.
+    await uploadImportFile(page, "e2e-imports-reload-other.yaml", "application/yaml", contentB);
+    await expect(page.locator(".form-error")).toContainText("другой файл применить нельзя");
+    await expect(page.locator("[data-import-file-info]")).toContainText("Файл не выбран.");
+    expect(await readPendingOperationRaw(page)).toBe(rawPending);
+    expect(applyRequests).toBe(1);
+
+    await uploadImportFile(page, "e2e-imports-reload-a.yaml", "application/yaml", contentA);
+    await expect(page.locator("[data-import-file-info]")).toContainText(
+      "e2e-imports-reload-a.yaml",
+    );
+    await expect(page.locator(".form-error")).toHaveCount(0);
+    await expect(page.getByLabel("Формат файла")).toHaveValue("yaml");
+    await page.getByRole("button", { name: /Preview/ }).click();
+    await expect(previewReport(page)).toBeVisible();
+    acceptNextDialog(page);
+    await page.getByRole("button", { name: "Применить импорт" }).click();
+
+    const applied = applyReport(page);
+    await expect(applied).toBeVisible();
+    await expect(applied.locator('[data-import-total="succeeded"]')).toHaveText("1");
+    if (firstClaimId !== null) {
+      await expect(applied.locator('tr[data-import-row="1"]')).toContainText(firstClaimId);
+    }
+    expect(applyRequests).toBe(2);
+    expect(keys[1]).toBe(pendingA.idempotencyKey);
+    expect(await readPendingOperationRaw(page)).toBeNull();
+    await expect(page.locator("[data-import-pending-notice]")).toHaveCount(0);
+
+    await page.goto("/claims");
+    await expect(page.getByRole("heading", { name: "Утверждения (claims)" })).toBeVisible();
+    await expect(
+      page.locator("tr", { has: page.getByText(claimKeyA, { exact: true }) }),
+    ).toHaveCount(1);
+    await expect(
+      page.locator("tr", { has: page.getByText(claimKeyB, { exact: true }) }),
+    ).toHaveCount(0);
+  });
+
+  test("10. after the final report pending is cleared, Reset works and a new intentional import gets a new UUID", async ({
+    page,
+  }) => {
+    await loginThroughForm(page, E2E_OWNER_EMAIL, E2E_OWNER_PASSWORD);
+    await page.goto("/imports");
+    await expect(page.getByRole("heading", { name: "Импорт утверждений (claims)" })).toBeVisible();
+
+    const claimKey = "e2e.imports.intentional.one";
+    const fileContent = jsonImportFile([importRecord(claimKey)]);
+    const keys: Array<string | null> = [];
+    await page.route("**/api/imports/claims/apply", async (route) => {
+      const payload = route.request().postDataJSON() as { idempotencyKey?: unknown };
+      keys.push(typeof payload.idempotencyKey === "string" ? payload.idempotencyKey : null);
+      await route.continue();
+    });
+
+    await uploadImportFile(page, "e2e-imports-intentional.json", "application/json", fileContent);
+    await page.getByRole("button", { name: /Preview/ }).click();
+    await expect(previewReport(page)).toBeVisible();
+    acceptNextDialog(page);
+    await page.getByRole("button", { name: "Применить импорт" }).click();
+    await expect(applyReport(page)).toBeVisible();
+    await expect(applyReport(page).locator('[data-import-total="succeeded"]')).toHaveText("1");
+    expect(await readPendingOperationRaw(page)).toBeNull();
+
+    // Reset works normally after the terminal report.
+    await page.getByRole("button", { name: "Сбросить" }).click();
+    await expect(page.locator("[data-import-file-info]")).toContainText("Файл не выбран.");
+    await expect(applyReport(page)).toHaveCount(0);
+    await expect(previewReport(page)).toHaveCount(0);
+    await expect(page.getByLabel("Формат файла")).toHaveValue("json");
+    await expect(page.getByRole("button", { name: "Применить импорт" })).toBeDisabled();
+
+    // A new intentional Apply of the same file is a separate operation with a
+    // new UUID.
+    await uploadImportFile(page, "e2e-imports-intentional.json", "application/json", fileContent);
+    await page.getByRole("button", { name: /Preview/ }).click();
+    await expect(previewReport(page)).toBeVisible();
+    acceptNextDialog(page);
+    await page.getByRole("button", { name: "Применить импорт" }).click();
+    await expect(applyReport(page)).toBeVisible();
+    await expect(applyReport(page).locator('[data-import-total="succeeded"]')).toHaveText("1");
+    expect(keys).toHaveLength(2);
+    expect(typeof keys[0]).toBe("string");
+    expect(typeof keys[1]).toBe("string");
+    expect(keys[1]).not.toBe(keys[0]);
+    expect(await readPendingOperationRaw(page)).toBeNull();
+
+    await page.goto("/claims");
+    await expect(page.getByRole("heading", { name: "Утверждения (claims)" })).toBeVisible();
+    await expect(
+      page.locator("tr", { has: page.getByText(claimKey, { exact: true }) }),
+    ).toHaveCount(2);
+  });
+
+  test("11. a damaged stored pending record blocks Apply, shows an error and is not deleted or replaced", async ({
+    page,
+  }) => {
+    await loginThroughForm(page, E2E_OWNER_EMAIL, E2E_OWNER_PASSWORD);
+    await page.goto("/imports");
+    await expect(page.getByRole("heading", { name: "Импорт утверждений (claims)" })).toBeVisible();
+
+    const corrupted = "{ damaged pending record";
+    const claimKey = "e2e.imports.corrupted.one";
+    const fileContent = jsonImportFile([importRecord(claimKey)]);
+    let applyRequests = 0;
+    await page.route("**/api/imports/claims/apply", async (route) => {
+      applyRequests += 1;
+      await route.continue();
+    });
+
+    await page.evaluate(({ storageKey, raw }) => window.sessionStorage.setItem(storageKey, raw), {
+      storageKey: PENDING_OPERATION_STORAGE_KEY,
+      raw: corrupted,
+    });
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Импорт утверждений (claims)" })).toBeVisible();
+
+    const corruptedAlert = page.locator("[data-import-pending-corrupted]");
+    await expect(corruptedAlert).toBeVisible();
+    await expect(corruptedAlert).toContainText("повреждена");
+    await expect(corruptedAlert).toContainText("заблокировано");
+    expect(await readPendingOperationRaw(page)).toBe(corrupted);
+
+    // Preview remains read-only and usable, but Apply stays blocked.
+    await uploadImportFile(page, "e2e-imports-corrupted.json", "application/json", fileContent);
+    await page.getByRole("button", { name: /Preview/ }).click();
+    await expect(previewReport(page)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Применить импорт" })).toBeDisabled();
+    await expect(corruptedAlert).toBeVisible();
+    expect(await readPendingOperationRaw(page)).toBe(corrupted);
+    expect(applyRequests).toBe(0);
+
+    // Reset is rejected and never deletes the damaged record automatically.
+    await page.getByRole("button", { name: "Сбросить" }).click();
+    await expect(page.locator("[data-import-file-info]")).toContainText(
+      "e2e-imports-corrupted.json",
+    );
+    await expect(previewReport(page)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Применить импорт" })).toBeDisabled();
+    expect(await readPendingOperationRaw(page)).toBe(corrupted);
+    expect(applyRequests).toBe(0);
   });
 });

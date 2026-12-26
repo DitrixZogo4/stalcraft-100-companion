@@ -2,9 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   IMPORT_PENDING_OPERATION_STORAGE_KEY,
+  classifyPendingImportOperationRaw,
   clearPendingImportOperation,
   computeImportContentDigest,
   createImportIdempotencyKey,
+  inspectPendingImportOperation,
   isImportIdempotencyKey,
   readPendingImportOperation,
   resolveImportIdempotencyKey,
@@ -59,7 +61,7 @@ describe("imports idempotency helpers (unit)", () => {
     }
   });
 
-  it("reuses the pending key for the same format and content and starts a new key otherwise", async () => {
+  it("reuses the pending key for the same format and content and rejects a different file without replacing the record", async () => {
     const storage = memoryStorage();
     const digest = await computeImportContentDigest("json", '{"a":1}');
     const first = resolvedKey(resolveImportIdempotencyKey(storage, "json", digest));
@@ -67,20 +69,58 @@ describe("imports idempotency helpers (unit)", () => {
 
     // Retry (also after a page reload: same sessionStorage) keeps the key.
     expect(resolvedKey(resolveImportIdempotencyKey(storage, "json", digest))).toBe(first);
-    expect(readPendingImportOperation(storage)).toEqual({
+    const pending: PendingImportOperation = {
       idempotencyKey: first,
       format: "json",
       contentDigest: digest,
-    });
+    };
+    expect(readPendingImportOperation(storage)).toEqual(pending);
+    const rawBefore = storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY);
 
-    // Different content or format is a different operation with a new key.
+    // One active operation only: different content or format is rejected and
+    // neither the stored UUID nor its digest are overwritten.
     const otherDigest = await computeImportContentDigest("json", '{"a":2}');
-    const second = resolvedKey(resolveImportIdempotencyKey(storage, "json", otherDigest));
-    expect(second).not.toBe(first);
-    const yamlDigest = await computeImportContentDigest("yaml", '{"a":2}');
-    const third = resolvedKey(resolveImportIdempotencyKey(storage, "yaml", yamlDigest));
-    expect(third).not.toBe(second);
-    expect(readPendingImportOperation(storage)?.idempotencyKey).toBe(third);
+    expect(resolveImportIdempotencyKey(storage, "json", otherDigest)).toEqual({
+      ok: false,
+      error: "pending_operation_conflict",
+    });
+    expect(storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY)).toBe(rawBefore);
+    const yamlDigest = await computeImportContentDigest("yaml", '{"a":1}');
+    expect(resolveImportIdempotencyKey(storage, "yaml", yamlDigest)).toEqual({
+      ok: false,
+      error: "pending_operation_conflict",
+    });
+    // Even the same digest string cannot be applied under another format.
+    expect(resolveImportIdempotencyKey(storage, "yaml", digest)).toEqual({
+      ok: false,
+      error: "pending_operation_conflict",
+    });
+    expect(storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY)).toBe(rawBefore);
+    expect(readPendingImportOperation(storage)).toEqual(pending);
+  });
+
+  it("inspects absent, valid, corrupted and unavailable stored state without writing", async () => {
+    const storage = memoryStorage();
+    const digest = await computeImportContentDigest("json", "{}");
+    expect(inspectPendingImportOperation(storage)).toEqual({ kind: "none" });
+    expect(
+      inspectPendingImportOperation({
+        getItem: () => {
+          throw new Error("storage disabled");
+        },
+        setItem: storage.setItem,
+        removeItem: storage.removeItem,
+      }),
+    ).toEqual({ kind: "unavailable" });
+    expect(inspectPendingImportOperation(null)).toEqual({ kind: "unavailable" });
+    expect(classifyPendingImportOperationRaw(null)).toEqual({ kind: "none" });
+    expect(classifyPendingImportOperationRaw("{ broken")).toEqual({ kind: "corrupted" });
+
+    const key = resolvedKey(resolveImportIdempotencyKey(storage, "json", digest));
+    expect(inspectPendingImportOperation(storage)).toEqual({
+      kind: "pending",
+      pending: { idempotencyKey: key, format: "json", contentDigest: digest },
+    });
   });
 
   it("closes the operation once the final result is received so a new upload gets a new key", async () => {
@@ -97,34 +137,50 @@ describe("imports idempotency helpers (unit)", () => {
     expect(isImportIdempotencyKey(second)).toBe(true);
   });
 
-  it("ignores corrupted or malformed stored state and replaces it with a valid key", async () => {
+  it("refuses corrupted or malformed stored state and never replaces or deletes it automatically", async () => {
     const storage = memoryStorage();
     const digest = await computeImportContentDigest("json", "{}");
-
-    storage.setItem(IMPORT_PENDING_OPERATION_STORAGE_KEY, "{ not json");
-    expect(readPendingImportOperation(storage)).toBeNull();
-
-    storage.setItem(
-      IMPORT_PENDING_OPERATION_STORAGE_KEY,
+    const rawValues: string[] = [
+      "{ not json",
       JSON.stringify({ idempotencyKey: "not-a-uuid", format: "json", contentDigest: digest }),
-    );
-    expect(readPendingImportOperation(storage)).toBeNull();
-
-    storage.setItem(
-      IMPORT_PENDING_OPERATION_STORAGE_KEY,
       JSON.stringify({ idempotencyKey: randomUUID(), format: "xml", contentDigest: digest }),
-    );
-    expect(readPendingImportOperation(storage)).toBeNull();
-
-    storage.setItem(
-      IMPORT_PENDING_OPERATION_STORAGE_KEY,
       JSON.stringify({ idempotencyKey: randomUUID(), format: "json", contentDigest: "abc" }),
-    );
-    expect(readPendingImportOperation(storage)).toBeNull();
+      JSON.stringify({
+        idempotencyKey: randomUUID().toUpperCase(),
+        format: "json",
+        contentDigest: digest.toUpperCase(),
+      }),
+      JSON.stringify({
+        idempotencyKey: randomUUID(),
+        format: "json",
+        contentDigest: digest,
+        extra: true,
+      }),
+      JSON.stringify({ idempotencyKey: randomUUID(), format: "json" }),
+      "null",
+      "[]",
+    ];
 
-    // Malformed state is replaced by a fresh valid key on the next resolve.
-    const fresh = resolvedKey(resolveImportIdempotencyKey(storage, "json", digest));
-    expect(readPendingImportOperation(storage)?.idempotencyKey).toBe(fresh);
+    for (const raw of rawValues) {
+      storage.setItem(IMPORT_PENDING_OPERATION_STORAGE_KEY, raw);
+      expect(inspectPendingImportOperation(storage)).toEqual({ kind: "corrupted" });
+      expect(readPendingImportOperation(storage)).toBeNull();
+      expect(resolveImportIdempotencyKey(storage, "json", digest)).toEqual({
+        ok: false,
+        error: "pending_operation_corrupted",
+      });
+      // Even a matching in-memory candidate does not overwrite a damaged record.
+      expect(
+        resolveImportIdempotencyKey(storage, "json", digest, {
+          inMemoryPending: {
+            idempotencyKey: randomUUID(),
+            format: "json",
+            contentDigest: digest,
+          },
+        }),
+      ).toEqual({ ok: false, error: "pending_operation_corrupted" });
+      expect(storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY), raw).toBe(raw);
+    }
   });
 
   it("fails closed when sessionStorage is unavailable (storage === null)", async () => {
@@ -263,6 +319,54 @@ describe("imports idempotency helpers (unit)", () => {
     expect(
       resolveImportIdempotencyKey(setThrows, "json", digest, { inMemoryPending: first.pending }),
     ).toEqual({ ok: false, error: "storage_unavailable" });
+  });
+
+  it("fails closed when the write cannot be confirmed by reading it back", async () => {
+    const digest = await computeImportContentDigest("json", "{}");
+    let value: string | null = null;
+    let setCalls = 0;
+    const truncatingStorage: ImportOperationStorage = {
+      getItem: () => value,
+      setItem: (_key, serialized) => {
+        setCalls += 1;
+        // The write "succeeds" but stores something other than what was sent.
+        value = serialized.slice(0, -1);
+      },
+      removeItem: () => {
+        value = null;
+      },
+    };
+    expect(resolveImportIdempotencyKey(truncatingStorage, "json", digest)).toEqual({
+      ok: false,
+      error: "storage_unavailable",
+    });
+    expect(setCalls).toBe(1);
+    expect(value).not.toBeNull();
+    expect(readPendingImportOperation(truncatingStorage)).toBeNull();
+    expect(inspectPendingImportOperation(truncatingStorage)).toEqual({ kind: "corrupted" });
+    // The unconfirmed key was never handed out, and the damaged value stays.
+    expect(classifyPendingImportOperationRaw(value)).toEqual({ kind: "corrupted" });
+    expect(
+      writePendingImportOperation(truncatingStorage, {
+        idempotencyKey: randomUUID(),
+        format: "json",
+        contentDigest: digest,
+      }),
+    ).toBe(false);
+
+    // A remove that cannot confirm the key is gone does not count as cleared.
+    const validRaw = JSON.stringify({
+      idempotencyKey: randomUUID(),
+      format: "json",
+      contentDigest: digest,
+    });
+    const stickyStorage: ImportOperationStorage = {
+      getItem: () => validRaw,
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    };
+    expect(clearPendingImportOperation(stickyStorage)).toBe(false);
+    expect(stickyStorage.getItem(IMPORT_PENDING_OPERATION_STORAGE_KEY)).toBe(validRaw);
   });
 
   it("forces a new key when the finished operation could not be cleared from storage", async () => {
