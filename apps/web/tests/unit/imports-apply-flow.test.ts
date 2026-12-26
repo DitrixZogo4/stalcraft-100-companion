@@ -850,4 +850,113 @@ describe("imports Apply flow (unit)", () => {
     expect(calls).toHaveLength(3);
     expect(sentKey(calls[2]!)).not.toBe(firstKey);
   });
+  it("keeps the pending UUID when a 2xx Apply report violates row or totals invariants", async () => {
+    const malformedReports: Array<{ readonly name: string; readonly report: unknown }> = [];
+    const addMalformed = (
+      name: string,
+      mutate: (report: Record<string, unknown>) => void,
+    ) => {
+      const report = JSON.parse(JSON.stringify(applyReport())) as Record<string, unknown>;
+      mutate(report);
+      malformedReports.push({ name, report });
+    };
+    const firstRow = (report: Record<string, unknown>) =>
+      (report.rows as Array<Record<string, unknown>>)[0]!;
+
+    addMalformed("null row", (report) => {
+      report.rows = [null];
+    });
+    addMalformed("empty row", (report) => {
+      report.rows = [{}];
+    });
+    addMalformed("negative total", (report) => {
+      report.failed = -1;
+    });
+    addMalformed("fractional total", (report) => {
+      report.total = 1.5;
+    });
+    addMalformed("totals do not match rows", (report) => {
+      report.total = 2;
+    });
+    addMalformed("status totals do not match rows", (report) => {
+      report.succeeded = 0;
+    });
+    addMalformed("row numbers are not sequential", (report) => {
+      firstRow(report).rowNumber = 2;
+    });
+    addMalformed("unknown row status", (report) => {
+      firstRow(report).status = "pending";
+    });
+    addMalformed("claim key has the wrong type", (report) => {
+      firstRow(report).claimKey = 42;
+    });
+    addMalformed("issue has the wrong shape", (report) => {
+      firstRow(report).issues = [null];
+    });
+    addMalformed("success row contains issues", (report) => {
+      firstRow(report).issues = [{ path: "", code: "unexpected", message: "Unexpected." }];
+    });
+    addMalformed("success row has no claim UUID", (report) => {
+      firstRow(report).claimId = null;
+    });
+    addMalformed("success row has malformed claim UUID", (report) => {
+      firstRow(report).claimId = "not-a-uuid";
+    });
+    addMalformed("failed row has no issue", (report) => {
+      report.succeeded = 0;
+      report.failed = 1;
+      firstRow(report).status = "failed";
+      firstRow(report).claimId = null;
+      firstRow(report).issues = [];
+    });
+
+    for (const { name, report } of malformedReports) {
+      const storage = memoryStorage();
+      let attempts = 0;
+      const { fetchImpl, calls } = fakeFetch(() => {
+        attempts += 1;
+        return new Response(
+          JSON.stringify(attempts === 1 ? report : applyReport()),
+          { status: 200 },
+        );
+      });
+
+      const first = await runImportApplyFlow({
+        storage,
+        format: "json",
+        content: CONTENT,
+        csrfToken: "csrf-token-fixture",
+        state: INITIAL_IMPORT_APPLY_FLOW_STATE,
+        fetchImpl,
+      });
+
+      expect(first.kind, name).toBe("error");
+      if (first.kind === "error") {
+        expect(first.status, name).toBe(200);
+      }
+      const firstKey = sentKey(calls[0]!);
+      const rawPending = storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY);
+      const pending = readPendingImportOperation(storage);
+      expect(pending?.idempotencyKey, name).toBe(firstKey);
+      expect(rawPending, name).toBeDefined();
+      expect(storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY), name).toBe(rawPending);
+      expect(storage.removedKeys, name).toHaveLength(0);
+      expect(first.state, name).toEqual({ pending, forceNew: false });
+
+      const retry = await runImportApplyFlow({
+        storage,
+        format: "json",
+        content: CONTENT,
+        csrfToken: "csrf-token-fixture",
+        state: first.state,
+        fetchImpl,
+      });
+      expect(retry.kind, name).toBe("report");
+      expect(calls, name).toHaveLength(2);
+      expect(sentKey(calls[1]!), name).toBe(firstKey);
+      expect(storage.removedKeys, name).toEqual([IMPORT_PENDING_OPERATION_STORAGE_KEY]);
+      expect(readPendingImportOperation(storage), name).toBeNull();
+    }
+  });
+
 });

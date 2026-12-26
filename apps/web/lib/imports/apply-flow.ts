@@ -61,19 +61,102 @@ export const IMPORT_APPLY_RESET_BLOCKED_MESSAGE =
 export const IMPORT_APPLY_PENDING_NOTICE_MESSAGE =
   "Предыдущая операция импорта ещё не подтверждена сервером: результат Apply не получен. Для завершения повторите тот же исходный файл и формат — другой файл или формат применить нельзя. Кнопка «Сбросить» временно недоступна, сохранённый ключ идемпотентности не удалён. После получения итогового отчёта форма снова работает как обычно.";
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+const CLAIM_ID_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export function isClaimImportReport(value: unknown): value is ClaimImportReport {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecord(value)) {
     return false;
   }
-  const candidate = value as Record<string, unknown>;
+
+  const candidate = value;
+  if (
+    (candidate.mode !== "preview" && candidate.mode !== "apply") ||
+    !isNonNegativeSafeInteger(candidate.total) ||
+    !isNonNegativeSafeInteger(candidate.succeeded) ||
+    !isNonNegativeSafeInteger(candidate.failed) ||
+    !isNonNegativeSafeInteger(candidate.notProcessed) ||
+    typeof candidate.aborted !== "boolean" ||
+    !Array.isArray(candidate.rows)
+  ) {
+    return false;
+  }
+
+  if (
+    candidate.total !== candidate.rows.length ||
+    candidate.total !== candidate.succeeded + candidate.failed + candidate.notProcessed
+  ) {
+    return false;
+  }
+
+  let succeeded = 0;
+  let failed = 0;
+  let notProcessed = 0;
+
+  for (const [index, rawRow] of candidate.rows.entries()) {
+    if (!isRecord(rawRow)) {
+      return false;
+    }
+
+    const row = rawRow;
+    if (
+      !isNonNegativeSafeInteger(row.rowNumber) ||
+      row.rowNumber !== index + 1 ||
+      (row.claimKey !== null && typeof row.claimKey !== "string") ||
+      (row.claimId !== null && typeof row.claimId !== "string") ||
+      !Array.isArray(row.issues)
+    ) {
+      return false;
+    }
+
+    for (const rawIssue of row.issues) {
+      if (
+        !isRecord(rawIssue) ||
+        typeof rawIssue.path !== "string" ||
+        typeof rawIssue.code !== "string" ||
+        typeof rawIssue.message !== "string"
+      ) {
+        return false;
+      }
+    }
+
+    if (row.status === "success") {
+      succeeded += 1;
+      if (
+        row.issues.length !== 0 ||
+        (candidate.mode === "apply"
+          ? typeof row.claimId !== "string" || !CLAIM_ID_UUID_PATTERN.test(row.claimId)
+          : row.claimId !== null)
+      ) {
+        return false;
+      }
+    } else if (row.status === "failed") {
+      failed += 1;
+      if (row.claimId !== null || row.issues.length === 0) {
+        return false;
+      }
+    } else if (row.status === "not_processed") {
+      notProcessed += 1;
+      if (row.claimId !== null || row.issues.length !== 0) {
+        return false;
+      }
+    } else {
+      return false;
+    }
+  }
+
   return (
-    (candidate.mode === "preview" || candidate.mode === "apply") &&
-    typeof candidate.total === "number" &&
-    typeof candidate.succeeded === "number" &&
-    typeof candidate.failed === "number" &&
-    typeof candidate.notProcessed === "number" &&
-    typeof candidate.aborted === "boolean" &&
-    Array.isArray(candidate.rows)
+    succeeded === candidate.succeeded &&
+    failed === candidate.failed &&
+    notProcessed === candidate.notProcessed
   );
 }
 
