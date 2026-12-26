@@ -9,7 +9,7 @@ T-206 начата. Идентичность ключевых официальн
 - docs/SOURCES.md обновлён фактическим реестром кандидатов, tiers и текущих режимов использования;
 - единственный зарегистрированный источник — `stalzone_item_database_github`, добавленный миграцией `0022` в `sources` с `is_active=false`;
 - для него сохранён только endpoint `GET https://api.github.com/repos/EXBO-Studio/stalzone-database/commits/main`; `source_snapshots` и `monitor_jobs` не создавались;
-- автоматический HTTP polling и импорт JSON/иконок не включались;
+- автоматический HTTP polling и импорт/запись JSON/иконок не включались; создан только чистый per-file parser `packages/core/src/items/exbo.ts` с unit-тестами, он не выполняет запросы и не записывает данные;
 - manual_owner_observation остаётся отдельным ручным seed-источником и никогда не опрашивается.
 
 ## Верифицированные факты
@@ -28,6 +28,12 @@ T-206 начата. Идентичность ключевых официальн
 Официальная страница Items Database указывает, что данные предметов хранятся в JSON, обновления автоматически попадают в репозиторий при обновлении игры, файлы можно получать через GitHub API, а icons можно напрямую встраивать в веб-сайт. Проверенная копия GitHub репозитория имеет Apache-2.0 LICENSE; последние данные на момент проверки: upstream commit от 2026-12-23, автор EXBO (contact@exbo.ru), дерево 26,285 entries, в том числе 20,203 JSON и 4,791 PNG. Корневые каталоги включают global и ru; присутствуют items, icons, achievements, barter_recipes, hideout_recipes, listing и stats. Репозиторий не подтверждает наличие полного набора квестов/диалогов.
 
 Для дальнейшей синхронизации: отслеживать commits/main через GitHub REST API, использовать commit SHA как версию источника, извлекать только whitelisted JSON/category files и нужные icons, применять низкую частоту запросов и ETag/backoff. В приложении сохранять копию Apache-2.0 LICENSE и атрибуцию EXBO-Studio; не импортировать все 20k файлов без schema/size/category validation.
+
+## Первичная проверка структуры item dataset
+
+На upstream commit `516f784d1ddc3e69b3d7311424383a32751b914d` найдено 2 388 основных JSON item files в `global/items` (без `/_variants/`); максимальный размер основного файла — 109 978 bytes. Имена предметов находятся в `name.lines.ru`/`en`; ID — непрозрачная case-sensitive строка; категория повторяет путь под `items/`. JSON может содержать дополнительные поля `infoBlocks`, `status`, `color` и т. п., поэтому парсер сохраняет исходный объект без переписывания неизвестных полей. `EXBO_ITEM_MAX_JSON_BYTES` установлен в 256 KiB — выше максимума измеренной выборки.
+
+Первый pure parser `packages/core/src/items/exbo.ts` и unit suite `packages/core/tests/unit/exbo-items.test.ts` проверяют ID/path/category, локализованное имя, safe relative paths, размер, JSON validity и пропускают variant files. Парсер не делает HTTP-запросов и не меняет БД. Запись каталога `items/item_revisions`, загрузка иконок и import preview остаются будущими шагами.
 
 ## Community-источники S2/S3
 
