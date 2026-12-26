@@ -3,12 +3,19 @@ import type { ClaimImportFormat } from "@stalcraft/core";
 /**
  * Client-side idempotency helpers for the owner imports UI (T-204).
  *
- * One Apply intent gets one random UUID idempotency key. The key is kept in
- * `sessionStorage` together with the format and a SHA-256 digest of the file
- * text, so a retry after a lost response or a page reload reuses the same key
- * and the server returns the stored report instead of importing again. Once
- * the final Apply report is received the pending operation is closed (removed)
- * and a new intentional Apply of the same file generates a new key.
+ * The UI has at most one active (unresolved) Apply operation. It gets one
+ * random UUID idempotency key, kept in `sessionStorage` together with the
+ * format and a SHA-256 digest of the file text, so a retry after a lost
+ * response or a page reload reuses the same key and the server returns the
+ * stored report instead of importing again.
+ *
+ * The pending operation is never deleted, overwritten or replaced before a
+ * terminal result is received: a final Apply report or a confirmed 409
+ * `idempotency_conflict`. Network errors, 5xx responses (including 503
+ * `operation_pending`), Reset, reload, another file or another format are not
+ * proof that the server operation did not run. A stored value that is damaged
+ * or cannot be read is not deleted automatically either: the UI blocks Apply
+ * instead of guessing the server state.
  *
  * Persistence is fail-closed: resolving a key only succeeds after the pending
  * operation was written to `sessionStorage` and read back successfully. When
@@ -28,20 +35,34 @@ export interface PendingImportOperation {
 
 export type ImportOperationStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+/** Result of inspecting the stored pending operation of this browser tab. */
+export type PendingImportOperationState =
+  | { readonly kind: "none" }
+  | { readonly kind: "pending"; readonly pending: PendingImportOperation }
+  | { readonly kind: "corrupted" }
+  | { readonly kind: "unavailable" };
+
 export interface ResolveImportIdempotencyKeyOptions {
   /**
-   * Pending operation kept in memory by the current tab (for example in a
-   * React ref). Used so a retry after a network error always reuses the same
-   * key even if storage was cleared or changed mid-flight; it never replaces
-   * durable storage: the candidate is still persisted and verified before use.
+   * Pending operation kept in memory by the current tab (for example in React
+   * state). Used so a retry after a network error always reuses the same key
+   * and so a known pending operation can be restored when storage was evicted.
+   * It never overrides a damaged stored record and never replaces durable
+   * storage: the candidate is still persisted and verified by reading it back
+   * before use.
    */
   readonly inMemoryPending?: PendingImportOperation | null;
   /**
-   * Ignores any matching pending operation and creates a new key. Used after
-   * a finished operation whose storage cleanup could not be verified.
+   * Creates a new key after a terminal result (final report or confirmed
+   * 409) whose storage cleanup could not be verified. Only valid for an
+   * operation already known to be terminal; it replaces the stale stored
+   * value with a new pending operation.
    */
   readonly forceNew?: boolean;
 }
+
+export type ImportIdempotencyError =
+  "storage_unavailable" | "pending_operation_conflict" | "pending_operation_corrupted";
 
 export type ImportIdempotencyResolution =
   | {
@@ -49,7 +70,7 @@ export type ImportIdempotencyResolution =
       readonly idempotencyKey: string;
       readonly pending: PendingImportOperation;
     }
-  | { readonly ok: false; readonly error: "storage_unavailable" };
+  | { readonly ok: false; readonly error: ImportIdempotencyError };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
@@ -76,6 +97,17 @@ function isPendingImportOperation(value: unknown): value is PendingImportOperati
     return false;
   }
   const candidate = value as Record<string, unknown>;
+  // Strict structure: exactly the three fields of the pending operation. Any
+  // extra field is treated as a damaged record (fail-closed, never guessed).
+  const keys = Object.keys(candidate);
+  if (
+    keys.length !== 3 ||
+    !keys.includes("idempotencyKey") ||
+    !keys.includes("format") ||
+    !keys.includes("contentDigest")
+  ) {
+    return false;
+  }
   return (
     isImportIdempotencyKey(candidate.idempotencyKey) &&
     (candidate.format === "json" || candidate.format === "yaml") &&
@@ -130,18 +162,43 @@ export function getImportOperationStorage(): ImportOperationStorage | null {
   }
 }
 
-/** Tolerant read used for display/cleanup; returns `null` on any storage error. */
-export function readPendingImportOperation(
+/**
+ * Classifies a raw stored value. `null` (no key) is `none`; any present value
+ * that is not a valid pending operation is `corrupted` and must be kept as-is.
+ */
+export function classifyPendingImportOperationRaw(raw: string | null): PendingImportOperationState {
+  if (raw === null) {
+    return { kind: "none" };
+  }
+  const pending = parsePendingImportOperation(raw);
+  return pending === null ? { kind: "corrupted" } : { kind: "pending", pending };
+}
+
+/**
+ * Inspects the stored pending operation. A stored value that exists but cannot
+ * be parsed/validated is reported as `corrupted` (never silently discarded);
+ * an absent value is `none`; a storage read failure or missing storage is
+ * `unavailable`.
+ */
+export function inspectPendingImportOperation(
   storage: ImportOperationStorage | null,
-): PendingImportOperation | null {
+): PendingImportOperationState {
   if (storage === null) {
-    return null;
+    return { kind: "unavailable" };
   }
   const raw = readRawPending(storage);
   if (!raw.ok) {
-    return null;
+    return { kind: "unavailable" };
   }
-  return parsePendingImportOperation(raw.raw);
+  return classifyPendingImportOperationRaw(raw.raw);
+}
+
+/** Returns the valid pending operation, or `null` when absent/damaged/unreadable. */
+export function readPendingImportOperation(
+  storage: ImportOperationStorage | null,
+): PendingImportOperation | null {
+  const state = inspectPendingImportOperation(storage);
+  return state.kind === "pending" ? state.pending : null;
 }
 
 /**
@@ -161,7 +218,8 @@ export function writePendingImportOperation(
 
 /**
  * Removes the pending operation. Returns `true` only when the storage confirms
- * the key is gone; `false` means cleanup could not be verified.
+ * the key is gone; `false` means cleanup could not be verified. Must only be
+ * called for a terminal result (final report or confirmed 409).
  */
 export function clearPendingImportOperation(storage: ImportOperationStorage | null): boolean {
   if (storage === null) {
@@ -183,11 +241,38 @@ function matchesIntent(
   return pending !== null && pending.format === format && pending.contentDigest === contentDigest;
 }
 
+function isSamePendingOperation(
+  left: PendingImportOperation,
+  right: PendingImportOperation,
+): boolean {
+  return (
+    left.idempotencyKey === right.idempotencyKey &&
+    left.format === right.format &&
+    left.contentDigest === right.contentDigest
+  );
+}
+
+function createPending(format: ClaimImportFormat, contentDigest: string): PendingImportOperation {
+  return {
+    idempotencyKey: createImportIdempotencyKey(),
+    format,
+    contentDigest,
+  };
+}
+
 /**
- * Returns the idempotency key of the pending operation for this exact
- * format + file content, or creates and persists a new one. A different file
- * (different digest) or a different format starts a new operation with a new
- * key; the previous pending operation is replaced.
+ * Returns the idempotency key of the single active pending operation.
+ *
+ * - The same format + file digest (from `inMemoryPending` or storage) reuses
+ *   the stored UUID.
+ * - A different file or format while a pending operation exists returns
+ *   `{ ok: false, error: "pending_operation_conflict" }` and never writes:
+ *   the stored UUID and digest stay untouched and no new UUID is generated.
+ * - A damaged stored value returns `{ ok: false, error: "pending_operation_corrupted" }`
+ *   and is left in place, even when the tab still knows a pending operation in
+ *   memory: a damaged record may belong to an operation already executed.
+ * - A new UUID is generated only when no pending operation exists (or after a
+ *   terminal result set `forceNew` when its cleanup could not be verified).
  *
  * Fail-closed: when storage is missing, `getItem`/`setItem` throws, or the
  * write cannot be verified by reading it back, the function returns
@@ -203,41 +288,63 @@ export function resolveImportIdempotencyKey(
   if (storage === null) {
     return { ok: false, error: "storage_unavailable" };
   }
+
+  if (options.forceNew === true) {
+    const fresh = createPending(format, contentDigest);
+    if (!persistPending(storage, fresh)) {
+      return { ok: false, error: "storage_unavailable" };
+    }
+    return { ok: true, idempotencyKey: fresh.idempotencyKey, pending: fresh };
+  }
+
   const raw = readRawPending(storage);
   if (!raw.ok) {
     return { ok: false, error: "storage_unavailable" };
   }
   const stored = parsePendingImportOperation(raw.raw);
+  if (raw.raw !== null && stored === null) {
+    // A value exists in storage but is not a valid pending operation. It could
+    // still belong to an operation the server has executed: block instead of
+    // replacing or deleting it automatically.
+    return { ok: false, error: "pending_operation_corrupted" };
+  }
   const inMemory = options.inMemoryPending ?? null;
 
-  if (options.forceNew !== true) {
-    // Prefer the in-memory pending operation of this tab so a same-tab retry
-    // after a network error keeps its key even if storage lost the value.
-    const candidate = matchesIntent(inMemory, format, contentDigest)
-      ? inMemory
-      : matchesIntent(stored, format, contentDigest)
-        ? stored
-        : null;
-    if (candidate !== null) {
-      const alreadyPersisted =
-        stored !== null &&
-        stored.idempotencyKey === candidate.idempotencyKey &&
-        stored.format === candidate.format &&
-        stored.contentDigest === candidate.contentDigest;
-      if (alreadyPersisted || persistPending(storage, candidate)) {
-        return { ok: true, idempotencyKey: candidate.idempotencyKey, pending: candidate };
+  if (raw.raw === null) {
+    if (inMemory === null) {
+      const fresh = createPending(format, contentDigest);
+      if (!persistPending(storage, fresh)) {
+        return { ok: false, error: "storage_unavailable" };
       }
+      return { ok: true, idempotencyKey: fresh.idempotencyKey, pending: fresh };
+    }
+    if (!matchesIntent(inMemory, format, contentDigest)) {
+      return { ok: false, error: "pending_operation_conflict" };
+    }
+    // Stored value is absent: restore the pending operation this tab still
+    // knows and verify it by reading it back.
+    if (!persistPending(storage, inMemory)) {
       return { ok: false, error: "storage_unavailable" };
     }
+    return { ok: true, idempotencyKey: inMemory.idempotencyKey, pending: inMemory };
   }
 
-  const pending: PendingImportOperation = {
-    idempotencyKey: createImportIdempotencyKey(),
-    format,
-    contentDigest,
-  };
-  if (!persistPending(storage, pending)) {
-    return { ok: false, error: "storage_unavailable" };
+  if (stored === null) {
+    return { ok: false, error: "pending_operation_corrupted" };
   }
-  return { ok: true, idempotencyKey: pending.idempotencyKey, pending };
+  if (inMemory !== null) {
+    if (!matchesIntent(inMemory, format, contentDigest)) {
+      return { ok: false, error: "pending_operation_conflict" };
+    }
+    if (!isSamePendingOperation(stored, inMemory)) {
+      return { ok: false, error: "pending_operation_conflict" };
+    }
+    return { ok: true, idempotencyKey: inMemory.idempotencyKey, pending: inMemory };
+  }
+  if (!matchesIntent(stored, format, contentDigest)) {
+    // One active operation only: another file/format must not replace the
+    // pending UUID or its digest while the previous result is unconfirmed.
+    return { ok: false, error: "pending_operation_conflict" };
+  }
+  return { ok: true, idempotencyKey: stored.idempotencyKey, pending: stored };
 }

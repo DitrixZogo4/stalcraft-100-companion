@@ -18,6 +18,13 @@ import type {
 } from "@stalcraft/core";
 import {
   INITIAL_IMPORT_APPLY_FLOW_STATE,
+  IMPORT_APPLY_FORMAT_LOCKED_MESSAGE,
+  IMPORT_APPLY_PENDING_CONFLICT_MESSAGE,
+  IMPORT_APPLY_PENDING_CORRUPTED_MESSAGE,
+  IMPORT_APPLY_PENDING_NOTICE_MESSAGE,
+  IMPORT_APPLY_PREPARATION_ERROR_MESSAGE,
+  IMPORT_APPLY_RESET_BLOCKED_MESSAGE,
+  IMPORT_APPLY_STORAGE_UNAVAILABLE_MESSAGE,
   isClaimImportReport,
   runImportApplyFlow,
   type ImportApplyFlowState,
@@ -33,7 +40,16 @@ import {
   formatImportFileSize,
   formatImportTotals,
 } from "@/lib/imports/format";
-import { clearPendingImportOperation, getImportOperationStorage } from "@/lib/imports/idempotency";
+import {
+  IMPORT_PENDING_OPERATION_STORAGE_KEY,
+  classifyPendingImportOperationRaw,
+  clearPendingImportOperation,
+  computeImportContentDigest,
+  getImportOperationStorage,
+  inspectPendingImportOperation,
+  type PendingImportOperation,
+  type PendingImportOperationState,
+} from "@/lib/imports/idempotency";
 
 interface ImportErrorPayload {
   readonly error?: unknown;
@@ -242,6 +258,54 @@ function getImportStorageAvailabilityServerSnapshot(): null {
   return null;
 }
 
+// The pending-operation snapshot is a primitive string so
+// `useSyncExternalStore` sees a stable value between renders. Storage errors
+// and the server snapshot are distinguished from an absent key; any present
+// value is classified (and validated) without ever writing to storage.
+const PENDING_SNAPSHOT_SERVER = "\u0000server";
+const PENDING_SNAPSHOT_UNAVAILABLE = "\u0000unavailable";
+const PENDING_SNAPSHOT_ABSENT = "\u0000absent";
+const PENDING_SNAPSHOT_RAW_PREFIX = "raw:";
+
+function getPendingOperationStorageSnapshot(): string {
+  const storage = getImportOperationStorage();
+  if (storage === null) {
+    return PENDING_SNAPSHOT_UNAVAILABLE;
+  }
+  try {
+    const raw = storage.getItem(IMPORT_PENDING_OPERATION_STORAGE_KEY);
+    return raw === null ? PENDING_SNAPSHOT_ABSENT : `${PENDING_SNAPSHOT_RAW_PREFIX}${raw}`;
+  } catch {
+    return PENDING_SNAPSHOT_UNAVAILABLE;
+  }
+}
+
+function getPendingOperationStorageServerSnapshot(): string {
+  return PENDING_SNAPSHOT_SERVER;
+}
+
+function pendingOperationStateFromSnapshot(
+  snapshot: string,
+  inMemoryPending: PendingImportOperation | null,
+  forceNew: boolean,
+): PendingImportOperationState {
+  if (forceNew || snapshot === PENDING_SNAPSHOT_SERVER) {
+    return { kind: "none" };
+  }
+  if (snapshot === PENDING_SNAPSHOT_UNAVAILABLE) {
+    return { kind: "unavailable" };
+  }
+  if (snapshot === PENDING_SNAPSHOT_ABSENT) {
+    return inMemoryPending === null
+      ? { kind: "none" }
+      : { kind: "pending", pending: inMemoryPending };
+  }
+  if (snapshot.startsWith(PENDING_SNAPSHOT_RAW_PREFIX)) {
+    return classifyPendingImportOperationRaw(snapshot.slice(PENDING_SNAPSHOT_RAW_PREFIX.length));
+  }
+  return { kind: "unavailable" };
+}
+
 export function ImportClient({
   csrfToken,
   maxFileBytes,
@@ -257,6 +321,7 @@ export function ImportClient({
   const [fileName, setFileName] = useState<string | null>(null);
   const [fileSize, setFileSize] = useState(0);
   const [content, setContent] = useState<string | null>(null);
+  const [contentDigest, setContentDigest] = useState<string | null>(null);
   const [format, setFormat] = useState<ClaimImportFormat>("json");
   const [fileInputKey, setFileInputKey] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -271,23 +336,69 @@ export function ImportClient({
     getImportStorageAvailabilitySnapshot,
     getImportStorageAvailabilityServerSnapshot,
   );
-  // Pending Apply intent of this tab (key, format, digest). Kept in a ref so a
-  // retry after a network error always reuses the same idempotency key; it is
-  // still persisted and verified in sessionStorage before every request.
-  const pendingOperationRef = useRef<ImportApplyFlowState>(INITIAL_IMPORT_APPLY_FLOW_STATE);
+  // Pending Apply intent of this tab (key, format, digest). Retries after a
+  // network error reuse the same idempotency key; it is still persisted and
+  // verified in sessionStorage before every request.
+  const [pendingFlowState, setPendingFlowState] = useState<ImportApplyFlowState>(
+    INITIAL_IMPORT_APPLY_FLOW_STATE,
+  );
+  const fileSelectionSequenceRef = useRef(0);
+  // Read-only inspection of the stored pending operation (hydrated on the
+  // client after mount). It never writes, deletes or replaces the record.
+  const pendingStorageSnapshot = useSyncExternalStore<string>(
+    subscribeToImportStorageAvailability,
+    getPendingOperationStorageSnapshot,
+    getPendingOperationStorageServerSnapshot,
+  );
+  const pendingOperationState = pendingOperationStateFromSnapshot(
+    pendingStorageSnapshot,
+    pendingFlowState.pending,
+    pendingFlowState.forceNew,
+  );
+  const pendingOperation =
+    pendingOperationState.kind === "pending" ? pendingOperationState.pending : null;
+  const pendingCorrupted = pendingOperationState.kind === "corrupted";
+  const pendingUnavailable = pendingOperationState.kind === "unavailable";
+  const effectiveFormat: ClaimImportFormat = pendingOperation?.format ?? format;
 
   const canApply =
     previewReport !== null &&
     previewReport.succeeded > 0 &&
     applyReport === null &&
     busy === null &&
-    content !== null;
+    content !== null &&
+    !pendingCorrupted &&
+    (pendingOperation === null ||
+      (format === pendingOperation.format && contentDigest === pendingOperation.contentDigest));
+
+  function inspectLivePending(): PendingImportOperationState {
+    if (pendingFlowState.forceNew) {
+      // The previous operation already produced a terminal result; any stale
+      // stored record belongs to that closed operation.
+      return { kind: "none" };
+    }
+    const inspected = inspectPendingImportOperation(getImportOperationStorage());
+    if (inspected.kind === "none" && pendingFlowState.pending !== null) {
+      // Storage was evicted mid-tab; the in-memory pending operation of this
+      // tab still blocks a different file/format and Reset.
+      return { kind: "pending", pending: pendingFlowState.pending };
+    }
+    return inspected;
+  }
 
   function clearResults(): void {
     setErrorMessage(null);
     setFileIssues([]);
     setPreviewReport(null);
     setApplyReport(null);
+  }
+
+  function resetLoadedFileState(): void {
+    setFileName(null);
+    setFileSize(0);
+    setContent(null);
+    setContentDigest(null);
+    setFileInputKey((current) => current + 1);
   }
 
   function applyErrorPayload(status: number, data: unknown): void {
@@ -301,21 +412,94 @@ export function ImportClient({
 
   async function handleFileChange(event: ChangeEvent<HTMLInputElement>): Promise<void> {
     const selected = event.currentTarget.files?.[0] ?? null;
-    clearResults();
-    if (!selected) {
-      setFileName(null);
-      setFileSize(0);
-      setContent(null);
+    fileSelectionSequenceRef.current += 1;
+    const sequence = fileSelectionSequenceRef.current;
+    const livePending = inspectLivePending();
+
+    if (selected === null) {
+      clearResults();
+      resetLoadedFileState();
       return;
     }
+
+    if (livePending.kind === "pending") {
+      const pending = livePending.pending;
+      const rejectSelection = (message: string): void => {
+        // Another file/digest cannot replace the active content of the
+        // unconfirmed operation: keep key, format and digest untouched and
+        // return the owner to choosing the original file.
+        clearResults();
+        setFormat(pending.format);
+        resetLoadedFileState();
+        setErrorMessage(message);
+      };
+      if (selected.size > maxFileBytes) {
+        rejectSelection(
+          `Файл «${selected.name}» больше допустимого размера ${formatImportFileSize(maxFileBytes)} (${formatImportFileSize(selected.size)}). Импорт отклонён.`,
+        );
+        return;
+      }
+      const detected = detectImportFormatFromFileName(selected.name);
+      if (detected !== null && detected !== pending.format) {
+        rejectSelection(IMPORT_APPLY_PENDING_CONFLICT_MESSAGE);
+        return;
+      }
+      let text: string;
+      try {
+        text = await selected.text();
+      } catch {
+        if (sequence !== fileSelectionSequenceRef.current) {
+          return;
+        }
+        rejectSelection("Не удалось прочитать выбранный файл.");
+        return;
+      }
+      if (sequence !== fileSelectionSequenceRef.current) {
+        return;
+      }
+      let digest: string;
+      try {
+        digest = await computeImportContentDigest(pending.format, text);
+      } catch {
+        if (sequence !== fileSelectionSequenceRef.current) {
+          return;
+        }
+        rejectSelection(IMPORT_APPLY_PREPARATION_ERROR_MESSAGE);
+        return;
+      }
+      if (sequence !== fileSelectionSequenceRef.current) {
+        return;
+      }
+      if (digest !== pending.contentDigest) {
+        rejectSelection(IMPORT_APPLY_PENDING_CONFLICT_MESSAGE);
+        return;
+      }
+      // The selected file matches the single stored pending operation:
+      // restore that operation and its UUID (never generate a new key).
+      setPendingFlowState({ pending, forceNew: false });
+      clearResults();
+      setFileName(selected.name);
+      setFileSize(selected.size);
+      setFormat(pending.format);
+      setContent(text);
+      setContentDigest(digest);
+      if (text.trim().length === 0) {
+        setErrorMessage("Файл пуст: нет данных для импорта.");
+      }
+      return;
+    }
+
+    clearResults();
     setFileName(selected.name);
     setFileSize(selected.size);
     const detected = detectImportFormatFromFileName(selected.name);
+    const candidateFormat = detected ?? format;
     if (detected !== null) {
       setFormat(detected);
     }
     if (selected.size > maxFileBytes) {
       setContent(null);
+      setContentDigest(null);
       setErrorMessage(
         `Файл «${selected.name}» больше допустимого размера ${formatImportFileSize(maxFileBytes)} (${formatImportFileSize(selected.size)}). Импорт отклонён.`,
       );
@@ -323,12 +507,24 @@ export function ImportClient({
     }
     try {
       const text = await selected.text();
+      if (sequence !== fileSelectionSequenceRef.current) {
+        return;
+      }
+      const digest = await computeImportContentDigest(candidateFormat, text).catch(() => null);
+      if (sequence !== fileSelectionSequenceRef.current) {
+        return;
+      }
       setContent(text);
+      setContentDigest(digest);
       if (text.trim().length === 0) {
         setErrorMessage("Файл пуст: нет данных для импорта.");
       }
     } catch {
+      if (sequence !== fileSelectionSequenceRef.current) {
+        return;
+      }
       setContent(null);
+      setContentDigest(null);
       setErrorMessage("Не удалось прочитать выбранный файл.");
     }
   }
@@ -337,7 +533,17 @@ export function ImportClient({
     if (busy !== null) {
       return;
     }
+    const livePending = inspectLivePending();
+    if (livePending.kind === "pending") {
+      // While the previous operation is unconfirmed its format is locked:
+      // never change it, never issue a new key, never rewrite the record.
+      if (next !== livePending.pending.format) {
+        setErrorMessage(IMPORT_APPLY_FORMAT_LOCKED_MESSAGE);
+      }
+      return;
+    }
     setFormat(next);
+    setContentDigest(null);
     setErrorMessage(null);
     setFileIssues([]);
     setPreviewReport(null);
@@ -348,14 +554,29 @@ export function ImportClient({
     if (busy !== null) {
       return;
     }
-    clearPendingImportOperation(getImportOperationStorage());
-    pendingOperationRef.current = INITIAL_IMPORT_APPLY_FLOW_STATE;
-    setFileName(null);
-    setFileSize(0);
-    setContent(null);
+    const livePending = inspectLivePending();
+    if (livePending.kind === "pending") {
+      // Reset must not discard the pending operation, clear its key or hide
+      // the fact that the previous import is still unconfirmed.
+      setErrorMessage(IMPORT_APPLY_RESET_BLOCKED_MESSAGE);
+      return;
+    }
+    if (livePending.kind === "corrupted") {
+      setErrorMessage(IMPORT_APPLY_PENDING_CORRUPTED_MESSAGE);
+      return;
+    }
+    if (livePending.kind === "unavailable") {
+      setErrorMessage(IMPORT_APPLY_STORAGE_UNAVAILABLE_MESSAGE);
+      return;
+    }
+    const hadForceNew = pendingFlowState.forceNew;
+    const cleared = clearPendingImportOperation(getImportOperationStorage());
+    setPendingFlowState(
+      hadForceNew && !cleared ? { pending: null, forceNew: true } : INITIAL_IMPORT_APPLY_FLOW_STATE,
+    );
+    resetLoadedFileState();
     setFormat("json");
     clearResults();
-    setFileInputKey((current) => current + 1);
   }
 
   async function handlePreview(event: FormEvent<HTMLFormElement>): Promise<void> {
@@ -374,10 +595,27 @@ export function ImportClient({
     setBusy("preview");
     clearResults();
     try {
+      const livePending = inspectLivePending();
+      const requestContent = content;
+      const requestFormat: ClaimImportFormat =
+        livePending.kind === "pending" ? livePending.pending.format : format;
+      let digest: string;
+      try {
+        digest = await computeImportContentDigest(requestFormat, requestContent);
+      } catch {
+        setErrorMessage(IMPORT_APPLY_PREPARATION_ERROR_MESSAGE);
+        return;
+      }
+      if (livePending.kind === "pending" && digest !== livePending.pending.contentDigest) {
+        // Preview stays read-only and cannot be used with content that
+        // differs from the unconfirmed Apply operation.
+        setErrorMessage(IMPORT_APPLY_PENDING_CONFLICT_MESSAGE);
+        return;
+      }
       const response = await fetch("/api/imports/claims/preview", {
         method: "POST",
         headers: { "content-type": "application/json", "x-csrf-token": csrfToken },
-        body: JSON.stringify({ format, content }),
+        body: JSON.stringify({ format: requestFormat, content: requestContent }),
       });
       const data: unknown = await response.json().catch(() => null);
       if (response.status === 401) {
@@ -386,6 +624,8 @@ export function ImportClient({
       }
       if (response.ok && isClaimImportReport(data)) {
         setPreviewReport(data);
+        setContentDigest(digest);
+        setFormat(requestFormat);
         return;
       }
       applyErrorPayload(response.status, data);
@@ -421,12 +661,12 @@ export function ImportClient({
       // persisted in sessionStorage; retryable errors keep the pending key.
       const outcome = await runImportApplyFlow({
         storage: getImportOperationStorage(),
-        format,
+        format: effectiveFormat,
         content,
         csrfToken,
-        state: pendingOperationRef.current,
+        state: pendingFlowState,
       });
-      pendingOperationRef.current = outcome.state;
+      setPendingFlowState(outcome.state);
       if (outcome.kind === "not_sent") {
         setErrorMessage(outcome.message);
         return;
@@ -457,6 +697,21 @@ export function ImportClient({
         onSubmit={handlePreview}
         aria-label="Форма импорта утверждений"
       >
+        {pendingOperation !== null ? (
+          <div className="info-card" role="status" data-import-pending-notice>
+            <p>
+              {IMPORT_APPLY_PENDING_NOTICE_MESSAGE} Формат операции:{" "}
+              {IMPORT_FORMAT_LABELS[pendingOperation.format]}.
+            </p>
+          </div>
+        ) : null}
+
+        {pendingCorrupted ? (
+          <div className="form-error" role="alert" data-import-pending-corrupted>
+            <p>{IMPORT_APPLY_PENDING_CORRUPTED_MESSAGE}</p>
+          </div>
+        ) : null}
+
         {errorMessage ? (
           <div className="form-error" role="alert">
             <p>{errorMessage}</p>
@@ -497,7 +752,7 @@ export function ImportClient({
             <select
               id="import-format"
               name="format"
-              value={format}
+              value={effectiveFormat}
               onChange={(event) =>
                 handleFormatChange(event.target.value === "yaml" ? "yaml" : "json")
               }
@@ -514,7 +769,7 @@ export function ImportClient({
             <p className="form-label">Выбранный файл</p>
             <p className="form-hint" data-import-file-info>
               {fileName !== null
-                ? `${fileName} · ${formatImportFileSize(fileSize)} · ${IMPORT_FORMAT_LABELS[format]}`
+                ? `${fileName} · ${formatImportFileSize(fileSize)} · ${IMPORT_FORMAT_LABELS[effectiveFormat]}`
                 : "Файл не выбран."}
             </p>
           </div>
@@ -547,7 +802,7 @@ export function ImportClient({
           Preview (dry-run) проверяет файл и каждую запись, ничего не записывая в базу. Кнопка
           «Применить импорт» доступна только после Preview, если есть валидные записи, и требует
           явного подтверждения владельца. Во время импорта повторная отправка заблокирована.{" "}
-          {storageAvailable === false
+          {storageAvailable === false || pendingUnavailable
             ? "Хранилище сессии (sessionStorage) недоступно: импорт не будет отправлен, пока ключ идемпотентности нельзя надёжно сохранить, поэтому повтор после перезагрузки страницы не защищён."
             : storageAvailable === true
               ? "Ключ идемпотентности операции сохраняется в sessionStorage до получения итогового отчёта: повтор после сетевой ошибки или перезагрузки страницы не создаёт дубликаты, а новый намеренный импорт того же файла после завершения — отдельная операция."

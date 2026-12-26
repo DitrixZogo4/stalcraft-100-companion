@@ -12,12 +12,15 @@ import {
  * component so the fail-closed idempotency behaviour is unit-testable without
  * a DOM.
  *
- * The flow refuses to send a request unless the pending operation (format,
- * file digest and UUID idempotency key) was durably persisted and verified in
- * `sessionStorage`. After a network error or a retryable server error
- * (including 503 `operation_pending`) the state keeps the pending operation so
- * the next attempt sends the same key. Only a final Apply report or a 409
- * conflict closes the operation; a new intentional Apply then gets a new key.
+ * The flow refuses to send a request unless the single active pending
+ * operation (format, file digest and UUID idempotency key) was durably
+ * persisted and verified in `sessionStorage`. After a network error or a
+ * retryable server error (including 503 `operation_pending`) the state keeps
+ * that pending operation so the next attempt sends the same key. A different
+ * file/format or a damaged stored record is rejected without writing: while
+ * the previous result is unconfirmed its key and digest are never replaced.
+ * Only a final Apply report or a confirmed 409 conflict closes the operation;
+ * a new intentional Apply then gets a new key.
  */
 
 export interface ImportApplyFlowState {
@@ -40,6 +43,21 @@ export const IMPORT_APPLY_STORAGE_UNAVAILABLE_MESSAGE =
 
 export const IMPORT_APPLY_NETWORK_ERROR_MESSAGE =
   "Не удалось отправить запрос. Проверьте соединение и попробуйте ещё раз: повторная отправка использует тот же ключ идемпотентности и не создаст дубликаты.";
+
+export const IMPORT_APPLY_PENDING_CONFLICT_MESSAGE =
+  "Незавершённый предыдущий импорт ещё не подтверждён сервером. Для повтора выберите тот же исходный файл и формат: другой файл применить нельзя. Сохранённые ключ идемпотентности и контрольная сумма не изменены.";
+
+export const IMPORT_APPLY_PENDING_CORRUPTED_MESSAGE =
+  "Сохранённая операция импорта повреждена и не может быть безопасно восстановлена. Применение импорта заблокировано, состояние сервера неизвестно; запись не удаляется автоматически.";
+
+export const IMPORT_APPLY_FORMAT_LOCKED_MESSAGE =
+  "Пока предыдущий импорт не подтверждён сервером, формат операции менять нельзя. Повторите исходный файл в исходном формате; сохранённые ключ идемпотентности и контрольная сумма не изменены.";
+
+export const IMPORT_APPLY_RESET_BLOCKED_MESSAGE =
+  "Предыдущий импорт ещё не подтверждён сервером: результат Apply не получен. Сброс временно недоступен — повторите тот же исходный файл и формат. Сохранённый ключ идемпотентности не удалён.";
+
+export const IMPORT_APPLY_PENDING_NOTICE_MESSAGE =
+  "Предыдущая операция импорта ещё не подтверждена сервером: результат Apply не получен. Для завершения повторите тот же исходный файл и формат — другой файл или формат применить нельзя. Кнопка «Сбросить» временно недоступна, сохранённый ключ идемпотентности не удалён. После получения итогового отчёта форма снова работает как обычно.";
 
 export function isClaimImportReport(value: unknown): value is ClaimImportReport {
   if (value === null || typeof value !== "object") {
@@ -116,10 +134,17 @@ export async function runImportApplyFlow(
     forceNew: options.state.forceNew,
   });
   if (!resolution.ok) {
-    // Fail-closed: never send Apply when the key could not be persisted.
+    // Fail-closed: never send Apply when the key could not be persisted, the
+    // stored pending operation is damaged, or it belongs to different content.
+    const message =
+      resolution.error === "pending_operation_conflict"
+        ? IMPORT_APPLY_PENDING_CONFLICT_MESSAGE
+        : resolution.error === "pending_operation_corrupted"
+          ? IMPORT_APPLY_PENDING_CORRUPTED_MESSAGE
+          : IMPORT_APPLY_STORAGE_UNAVAILABLE_MESSAGE;
     return {
       kind: "not_sent",
-      message: IMPORT_APPLY_STORAGE_UNAVAILABLE_MESSAGE,
+      message,
       state: options.state,
     };
   }
