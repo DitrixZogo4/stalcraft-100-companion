@@ -102,7 +102,7 @@ describe("EXBO item TAR.GZ archive scanner (T-206)", () => {
       ),
     ]);
 
-    expect(result).toMatchObject({ itemFiles: 1, itemsParsed: 0, variantFilesSkipped: 1 });
+    expect(result).toMatchObject({ itemFiles: 0, itemsParsed: 0, variantFilesSkipped: 1 });
   });
 
   it("reports invalid item JSON without returning its raw content", async () => {

@@ -247,11 +247,15 @@ class AsyncByteReader {
   }
 }
 
-function isPrimaryItemJson(path: string): boolean {
+function isItemJsonPath(path: string): boolean {
   return (
     (path.startsWith("global/items/") || path.startsWith("ru/items/")) &&
     path.endsWith(".json")
   );
+}
+
+function isVariantItemJson(path: string): boolean {
+  return isItemJsonPath(path) && path.split("/").includes("_variants");
 }
 
 function isRegularFile(typeFlag: string): boolean {
@@ -385,7 +389,14 @@ export async function scanExboItemTarGz(
       const normalizedPath = normalizeArchivePath(pathValue);
       if (normalizedPath.length === 0) {
         await reader.skip(entrySize);
-      } else if (isPrimaryItemJson(normalizedPath)) {
+      } else if (isVariantItemJson(normalizedPath)) {
+        variantFilesSkipped += 1;
+        await reader.skip(entrySize);
+        const padding = (512 - (entrySize % 512)) % 512;
+        if (padding > 0) {
+          await reader.skip(padding);
+        }
+      } else if (isItemJsonPath(normalizedPath)) {
         itemFiles += 1;
         if (itemFiles > maxItemFiles) {
           throw archiveError("archive_item_file_limit", "The archive contains too many item JSON files.");
@@ -451,7 +462,7 @@ export async function scanExboItemTarGz(
       } else {
         await reader.skip(entrySize);
       }
-      if (!isPrimaryItemJson(normalizedPath) && entrySize > 0 && normalizedPath.length > 0) {
+      if (!isItemJsonPath(normalizedPath) && !isVariantItemJson(normalizedPath) && entrySize > 0 && normalizedPath.length > 0) {
         const padding = (512 - (entrySize % 512)) % 512;
         if (padding > 0) {
           await reader.skip(padding);
