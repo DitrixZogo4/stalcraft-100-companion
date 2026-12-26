@@ -72,8 +72,6 @@ services:
     depends_on:
       minio:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
 
   web:
     build:
@@ -134,6 +132,8 @@ services:
         condition: service_completed_successfully
       minio:
         condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
 
 volumes:
   postgres_data:
