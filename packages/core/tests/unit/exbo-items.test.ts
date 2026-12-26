@@ -182,6 +182,19 @@ describe("EXBO item file parser (T-206)", () => {
     }
   });
 
+  it.each(["__proto__", "constructor", "toString"])(
+    "treats prototype property category root %s as an unmapped type",
+    (rootCategory) => {
+      const category = `${rootCategory}/example`;
+      const result = parse(`global/items/${category}/AbC90.json`, itemPayload({ category }));
+
+      expect(result.kind).toBe("item");
+      if (result.kind === "item") {
+        expect(result.item.itemType).toBe("other");
+      }
+    },
+  );
+
   it("skips _variants paths and does not create independent item records", () => {
     const result = parseExboItemFile("global/items/armor/clothes/_variants/AbC90/1.json", "{}");
     expect(result).toEqual({ kind: "skip", reason: "variant_file" });
