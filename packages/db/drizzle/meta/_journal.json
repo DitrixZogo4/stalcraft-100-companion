@@ -162,6 +162,13 @@
       "when": 1798301758816,
       "tag": "0022_seed_stalzone_item_database",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798303939516,
+      "tag": "0023_item_import_runs",
+      "breakpoints": true
     }
   ]
 }

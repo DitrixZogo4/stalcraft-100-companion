@@ -6,8 +6,8 @@ import {
   type DbClient,
 } from "../src/client.ts";
 
-export const EXPECTED_TABLE_COUNT = 70;
-export const EXPECTED_MIGRATION_COUNT = 23;
+export const EXPECTED_TABLE_COUNT = 71;
+export const EXPECTED_MIGRATION_COUNT = 24;
 
 export const REVISION_TABLES = [
   "faction_revisions",
