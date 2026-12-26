@@ -15,6 +15,8 @@ import { createLogger, type Logger } from "./logger.ts";
 import {
   BACKUP_QUEUE,
   BACKUP_QUEUE_OPTIONS,
+  EXBO_ITEM_PREVIEW_QUEUE,
+  EXBO_ITEM_PREVIEW_QUEUE_OPTIONS,
   buildWorkOptions,
   CHANGE_DETECT_QUEUE,
   CHANGE_DETECT_QUEUE_OPTIONS,
@@ -32,6 +34,7 @@ import {
   type BackupStorage,
   type SnapshotStorage,
 } from "./s3.ts";
+import { createExboItemPreviewDefinition, type ExboItemPreviewJobData } from "./exbo-item-preview.ts";
 import { createMonitorScheduler, type WorkerScheduler } from "./scheduler.ts";
 import { createSourceMonitorDefinition, type SourceMonitorJobData } from "./source-monitor.ts";
 import { createWorkerSmokeDefinition, type WorkerSmokeJobData } from "./worker-smoke.ts";
@@ -65,6 +68,8 @@ export interface CreateWorkerOptions {
   readonly impactAnalyzeDefinition?: TrackedJobDefinition<ImpactAnalyzeJobData>;
   /** Optional injected backup definition (tests). */
   readonly backupDefinition?: TrackedJobDefinition<BackupJobData>;
+  /** Optional injected EXBO item preview definition (tests). */
+  readonly exboItemPreviewDefinition?: TrackedJobDefinition<ExboItemPreviewJobData>;
   readonly adapterRegistry?: SourceAdapterRegistry;
   readonly adapterRuntime?: AdapterRuntime;
 }
@@ -249,6 +254,7 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
     await activeBoss.createQueue(CHANGE_DETECT_QUEUE, CHANGE_DETECT_QUEUE_OPTIONS);
     await activeBoss.createQueue(IMPACT_ANALYZE_QUEUE, IMPACT_ANALYZE_QUEUE_OPTIONS);
     await activeBoss.createQueue(BACKUP_QUEUE, BACKUP_QUEUE_OPTIONS);
+    await activeBoss.createQueue(EXBO_ITEM_PREVIEW_QUEUE, EXBO_ITEM_PREVIEW_QUEUE_OPTIONS);
     await activeBoss.work<unknown>(
       WORKER_SMOKE_QUEUE,
       workOptions,
@@ -328,6 +334,18 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
       }
     });
 
+    const exboItemPreviewDefinition =
+      options.exboItemPreviewDefinition ?? createExboItemPreviewDefinition(activeClient);
+    await activeBoss.work<unknown>(
+      EXBO_ITEM_PREVIEW_QUEUE,
+      { ...workOptions, localConcurrency: 1 },
+      async (jobs: Job<unknown>[]) => {
+        for (const job of jobs) {
+          await processTrackedJob(activeClient, logger, exboItemPreviewDefinition, job as JobLike);
+        }
+      },
+    );
+
     const scheduler =
       options.scheduler ??
       createMonitorScheduler({ client: activeClient, boss: activeBoss, logger });
@@ -344,6 +362,7 @@ export function createWorker(options: CreateWorkerOptions): WorkerController {
         CHANGE_DETECT_QUEUE,
         IMPACT_ANALYZE_QUEUE,
         BACKUP_QUEUE,
+        EXBO_ITEM_PREVIEW_QUEUE,
       ],
       concurrency: config.concurrency,
       smokeJobEnabled: config.smokeJobEnabled,
