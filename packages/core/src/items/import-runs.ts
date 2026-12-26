@@ -366,7 +366,6 @@ export async function completeItemImportApply(
 ): Promise<void> {
   const application = {
     status: "succeeded",
-    queueJobId,
     ...resultData,
     completedAt: new Date().toISOString(),
     errorCode: null,
@@ -374,7 +373,12 @@ export async function completeItemImportApply(
   };
   const result = await client.pool.query(
     `update item_import_runs
-        set preview = jsonb_set(preview, '{application}', $3::jsonb, true)
+        set preview = jsonb_set(
+          preview,
+          '{application}',
+          (preview->'application') || $3::jsonb,
+          true
+        )
       where id = $1
         and queue_job_id = $2
         and status = 'succeeded'
