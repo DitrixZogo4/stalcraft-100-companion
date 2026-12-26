@@ -41,6 +41,7 @@ function archiveBuffer(): Buffer {
   const item = {
     id: "AbC90",
     category: "weapon/assault_rifle",
+    color: "RANK_VETERAN",
     name: {
       type: "translation",
       key: "item.example.name",
