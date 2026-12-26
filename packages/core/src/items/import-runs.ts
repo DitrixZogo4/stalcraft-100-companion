@@ -2,6 +2,22 @@ import type { DbClient } from "@stalcraft/db/client";
 import { EXBO_ITEM_SOURCE_CODE } from "./exbo-import.ts";
 
 export type ItemImportRunStatus = "queued" | "running" | "succeeded" | "failed";
+export type ItemImportApplyStatus = "queued" | "running" | "succeeded" | "failed";
+
+export interface ItemImportApplyRecord {
+  readonly status: ItemImportApplyStatus;
+  readonly queueJobId: string;
+  readonly attempts: number;
+  readonly startedAt: string | null;
+  readonly completedAt: string | null;
+  readonly itemsCreated: number;
+  readonly revisionsCreated: number;
+  readonly itemsUnchanged: number;
+  readonly iconsStored: number;
+  readonly errorCode: string | null;
+  readonly errorMessage: string | null;
+}
+
 
 export interface ItemImportRunRecord {
   readonly id: string;
@@ -9,6 +25,7 @@ export interface ItemImportRunRecord {
   readonly queueJobId: string | null;
   readonly status: ItemImportRunStatus;
   readonly preview: Record<string, unknown> | null;
+  readonly application: ItemImportApplyRecord | null;
   readonly errorCode: string | null;
   readonly errorMessage: string | null;
   readonly attempts: number;
@@ -48,6 +65,35 @@ function toIso(value: Date | string | null): string | null {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
+function mapApplication(preview: Record<string, unknown> | null): ItemImportApplyRecord | null {
+  const raw = preview?.application;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const value = raw as Record<string, unknown>;
+  if (
+    (value.status !== "queued" && value.status !== "running" && value.status !== "succeeded" && value.status !== "failed") ||
+    typeof value.queueJobId !== "string"
+  ) {
+    return null;
+  }
+  const asCount = (candidate: unknown): number =>
+    typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0 ? candidate : 0;
+  return {
+    status: value.status,
+    queueJobId: value.queueJobId,
+    attempts: asCount(value.attempts),
+    startedAt: typeof value.startedAt === "string" ? value.startedAt : null,
+    completedAt: typeof value.completedAt === "string" ? value.completedAt : null,
+    itemsCreated: asCount(value.itemsCreated),
+    revisionsCreated: asCount(value.revisionsCreated),
+    itemsUnchanged: asCount(value.itemsUnchanged),
+    iconsStored: asCount(value.iconsStored),
+    errorCode: typeof value.errorCode === "string" ? value.errorCode : null,
+    errorMessage: typeof value.errorMessage === "string" ? value.errorMessage : null,
+  };
+}
+
 function mapRun(row: ItemImportRunRow): ItemImportRunRecord {
   return {
     id: row.id,
@@ -55,6 +101,7 @@ function mapRun(row: ItemImportRunRow): ItemImportRunRecord {
     queueJobId: row.queue_job_id,
     status: row.status,
     preview: row.preview,
+    application: mapApplication(row.preview),
     errorCode: row.error_code,
     errorMessage: row.error_message,
     attempts: Number(row.attempts),
