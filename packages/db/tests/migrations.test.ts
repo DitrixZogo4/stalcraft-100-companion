@@ -909,6 +909,12 @@ describe("migrations against real PostgreSQL 18", () => {
         `update sources set fetch_config = '{"adapter":"http","manual":false}'::jsonb where code = 'manual_owner_observation'`,
       ),
     ).rejects.toMatchObject({ code: "23514" });
+    await expect(
+      client.pool.query("update sources set is_active = true where code = 'stalzone_item_database_github'"),
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(
+      client.pool.query("update sources set url = 'https://example.invalid/unreviewed' where code = 'stalzone_item_database_github'"),
+    ).rejects.toMatchObject({ code: "23514" });
 
     const after = await client.pool.query<{
       url: string;
@@ -1024,6 +1030,15 @@ describe("migrations against real PostgreSQL 18", () => {
         where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
     );
     expect(columnsAfterPartial.rows).toEqual([{ column_name: "idempotency_key" }]);
+    const exboColumnsAfterPartial = await client.pool.query<{ column_name: string }>(
+      `select column_name
+         from information_schema.columns
+        where table_schema = 'public'
+          and table_name = 'item_revisions'
+          and column_name in ('external_id', 'realm', 'category', 'source_path', 'upstream_commit_sha', 'source_payload')
+        order by column_name`,
+    );
+    expect(exboColumnsAfterPartial.rows).toEqual([]);
     const claimsNeedsReviewAfterPartial = await client.pool.query<{ column_name: string }>(
       `select column_name from information_schema.columns
         where table_schema = 'public' and table_name = 'claims' and column_name = 'needs_review'`,
@@ -1053,7 +1068,7 @@ describe("migrations against real PostgreSQL 18", () => {
         where n.nspname = 'public' and rel.relname = 'reward_items'
           and con.conname = 'reward_items_reward_type_non_item_chk'`,
     );
-    // 0016 is still applied after rolling back the last five migrations, so
+    // 0016 is still applied after rolling back the last six migrations, so
     // the bidirectional CHECK remains.
     expect(nonItemCheckAfterPartial.rows).toEqual([
       { conname: "reward_items_reward_type_non_item_chk" },
@@ -1069,6 +1084,22 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);
     expect(await countTriggers(client, "source_snapshots_append_only_trg")).toBe(1);
     expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(1);
+    expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(1);
+    const exboProtectionFunctionAfterReapply = await client.pool.query<{ proname: string }>(
+      "select proname from pg_proc where proname = 'protect_exbo_item_source'",
+    );
+    expect(exboProtectionFunctionAfterReapply.rows).toEqual([{ proname: "protect_exbo_item_source" }]);
+    const exboColumnsAfterReapply = await client.pool.query<{ column_name: string }>(
+      `select column_name
+         from information_schema.columns
+        where table_schema = 'public'
+          and table_name = 'item_revisions'
+          and column_name in ('external_id', 'realm', 'category', 'source_path', 'upstream_commit_sha', 'source_payload')
+        order by column_name`,
+    );
+    expect(exboColumnsAfterReapply.rows.map((row) => row.column_name)).toEqual([
+      "category", "external_id", "realm", "source_path", "source_payload", "upstream_commit_sha",
+    ]);
     const functions0019AfterReapply = await client.pool.query<{ proname: string }>(
       "select proname from pg_proc where proname in ('prevent_source_delete', 'prevent_source_truncate', 'protect_manual_owner_source_config') order by proname",
     );
