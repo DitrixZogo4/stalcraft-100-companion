@@ -271,6 +271,25 @@ describe("EXBO item import preview (T-206)", () => {
     });
   });
 
+  it("pins the reviewed one-request-per-minute source policy", async () => {
+    const fetcher = makeTransport();
+    await expect(
+      previewExboItemSource(
+        source({
+          fetch_config: {
+            adapter: "http",
+            timeoutMs: 15_000,
+            maxResponseBytes: 1_048_576,
+            maxRedirects: 2,
+            rateLimitPerMinute: 600,
+          },
+        }),
+        fetcher,
+      ),
+    ).rejects.toMatchObject({ code: "source_config_invalid" });
+    expect(fetcher.fetchCommitMetadata).not.toHaveBeenCalled();
+  });
+
   it("does not allow malformed commit metadata or an invalid fetch config", async () => {
     const badMetadata = makeTransport({
       fetchCommitMetadata: async () => ({
