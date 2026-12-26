@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+import {
+  EXBO_ITEM_MAX_JSON_BYTES,
+  parseExboItemFile,
+  type ExboItemParseResult,
+} from "../../src/index.ts";
+
+function itemPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "AbC90",
+    category: "weapon/assault_rifle",
+    name: {
+      type: "translation",
+      key: "item.example.name",
+      args: {},
+      lines: { ru: "Тестовое оружие", en: "Test weapon", fr: "Arme de test" },
+    },
+    color: "RANK_VETERAN",
+    status: { state: "PERSONAL_ON_USE" },
+    infoBlocks: [],
+    ...overrides,
+  };
+}
+
+function parse(path: string, payload: unknown): ExboItemParseResult {
+  return parseExboItemFile(path, JSON.stringify(payload));
+}
+
+describe("EXBO item file parser (T-206)", () => {
+  it("parses a global item and preserves its opaque case-sensitive ID and raw payload", () => {
+    const payload = itemPayload();
+    const result = parse("global/items/weapon/assault_rifle/AbC90.json", payload);
+
+    expect(result.kind).toBe("item");
+    if (result.kind !== "item") {
+      return;
+    }
+    expect(result.item).toMatchObject({
+      realm: "global",
+      id: "AbC90",
+      slug: "stalzone:global:AbC90",
+      category: "weapon/assault_rifle",
+      itemType: "weapon",
+      name: "Тестовое оружие",
+      names: { ru: "Тестовое оружие", en: "Test weapon", fr: "Arme de test" },
+      iconPathCandidate: "global/icons/weapon/assault_rifle/AbC90.png",
+      sourcePath: "global/items/weapon/assault_rifle/AbC90.json",
+      rawPayload: payload,
+    });
+  });
+
+  it("uses the English translation when a Russian line is absent", () => {
+    const payload = itemPayload({
+      name: { type: "translation", key: "item.example.name", args: {}, lines: { en: "English only" } },
+    });
+    const result = parse("ru/items/weapon/pistol/AbC90.json", payload);
+
+    expect(result.kind).toBe("item");
+    if (result.kind === "item") {
+      expect(result.item.realm).toBe("ru");
+      expect(result.item.name).toBe("English only");
+    }
+  });
+
+  it.each([
+    ["armor/clothes", "armor"],
+    ["artefact/gravity", "artifact"],
+    ["cosmetics/armor_style", "cosmetic"],
+    ["supply/drink", "consumable"],
+    ["medicine", "consumable"],
+    ["grenade", "consumable"],
+    ["attachment/barrel", "other"],
+  ])("maps category %s to the internal item type %s", (category, expectedType) => {
+    const payload = itemPayload({ category });
+    const result = parse(`global/items/${category}/AbC90.json`, payload);
+
+    expect(result.kind).toBe("item");
+    if (result.kind === "item") {
+      expect(result.item.itemType).toBe(expectedType);
+    }
+  });
+
+  it("treats unknown upstream categories as other instead of guessing", () => {
+    const payload = itemPayload({ category: "future_category/subtype" });
+    const result = parse("global/items/future_category/subtype/AbC90.json", payload);
+
+    expect(result.kind).toBe("item");
+    if (result.kind === "item") {
+      expect(result.item.itemType).toBe("other");
+    }
+  });
+
+  it("skips _variants paths and does not create independent item records", () => {
+    const result = parseExboItemFile("global/items/armor/clothes/_variants/AbC90/1.json", "{}");
+    expect(result).toEqual({ kind: "skip", reason: "variant_file" });
+  });
+
+  it.each([
+    ["../global/items/weapon/AbC90.json", "invalid_path"],
+    ["/global/items/weapon/AbC90.json", "invalid_path"],
+    ["global/items/weapon/../AbC90.json", "invalid_path"],
+    ["unknown/items/weapon/AbC90.json", "unsupported_realm"],
+    ["global/achievements.json", "unsupported_file"],
+    ["global/items/weapon/AbC90.txt", "unsupported_file"],
+  ])("rejects unsafe or unsupported repository path %s", (path, code) => {
+    const result = parseExboItemFile(path, JSON.stringify(itemPayload()));
+    expect(result.kind).toBe("error");
+    if (result.kind === "error") {
+      expect(result.code).toBe(code);
+    }
+  });
+
+  it("rejects JSON IDs that do not exactly match the filename", () => {
+    const result = parse("global/items/weapon/assault_rifle/ABC90.json", itemPayload());
+    expect(result).toMatchObject({ kind: "error", code: "item_id_mismatch" });
+  });
+
+  it("rejects a JSON category that does not match its directory", () => {
+    const result = parse("global/items/weapon/pistol/AbC90.json", itemPayload());
+    expect(result).toMatchObject({ kind: "error", code: "category_mismatch" });
+  });
+
+  it("rejects invalid JSON and oversized files without echoing file content", () => {
+    expect(parseExboItemFile("global/items/weapon/assault_rifle/AbC90.json", "{secret").kind).toBe("error");
+    const oversized = " ".repeat(EXBO_ITEM_MAX_JSON_BYTES + 1);
+    expect(parseExboItemFile("global/items/weapon/assault_rifle/AbC90.json", oversized)).toMatchObject({
+      kind: "error",
+      code: "file_too_large",
+    });
+  });
+
+  it("rejects items without a usable Russian or English translation", () => {
+    const payload = itemPayload({
+      name: { type: "translation", key: "item.example.name", args: {}, lines: { fr: "Nom français" } },
+    });
+    const result = parse("global/items/weapon/assault_rifle/AbC90.json", payload);
+    expect(result).toMatchObject({ kind: "error", code: "missing_name" });
+  });
+
+  it("rejects malformed infoBlocks while allowing absent infoBlocks for forward compatibility", () => {
+    const malformed = parse(
+      "global/items/weapon/assault_rifle/AbC90.json",
+      itemPayload({ infoBlocks: {} }),
+    );
+    expect(malformed).toMatchObject({ kind: "error", code: "invalid_item" });
+
+    const withoutInfo = parse(
+      "global/items/weapon/assault_rifle/AbC90.json",
+      itemPayload({ infoBlocks: undefined }),
+    );
+    expect(withoutInfo.kind).toBe("item");
+  });
+});
