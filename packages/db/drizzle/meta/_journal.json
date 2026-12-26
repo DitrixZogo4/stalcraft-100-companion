@@ -169,6 +169,13 @@
       "when": 1798303939516,
       "tag": "0023_item_import_runs",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798304700000,
+      "tag": "0024_exbo_item_revision_source_metadata",
+      "breakpoints": true
     }
   ]
 }
