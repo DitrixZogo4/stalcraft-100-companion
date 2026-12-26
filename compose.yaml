@@ -36,6 +36,7 @@ services:
         condition: service_healthy
 
   minio:
+    image: stalcraft-minio:local
     build:
       context: ./docker/minio
       dockerfile: Dockerfile
@@ -54,6 +55,25 @@ services:
       timeout: 5s
       retries: 12
       start_period: 10s
+
+  minio-init:
+    image: stalcraft-minio:local
+    build:
+      context: ./docker/minio
+      dockerfile: Dockerfile
+    restart: "no"
+    entrypoint: ["/bin/sh", "/usr/local/bin/ensure-bucket.sh"]
+    environment:
+      S3_ENDPOINT: http://minio:9000
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-stalcraft-snapshots}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-stalcraft}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-change-me-local-minio}
+    depends_on:
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
 
   web:
     build:
