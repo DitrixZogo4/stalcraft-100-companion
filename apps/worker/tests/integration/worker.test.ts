@@ -183,10 +183,7 @@ describe("worker job_runs and pg-boss on real PostgreSQL 18", () => {
       WORKER_SHUTDOWN_TIMEOUT_MS: "5000",
     });
     const boss = createPgBoss(config);
-    let resolveExecuted: ((value: { runId: string; attempt: number }) => void) | undefined;
-    const executed = new Promise<{ runId: string; attempt: number }>((resolve) => {
-      resolveExecuted = resolve;
-    });
+    let observedExecution: { runId: string; attempt: number } | null = null;
     const applyDefinition: TrackedJobDefinition<{ runId: string }> = {
       queueName: EXBO_ITEM_APPLY_QUEUE,
       jobType: "item_import",
@@ -202,7 +199,7 @@ describe("worker job_runs and pg-boss on real PostgreSQL 18", () => {
         return { runId: raw.runId };
       },
       async execute(data, context) {
-        resolveExecuted?.({ runId: data.runId, attempt: context.attempt });
+        observedExecution = { runId: data.runId, attempt: context.attempt };
         return { stats: { action: "exbo_item_apply_test", runId: data.runId } };
       },
     };
@@ -221,13 +218,11 @@ describe("worker job_runs and pg-boss on real PostgreSQL 18", () => {
       const requestedRunId = "0199f0a0-0000-7000-8000-000000009901";
       const queueJobId = await boss.send(EXBO_ITEM_APPLY_QUEUE, { runId: requestedRunId });
       expect(queueJobId).toBeTruthy();
+      if (!queueJobId) {
+        throw new Error("pg-boss did not return an EXBO Apply job id.");
+      }
 
-      const result = await Promise.race([
-        executed,
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("EXBO Apply queue handler did not run")), 10_000),
-        ),
-      ]);
+      const result = await waitFor(async () => observedExecution, 10_000);
       expect(result).toEqual({ runId: requestedRunId, attempt: 1 });
 
       const row = await waitFor(async () => {
