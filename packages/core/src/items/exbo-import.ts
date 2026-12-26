@@ -7,6 +7,7 @@ import {
   resolveHttpSettings,
 } from "@stalcraft/sources";
 import type { DbClient } from "@stalcraft/db/client";
+import { EXBO_ITEM_DATABASE_SOURCE_CODE } from "../sources/types.ts";
 import { Readable } from "node:stream";
 import {
   EXBO_ARCHIVE_MAX_COMPRESSED_BYTES,
@@ -16,7 +17,7 @@ import {
   type ExboItemArchiveScanResult,
 } from "./exbo-archive.ts";
 
-export const EXBO_ITEM_SOURCE_CODE = "stalzone_item_database_github";
+export const EXBO_ITEM_SOURCE_CODE = EXBO_ITEM_DATABASE_SOURCE_CODE;
 export const EXBO_ITEM_COMMIT_API_URL =
   "https://api.github.com/repos/EXBO-Studio/stalzone-database/commits/main";
 export const EXBO_ITEM_ARCHIVE_URL_PREFIX =
