@@ -191,6 +191,22 @@ function assertTrustedFinalUrl(
   }
 }
 
+function assertTrustedArchiveResponse(
+  response: ExboItemArchiveResponse,
+  commitSha: string,
+): void {
+  try {
+    assertTrustedFinalUrl(
+      response.finalUrl,
+      "codeload.github.com",
+      `/EXBO-Studio/stalzone-database/tar.gz/${commitSha}`,
+    );
+  } catch (error) {
+    response.body.destroy();
+    throw error;
+  }
+}
+
 function validateSource(source: ExboItemSourceRecord): ReturnType<typeof parseFetchConfig> {
   if (source.code !== EXBO_ITEM_SOURCE_CODE) {
     throw new ExboItemImportError("source_not_found", "The EXBO item source registry entry is missing.");
@@ -397,11 +413,7 @@ export async function applyExboItemDatabase(
     rateLimitPerMinute: EXBO_ITEM_RATE_LIMIT_PER_MINUTE,
     maxRedirects: EXBO_ITEM_MAX_REDIRECTS,
   });
-  assertTrustedFinalUrl(
-    archiveResponse.finalUrl,
-    "codeload.github.com",
-    `/EXBO-Studio/stalzone-database/tar.gz/${preview.upstreamCommitSha}`,
-  );
+  assertTrustedArchiveResponse(archiveResponse, preview.upstreamCommitSha);
   if (archiveResponse.status !== 200) {
     archiveResponse.body.destroy();
     throw new ExboItemImportError(
@@ -663,11 +675,7 @@ export async function previewExboItemSource(
     rateLimitPerMinute: EXBO_ITEM_RATE_LIMIT_PER_MINUTE,
     maxRedirects: EXBO_ITEM_MAX_REDIRECTS,
   });
-  assertTrustedFinalUrl(
-    archiveResponse.finalUrl,
-    "codeload.github.com",
-    `/EXBO-Studio/stalzone-database/tar.gz/${commit.sha}`,
-  );
+  assertTrustedArchiveResponse(archiveResponse, commit.sha);
   if (archiveResponse.status !== 200) {
     archiveResponse.body.destroy();
     throw new ExboItemImportError(
