@@ -227,6 +227,9 @@ importers:
       '@stalcraft/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      pg-boss:
+        specifier: 12.42.2
+        version: 12.42.2(@opentelemetry/api@1.10.0)
       next:
         specifier: 16.5.2
         version: 16.5.2(@babel/core@7.29.20(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.66.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -258,6 +261,9 @@ importers:
 
   apps/worker:
     dependencies:
+      '@stalcraft/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@stalcraft/db':
         specifier: workspace:*
         version: link:../../packages/db
