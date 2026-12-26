@@ -302,8 +302,15 @@ export async function scanExboItemTarGz(
   if (!Number.isSafeInteger(sampleLimit) || sampleLimit < 0 || sampleLimit > 500) {
     throw archiveError("invalid_scan_options", "sampleLimit must be an integer from 0 to 500.");
   }
-  if (!Number.isSafeInteger(maxExpandedBytes) || maxExpandedBytes < 512) {
-    throw archiveError("invalid_scan_options", "maxExpandedBytes must be a safe positive integer.");
+  if (
+    !Number.isSafeInteger(maxExpandedBytes) ||
+    maxExpandedBytes < 512 ||
+    maxExpandedBytes > EXBO_ARCHIVE_MAX_EXPANDED_BYTES
+  ) {
+    throw archiveError(
+      "invalid_scan_options",
+      "maxExpandedBytes must be between 512 bytes and the supported archive expansion limit.",
+    );
   }
   if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > EXBO_ARCHIVE_MAX_ENTRIES) {
     throw archiveError("invalid_scan_options", "maxEntries is outside its supported range.");
