@@ -1,6 +1,6 @@
 import type { SourceType } from "../monitoring/types.ts";
 
-/** Seed source that must never be deleted, deactivated or converted. */
+/** Manual owner-observation seed: it must never be deleted, deactivated or converted. */
 export const MANUAL_OWNER_OBSERVATION_CODE = "manual_owner_observation" as const;
 export const MANUAL_OWNER_OBSERVATION_URL = "manual://owner-observation" as const;
 
