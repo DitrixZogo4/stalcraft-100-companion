@@ -33,7 +33,8 @@
     "test:unit": "pnpm --filter @stalcraft/sources test:unit && pnpm --filter @stalcraft/core test:unit && pnpm --filter @stalcraft/web test:unit && pnpm --filter @stalcraft/worker test:unit",
     "test:integration": "pnpm test:db && pnpm --filter @stalcraft/core test:integration && pnpm --filter @stalcraft/web test:integration && pnpm --filter @stalcraft/worker test:integration",
     "test:e2e": "pnpm --filter @stalcraft/web test:e2e",
-    "test": "pnpm test:unit && pnpm test:integration && pnpm test:e2e"
+    "test": "pnpm test:unit && pnpm test:integration && pnpm test:e2e",
+    "data-quality:check": "pnpm --filter @stalcraft/db data-quality:check"
   },
   "devDependencies": {
     "@commitlint/cli": "21.3.0",
