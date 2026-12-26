@@ -260,3 +260,162 @@ export async function failItemImportRun(
     throw new ItemImportRunError("invalid_transition", "The item import run could not be marked failed.");
   }
 }
+
+/** Loads a run for a trusted background worker; no owner-supplied identity is accepted. */
+export async function getItemImportRunForWorker(
+  client: DbClient,
+  runId: string,
+): Promise<ItemImportRunRecord | null> {
+  const result = await client.pool.query<ItemImportRunRow>(
+    `select id, source_id, queue_job_id, status, preview, error_code, error_message,
+            attempts, created_at, started_at, completed_at
+       from item_import_runs
+      where id = $1`,
+    [runId],
+  );
+  const row = result.rows[0];
+  return row ? mapRun(row) : null;
+}
+
+/**
+ * Atomically reserves the explicit Apply action. The preview JSON itself is
+ * retained; only its nested operational application state is updated.
+ */
+export async function requestItemImportApply(
+  client: DbClient,
+  runId: string,
+  accountId: string,
+  queueJobId: string,
+): Promise<void> {
+  const application = {
+    status: "queued",
+    queueJobId,
+    attempts: 0,
+    startedAt: null,
+    completedAt: null,
+    itemsCreated: 0,
+    revisionsCreated: 0,
+    itemsUnchanged: 0,
+    iconsStored: 0,
+    errorCode: null,
+    errorMessage: null,
+  };
+  const result = await client.pool.query(
+    `update item_import_runs
+        set queue_job_id = $3,
+            preview = jsonb_set(preview, '{application}', $4::jsonb, true)
+      where id = $1
+        and account_id = $2
+        and status = 'succeeded'
+        and preview->>'canApply' = 'true'
+        and coalesce(preview->'application'->>'status', '') not in ('queued', 'running', 'succeeded')`,
+    [runId, accountId, queueJobId, JSON.stringify(application)],
+  );
+  if (result.rowCount !== 1) {
+    throw new ItemImportRunError(
+      "invalid_transition",
+      "The item import preview is not ready for a new Apply operation.",
+    );
+  }
+}
+
+export async function markItemImportApplyRunning(
+  client: DbClient,
+  runId: string,
+  queueJobId: string,
+  attempt: number,
+): Promise<void> {
+  const application = {
+    status: "running",
+    queueJobId,
+    attempts: attempt,
+    startedAt: new Date().toISOString(),
+    completedAt: null,
+    itemsCreated: 0,
+    revisionsCreated: 0,
+    itemsUnchanged: 0,
+    iconsStored: 0,
+    errorCode: null,
+    errorMessage: null,
+  };
+  const result = await client.pool.query(
+    `update item_import_runs
+        set preview = jsonb_set(preview, '{application}', $3::jsonb, true)
+      where id = $1
+        and queue_job_id = $2
+        and status = 'succeeded'
+        and preview->>'canApply' = 'true'
+        and preview->'application'->>'status' in ('queued', 'running')`,
+    [runId, queueJobId, JSON.stringify(application)],
+  );
+  if (result.rowCount !== 1) {
+    throw new ItemImportRunError("invalid_transition", "The item import Apply operation is not queued.");
+  }
+}
+
+export async function completeItemImportApply(
+  client: DbClient,
+  runId: string,
+  queueJobId: string,
+  resultData: {
+    readonly itemsCreated: number;
+    readonly revisionsCreated: number;
+    readonly itemsUnchanged: number;
+    readonly iconsStored: number;
+  },
+): Promise<void> {
+  const application = {
+    status: "succeeded",
+    queueJobId,
+    ...resultData,
+    completedAt: new Date().toISOString(),
+    errorCode: null,
+    errorMessage: null,
+  };
+  const result = await client.pool.query(
+    `update item_import_runs
+        set preview = jsonb_set(preview, '{application}', $3::jsonb, true)
+      where id = $1
+        and queue_job_id = $2
+        and status = 'succeeded'
+        and preview->'application'->>'status' = 'running'`,
+    [runId, queueJobId, JSON.stringify(application)],
+  );
+  if (result.rowCount !== 1) {
+    throw new ItemImportRunError("invalid_transition", "The item import Apply operation could not be completed.");
+  }
+}
+
+export async function failItemImportApply(
+  client: DbClient,
+  runId: string,
+  queueJobId: string,
+  attempt: number,
+  errorCode: string,
+  errorMessage: string,
+): Promise<void> {
+  const application = {
+    status: "failed",
+    queueJobId,
+    attempts: attempt,
+    completedAt: new Date().toISOString(),
+    itemsCreated: 0,
+    revisionsCreated: 0,
+    itemsUnchanged: 0,
+    iconsStored: 0,
+    errorCode: errorCode.slice(0, 64),
+    errorMessage: errorMessage.slice(0, 500),
+  };
+  const result = await client.pool.query(
+    `update item_import_runs
+        set preview = jsonb_set(preview, '{application}', $3::jsonb, true)
+      where id = $1
+        and queue_job_id = $2
+        and status = 'succeeded'
+        and preview->'application'->>'status' in ('queued', 'running')`,
+    [runId, queueJobId, JSON.stringify(application)],
+  );
+  if (result.rowCount !== 1) {
+    throw new ItemImportRunError("invalid_transition", "The item import Apply operation could not be marked failed.");
+  }
+}
