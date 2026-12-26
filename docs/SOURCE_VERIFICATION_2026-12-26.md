@@ -31,9 +31,9 @@ T-206 начата. Идентичность ключевых официальн
 
 ## Первичная проверка структуры item dataset
 
-На upstream commit `516f784d1ddc3e69b3d7311424383a32751b914d` найдено 2 388 основных JSON item files в `global/items` (без `/_variants/`); максимальный размер основного файла — 109 978 bytes. Имена предметов находятся в `name.lines.ru`/`en`; ID — непрозрачная case-sensitive строка; категория повторяет путь под `items/`. JSON может содержать дополнительные поля `infoBlocks`, `status`, `color` и т. п., поэтому парсер сохраняет исходный объект без переписывания неизвестных полей. `EXBO_ITEM_MAX_JSON_BYTES` установлен в 256 KiB — выше максимума измеренной выборки.
+На upstream commit `516f784d1ddc3e69b3d7311424383a32751b914d` найдено 2 388 основных JSON item files в `global/items` (без `/_variants/`); максимальный размер основного файла — 109 978 bytes. Имена предметов представлены либо `name.type=translation` с `lines` для языков, либо `name.type=text` с общей строкой. Официальная документация указывает, что `@` внутри текста следует отображать как перенос строки. ID — непрозрачная case-sensitive строка (в путях могут встречаться пробелы); категория повторяет путь под `items/`. JSON может содержать дополнительные поля `infoBlocks`, `status`, `color` и т. п., поэтому парсер сохраняет исходный объект без переписывания неизвестных полей. `EXBO_ITEM_MAX_JSON_BYTES` установлен в 256 KiB — выше максимума измеренной выборки.
 
-Первый pure parser `packages/core/src/items/exbo.ts` и unit suite `packages/core/tests/unit/exbo-items.test.ts` проверяют ID/path/category, локализованное имя, safe relative paths, размер, JSON validity и пропускают variant files. Парсер не делает HTTP-запросов и не меняет БД. Запись каталога `items/item_revisions`, загрузка иконок и import preview остаются будущими шагами.
+Первый pure parser `packages/core/src/items/exbo.ts` и unit suite `packages/core/tests/unit/exbo-items.test.ts` проверяют ID/path/category, оба supported name types (`translation` и `text`), safe relative paths, размер, JSON validity и пропускают variant files. Парсер не делает HTTP-запросов и не меняет БД. Запись каталога `items/item_revisions`, загрузка иконок и import preview остаются будущими шагами.
 
 ## Community-источники S2/S3
 
