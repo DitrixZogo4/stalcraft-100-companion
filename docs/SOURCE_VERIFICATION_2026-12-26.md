@@ -91,4 +91,6 @@ The database now expects **26 migrations / 71 tables**. This additional protecti
 
 ## Latest CI observation (2026-12-26)
 
-PR #34 head `85cb0d496493a83dbbf23cd87f0b6589ad9d0e28` was associated with run [51986322150](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/51986322150). All 11 jobs completed with `runner_id=0`, `steps=[]` and no runner logs. This confirms checks did not execute; it does not establish a lint, typecheck, migration, or test result. Merge remains blocked until a run receives runners and completes successfully.
+PR #34's latest normal CI run [51987666081](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/51987666081) ended with all 11 jobs reporting `runner_id=0`, `steps=[]` and no logs. To isolate the workflow definition, a temporary probe was added with exactly one `ubuntu-latest` job and one `echo` step, no checkout, secrets, or third-party actions. Its single job [51987550672](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/51987550672) failed with the same `runner_id=0`, zero steps and no logs. The temporary probe workflow was deleted from PR #34 after the test.
+
+This confirms GitHub did not allocate a runner even for a minimal workflow; it does not identify whether the backend cause is account-level, repository-level, billing/usage, or another runner-admission control. GitHub Status reported Actions operational on Dec 26, 2026. A successful CI run is still required before merge.
