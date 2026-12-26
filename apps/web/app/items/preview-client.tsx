@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CSRF_HEADER_NAME } from "@stalcraft/shared";
-import type { ExboItemImportPreview, ItemImportRunStatus } from "@stalcraft/core";
+import type { ExboItemImportPreview, ItemImportApplyRecord, ItemImportRunStatus } from "@stalcraft/core";
 
 interface ImportRunResponse {
   readonly runId: string;
@@ -12,6 +12,7 @@ interface ImportRunResponse {
   readonly completedAt: string | null;
   readonly attempts: number;
   readonly preview: ExboItemImportPreview | null;
+  readonly application: ItemImportApplyRecord | null;
   readonly error: { readonly code: string | null; readonly message: string | null } | null;
 }
 
@@ -46,11 +47,16 @@ function errorLabel(code: string | null): string {
 export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: string }) {
   const [run, setRun] = useState<ImportRunResponse | null>(null);
   const [starting, setStarting] = useState(false);
+  const [applying, setApplying] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (!run || run.status === "succeeded" || run.status === "failed") {
+    if (
+      !run ||
+      (run.status !== "queued" && run.status !== "running" &&
+        run.application?.status !== "queued" && run.application?.status !== "running")
+    ) {
       return;
     }
     let stopped = false;
@@ -68,7 +74,10 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
           return;
         }
         setRun(data);
-        if (data.status === "queued" || data.status === "running") {
+        if (
+          data.status === "queued" || data.status === "running" ||
+          data.application?.status === "queued" || data.application?.status === "running"
+        ) {
           timer.current = setTimeout(poll, 2500);
         }
       } catch {
@@ -85,7 +94,7 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
         timer.current = null;
       }
     };
-  }, [run?.runId, run?.status]);
+  }, [run?.runId, run?.status, run?.application?.status]);
 
   const startPreview = async () => {
     setStarting(true);
@@ -117,6 +126,7 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
         completedAt: null,
         attempts: 0,
         preview: null,
+        application: null,
         error: null,
       });
     } catch {
@@ -126,8 +136,56 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
     }
   };
 
+
+  const applyPreview = async () => {
+    if (!run) return;
+    setApplying(true);
+    setRequestError(null);
+    try {
+      const response = await fetch(`/api/items/import/runs/${run.runId}/apply`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          [CSRF_HEADER_NAME]: csrfToken,
+        },
+        body: JSON.stringify({}),
+      });
+      const payload = (await response.json()) as { error?: string };
+      if (!response.ok) {
+        setRequestError(
+          payload.error === "worker_unavailable"
+            ? "Фоновый обработчик недоступен. Apply не запущен."
+            : "Preview не готов к применению или Apply уже выполняется.",
+        );
+        return;
+      }
+      setRun({
+        ...run,
+        application: {
+          status: "queued",
+          queueJobId: "pending",
+          attempts: 0,
+          startedAt: null,
+          completedAt: null,
+          itemsCreated: 0,
+          revisionsCreated: 0,
+          itemsUnchanged: 0,
+          iconsStored: 0,
+          errorCode: null,
+          errorMessage: null,
+        },
+      });
+    } catch {
+      setRequestError("Не удалось связаться с сервером.");
+    } finally {
+      setApplying(false);
+    }
+  };
+
   const preview = run?.preview ?? null;
-  const terminal = run?.status === "succeeded" || run?.status === "failed";
+  const previewTerminal = run?.status === "succeeded" || run?.status === "failed";
+  const applicationPending = run?.application?.status === "queued" || run?.application?.status === "running";
+  const canStartAnotherPreview = previewTerminal && !applicationPending;
 
   return (
     <section className="panel stack-lg">
@@ -138,8 +196,8 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
             Получаем SHA последнего коммита EXBO, скачиваем архив этой версии и проверяем JSON карточек.
           </p>
         </div>
-        <button type="button" className="button-primary" onClick={startPreview} disabled={starting || (run !== null && !terminal)}>
-          {starting ? "Запуск…" : run && !terminal ? "Проверка выполняется…" : "Запустить preview"}
+        <button type="button" className="button-primary" onClick={startPreview} disabled={starting || (run !== null && !canStartAnotherPreview)}>
+          {starting ? "Запуск…" : run && !canStartAnotherPreview ? "Операция выполняется…" : "Запустить preview"}
         </button>
       </div>
 
@@ -168,13 +226,16 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
             <div className="stat-card"><span>Карточки</span><strong>{preview.itemsParsed.toLocaleString("ru-RU")}</strong></div>
             <div className="stat-card"><span>Основные JSON</span><strong>{preview.itemFiles.toLocaleString("ru-RU")}</strong></div>
             <div className="stat-card"><span>Пропущено вариантов</span><strong>{preview.variantFilesSkipped.toLocaleString("ru-RU")}</strong></div>
-            <div className="stat-card"><span>Ошибки</span><strong>{preview.invalidFiles.toLocaleString("ru-RU")}</strong></div>
+            <div className="stat-card"><span>Ошибки JSON</span><strong>{preview.invalidFiles.toLocaleString("ru-RU")}</strong></div>
+            <div className="stat-card"><span>Иконки PNG</span><strong>{preview.iconsParsed.toLocaleString("ru-RU")}</strong></div>
+            <div className="stat-card"><span>Ошибки иконок</span><strong>{preview.invalidIcons.toLocaleString("ru-RU")}</strong></div>
           </div>
           <div className="stack-sm">
             <p><strong>Upstream commit:</strong> <code>{preview.upstreamCommitSha}</code></p>
             <p><strong>SHA-256 архива:</strong> <code>{preview.archiveSha256}</code></p>
             <p><strong>Объём архива:</strong> {formatBytes(preview.compressedBytes)} сжатых, {formatBytes(preview.expandedBytes)} распакованных данных</p>
             <p><strong>JSON карточек:</strong> {formatBytes(preview.itemBytes)}</p>
+            <p><strong>Объём PNG-иконок:</strong> {formatBytes(preview.iconBytes)}</p>
           </div>
           {preview.issues.length > 0 ? (
             <div className="stack-sm">
@@ -205,9 +266,51 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
               </table>
             </div>
           </div>
-          <p className="muted">
-            Preview сохранён без импорта. Применение данных будет отдельным подтверждаемым действием после дополнительной проверки.
-          </p>
+          {preview.canApply ? (
+            <div className="stack-md">
+              <p className="notice">
+                Проверенный архив готов к применению. Будут созданы или обновлены только карточки с источником EXBO;
+                ревизии получат уровень confidence «unconfirmed». Claims и мониторинг не запускаются.
+              </p>
+              {run?.application ? (
+                <div className="stack-sm">
+                  <strong>
+                    {run.application.status === "queued" ? "Применение в очереди" :
+                      run.application.status === "running" ? "Применение выполняется" :
+                      run.application.status === "succeeded" ? "Применение завершено" : "Применение завершилось ошибкой"}
+                  </strong>
+                  {run.application.status === "failed" ? (
+                    <p className="error-text" role="alert">
+                      Не удалось применить архив ({run.application.errorCode ?? "apply_failed"}). Preview сохранён; можно повторить Apply после устранения причины.
+                    </p>
+                  ) : null}
+                  {run.application.status === "succeeded" ? (
+                    <p className="muted">
+                      Новых карточек: {run.application.itemsCreated.toLocaleString("ru-RU")};
+                      ревизий: {run.application.revisionsCreated.toLocaleString("ru-RU")};
+                      без изменений: {run.application.itemsUnchanged.toLocaleString("ru-RU")};
+                      иконок загружено: {run.application.iconsStored.toLocaleString("ru-RU")}.
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+              {run?.application?.status !== "succeeded" ? (
+                <button
+                  type="button"
+                  className="button-primary"
+                  disabled={applying || applicationPending}
+                  onClick={applyPreview}
+                >
+                  {applying || applicationPending ? "Применение выполняется…" :
+                    run?.application?.status === "failed" ? "Повторить Apply" : "Подтвердить и применить"}
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <p className="notice">
+              Автоматическое применение заблокировано: в архиве есть ошибки JSON/PNG или не найдено ни одной карточки.
+            </p>
+          )}
         </div>
       ) : null}
     </section>
