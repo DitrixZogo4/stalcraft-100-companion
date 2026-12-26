@@ -19,8 +19,10 @@ import {
  * that pending operation so the next attempt sends the same key. A different
  * file/format or a damaged stored record is rejected without writing: while
  * the previous result is unconfirmed its key and digest are never replaced.
- * Only a final Apply report or a confirmed 409 conflict closes the operation;
- * a new intentional Apply then gets a new key.
+ * Only a structurally valid final Apply report (`mode === "apply"`) or a 409
+ * whose body confirms `error === "idempotency_conflict"` closes the operation;
+ * a new intentional Apply then gets a new key. Preview reports, other 409
+ * bodies, malformed JSON and retryable errors keep the pending operation.
  */
 
 export interface ImportApplyFlowState {
@@ -60,7 +62,7 @@ export const IMPORT_APPLY_PENDING_NOTICE_MESSAGE =
   "Предыдущая операция импорта ещё не подтверждена сервером: результат Apply не получен. Для завершения повторите тот же исходный файл и формат — другой файл или формат применить нельзя. Кнопка «Сбросить» временно недоступна, сохранённый ключ идемпотентности не удалён. После получения итогового отчёта форма снова работает как обычно.";
 
 export function isClaimImportReport(value: unknown): value is ClaimImportReport {
-  if (value === null || typeof value !== "object") {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return false;
   }
   const candidate = value as Record<string, unknown>;
@@ -73,6 +75,29 @@ export function isClaimImportReport(value: unknown): value is ClaimImportReport 
     typeof candidate.aborted === "boolean" &&
     Array.isArray(candidate.rows)
   );
+}
+
+/**
+ * Terminal Apply result guard: only a structurally valid report whose mode is
+ * `apply` confirms the outcome of the Apply request. A Preview-shaped report
+ * is not an Apply result and must not close the pending operation.
+ */
+export function isTerminalImportApplyReport(
+  value: unknown,
+): value is ClaimImportReport & { readonly mode: "apply" } {
+  return isClaimImportReport(value) && value.mode === "apply";
+}
+
+/**
+ * Confirms the exact 409 body contract. Any other 409 body (proxy/infra/API
+ * error) is not proof that the idempotency key permanently conflicts, so it
+ * must not clear the pending operation.
+ */
+export function isConfirmedImportIdempotencyConflict(value: unknown): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  return (value as Record<string, unknown>).error === "idempotency_conflict";
 }
 
 export type ImportApplyFlowOutcome =
@@ -176,9 +201,10 @@ export async function runImportApplyFlow(
   if (response.status === 401) {
     return { kind: "unauthorized", state: pendingState };
   }
-  if (response.ok && isClaimImportReport(data)) {
-    // Final result received: the operation is closed and the next Apply of
-    // any file (even the same one) starts a new operation with a new key.
+  if (response.ok && isTerminalImportApplyReport(data)) {
+    // Structurally valid final Apply report: the operation is closed and the
+    // next Apply of any file (even the same one) starts a new operation with a
+    // new key. Preview reports and malformed 2xx bodies are not terminal.
     const cleared = clearPendingImportOperation(options.storage);
     return {
       kind: "report",
@@ -186,9 +212,10 @@ export async function runImportApplyFlow(
       state: { pending: null, forceNew: !cleared },
     };
   }
-  if (response.status === 409) {
-    // The key is bound to a different file on the server; a fresh attempt
-    // needs a fresh key.
+  if (response.status === 409 && isConfirmedImportIdempotencyConflict(data)) {
+    // Confirmed idempotency conflict: the key is bound to different content on
+    // the server, so this operation is terminal and a fresh attempt needs a
+    // fresh key. A 409 with any other body is retryable with the same key.
     const cleared = clearPendingImportOperation(options.storage);
     return {
       kind: "conflict",
@@ -197,7 +224,8 @@ export async function runImportApplyFlow(
       state: { pending: null, forceNew: !cleared },
     };
   }
-  // Retryable errors (including 503 `operation_pending`) keep the pending key
-  // so the retry reuses the same idempotencyKey.
+  // Retryable/unconfirmed responses (including 503 `operation_pending`,
+  // Preview-shaped 2xx bodies, malformed JSON and other 409 bodies) keep the
+  // pending key so the retry reuses the same idempotencyKey.
   return { kind: "error", status: response.status, body: data, state: pendingState };
 }

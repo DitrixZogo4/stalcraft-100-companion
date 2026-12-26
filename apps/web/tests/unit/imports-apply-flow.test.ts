@@ -17,15 +17,21 @@ import {
   type ImportOperationStorage,
 } from "../../lib/imports/idempotency.ts";
 
-function memoryStorage(): ImportOperationStorage & { readonly data: Map<string, string> } {
+function memoryStorage(): ImportOperationStorage & {
+  readonly data: Map<string, string>;
+  readonly removedKeys: string[];
+} {
   const data = new Map<string, string>();
+  const removedKeys: string[] = [];
   return {
     data,
+    removedKeys,
     getItem: (key: string) => data.get(key) ?? null,
     setItem: (key: string, value: string) => {
       data.set(key, value);
     },
     removeItem: (key: string) => {
+      removedKeys.push(key);
       data.delete(key);
     },
   };
@@ -45,6 +51,26 @@ function applyReport(): ClaimImportReport {
         claimKey: "fixture.apply.one",
         status: "success",
         claimId: "0199f0a0-0000-7000-8000-000000009901",
+        issues: [],
+      },
+    ],
+  };
+}
+
+function previewReport(): ClaimImportReport {
+  return {
+    mode: "preview",
+    total: 1,
+    succeeded: 1,
+    failed: 0,
+    notProcessed: 0,
+    aborted: false,
+    rows: [
+      {
+        rowNumber: 1,
+        claimKey: "fixture.apply.one",
+        status: "success",
+        claimId: null,
         issues: [],
       },
     ],
@@ -572,5 +598,256 @@ describe("imports Apply flow (unit)", () => {
     });
     expect(second.kind).toBe("report");
     expect(sentKey(calls[1]!)).not.toBe(sentKey(calls[0]!));
+  });
+
+  it("A. keeps the pending operation and UUID on HTTP 200 with a Preview-shaped report", async () => {
+    const storage = memoryStorage();
+    let attempts = 0;
+    const { fetchImpl, calls } = fakeFetch(() => {
+      attempts += 1;
+      return new Response(JSON.stringify(attempts === 1 ? previewReport() : applyReport()), {
+        status: 200,
+      });
+    });
+
+    const first = await runImportApplyFlow({
+      storage,
+      format: "json",
+      content: CONTENT,
+      csrfToken: "csrf-token-fixture",
+      state: INITIAL_IMPORT_APPLY_FLOW_STATE,
+      fetchImpl,
+    });
+    expect(first.kind).toBe("error");
+    if (first.kind === "error") {
+      expect(first.status).toBe(200);
+      expect(first.body).toEqual(previewReport());
+    }
+    const firstKey = sentKey(calls[0]!);
+    const rawPending = storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY);
+    const pending = readPendingImportOperation(storage);
+    expect(rawPending).toBeDefined();
+    expect(pending?.idempotencyKey).toBe(firstKey);
+    expect(storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY)).toBe(rawPending);
+    expect(inspectPendingImportOperation(storage)).toEqual({ kind: "pending", pending });
+    expect(storage.removedKeys).toHaveLength(0);
+    expect(first.state).toEqual({ pending, forceNew: false });
+
+    // The pending operation is still active: the next Apply of the same file
+    // sends the same UUID and only a real Apply report closes it.
+    const retry = await runImportApplyFlow({
+      storage,
+      format: "json",
+      content: CONTENT,
+      csrfToken: "csrf-token-fixture",
+      state: first.state,
+      fetchImpl,
+    });
+    expect(retry.kind).toBe("report");
+    if (retry.kind === "report") {
+      expect(retry.report.mode).toBe("apply");
+      expect(retry.report).toEqual(applyReport());
+    }
+    expect(calls).toHaveLength(2);
+    expect(sentKey(calls[1]!)).toBe(firstKey);
+    expect(storage.removedKeys).toEqual([IMPORT_PENDING_OPERATION_STORAGE_KEY]);
+    expect(readPendingImportOperation(storage)).toBeNull();
+  });
+
+  it("B. keeps the pending operation and UUID on HTTP 409 with a different error code", async () => {
+    const storage = memoryStorage();
+    let attempts = 0;
+    const { fetchImpl, calls } = fakeFetch(() => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Response(JSON.stringify({ error: "internal" }), { status: 409 });
+      }
+      return new Response(JSON.stringify(applyReport()), { status: 200 });
+    });
+
+    const first = await runImportApplyFlow({
+      storage,
+      format: "json",
+      content: CONTENT,
+      csrfToken: "csrf-token-fixture",
+      state: INITIAL_IMPORT_APPLY_FLOW_STATE,
+      fetchImpl,
+    });
+    expect(first.kind).toBe("error");
+    if (first.kind === "error") {
+      expect(first.status).toBe(409);
+      expect(first.body).toEqual({ error: "internal" });
+    }
+    const firstKey = sentKey(calls[0]!);
+    const rawPending = storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY);
+    const pending = readPendingImportOperation(storage);
+    expect(pending?.idempotencyKey).toBe(firstKey);
+    expect(storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY)).toBe(rawPending);
+    expect(storage.removedKeys).toHaveLength(0);
+    expect(first.state).toEqual({ pending, forceNew: false });
+
+    const retry = await runImportApplyFlow({
+      storage,
+      format: "json",
+      content: CONTENT,
+      csrfToken: "csrf-token-fixture",
+      state: first.state,
+      fetchImpl,
+    });
+    expect(retry.kind).toBe("report");
+    expect(calls).toHaveLength(2);
+    expect(sentKey(calls[1]!)).toBe(firstKey);
+  });
+
+  it("C. keeps the pending operation and UUID on HTTP 409 with empty or invalid JSON", async () => {
+    for (const body of ["", "{not valid json"]) {
+      const storage = memoryStorage();
+      let attempts = 0;
+      const { fetchImpl, calls } = fakeFetch(() => {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response(body, { status: 409 });
+        }
+        return new Response(JSON.stringify(applyReport()), { status: 200 });
+      });
+
+      const first = await runImportApplyFlow({
+        storage,
+        format: "json",
+        content: CONTENT,
+        csrfToken: "csrf-token-fixture",
+        state: INITIAL_IMPORT_APPLY_FLOW_STATE,
+        fetchImpl,
+      });
+      expect(first.kind, body).toBe("error");
+      if (first.kind === "error") {
+        expect(first.status, body).toBe(409);
+        expect(first.body, body).toBeNull();
+      }
+      const firstKey = sentKey(calls[0]!);
+      const rawPending = storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY);
+      const pending = readPendingImportOperation(storage);
+      expect(pending?.idempotencyKey, body).toBe(firstKey);
+      expect(storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY), body).toBe(rawPending);
+      expect(storage.removedKeys, body).toHaveLength(0);
+      expect(first.state, body).toEqual({ pending, forceNew: false });
+
+      const retry = await runImportApplyFlow({
+        storage,
+        format: "json",
+        content: CONTENT,
+        csrfToken: "csrf-token-fixture",
+        state: first.state,
+        fetchImpl,
+      });
+      expect(retry.kind, body).toBe("report");
+      expect(calls, body).toHaveLength(2);
+      expect(sentKey(calls[1]!), body).toBe(firstKey);
+      expect(readPendingImportOperation(storage), body).toBeNull();
+    }
+  });
+
+  it("D. clears the pending operation only on HTTP 409 with the confirmed idempotency_conflict error", async () => {
+    const storage = memoryStorage();
+    let attempts = 0;
+    const { fetchImpl, calls } = fakeFetch(() => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Response(JSON.stringify({ error: "idempotency_conflict", issues: [] }), {
+          status: 409,
+        });
+      }
+      return new Response(JSON.stringify(applyReport()), { status: 200 });
+    });
+
+    const conflict = await runImportApplyFlow({
+      storage,
+      format: "json",
+      content: CONTENT,
+      csrfToken: "csrf-token-fixture",
+      state: INITIAL_IMPORT_APPLY_FLOW_STATE,
+      fetchImpl,
+    });
+    expect(conflict.kind).toBe("conflict");
+    expect(conflict.state).toEqual({ pending: null, forceNew: false });
+    expect(storage.removedKeys).toEqual([IMPORT_PENDING_OPERATION_STORAGE_KEY]);
+    expect(readPendingImportOperation(storage)).toBeNull();
+    const firstKey = sentKey(calls[0]!);
+
+    const fresh = await runImportApplyFlow({
+      storage,
+      format: "json",
+      content: CONTENT,
+      csrfToken: "csrf-token-fixture",
+      state: conflict.state,
+      fetchImpl,
+    });
+    expect(fresh.kind).toBe("report");
+    expect(calls).toHaveLength(2);
+    expect(sentKey(calls[1]!)).not.toBe(firstKey);
+  });
+
+  it("E. clears the pending operation only after HTTP 200 with a structurally valid Apply report", async () => {
+    const storage = memoryStorage();
+    let attempts = 0;
+    const { fetchImpl, calls } = fakeFetch(() => {
+      attempts += 1;
+      if (attempts === 1) {
+        // Structurally incomplete report: not a terminal Apply result.
+        return new Response(JSON.stringify({ mode: "apply", total: 1 }), { status: 200 });
+      }
+      return new Response(JSON.stringify(applyReport()), { status: 200 });
+    });
+
+    const first = await runImportApplyFlow({
+      storage,
+      format: "json",
+      content: CONTENT,
+      csrfToken: "csrf-token-fixture",
+      state: INITIAL_IMPORT_APPLY_FLOW_STATE,
+      fetchImpl,
+    });
+    expect(first.kind).toBe("error");
+    if (first.kind === "error") {
+      expect(first.status).toBe(200);
+    }
+    const firstKey = sentKey(calls[0]!);
+    const rawPending = storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY);
+    const pending = readPendingImportOperation(storage);
+    expect(pending?.idempotencyKey).toBe(firstKey);
+    expect(storage.data.get(IMPORT_PENDING_OPERATION_STORAGE_KEY)).toBe(rawPending);
+    expect(storage.removedKeys).toHaveLength(0);
+    expect(first.state).toEqual({ pending, forceNew: false });
+
+    const accepted = await runImportApplyFlow({
+      storage,
+      format: "json",
+      content: CONTENT,
+      csrfToken: "csrf-token-fixture",
+      state: first.state,
+      fetchImpl,
+    });
+    expect(accepted.kind).toBe("report");
+    if (accepted.kind === "report") {
+      expect(accepted.report.mode).toBe("apply");
+      expect(accepted.report).toEqual(applyReport());
+    }
+    expect(calls).toHaveLength(2);
+    expect(sentKey(calls[1]!)).toBe(firstKey);
+    expect(storage.removedKeys).toEqual([IMPORT_PENDING_OPERATION_STORAGE_KEY]);
+    expect(readPendingImportOperation(storage)).toBeNull();
+    expect(accepted.state).toEqual({ pending: null, forceNew: false });
+
+    const fresh = await runImportApplyFlow({
+      storage,
+      format: "json",
+      content: CONTENT,
+      csrfToken: "csrf-token-fixture",
+      state: accepted.state,
+      fetchImpl,
+    });
+    expect(fresh.kind).toBe("report");
+    expect(calls).toHaveLength(3);
+    expect(sentKey(calls[2]!)).not.toBe(firstKey);
   });
 });
