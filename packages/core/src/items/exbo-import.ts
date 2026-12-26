@@ -591,7 +591,7 @@ export async function applyExboItemDatabase(
     itemsCreated,
     revisionsCreated,
     itemsUnchanged,
-    iconsStored: iconKeys.size,
+    iconsStored: uploaded.size,
     upstreamCommitSha: preview.upstreamCommitSha,
     archiveSha256: scan.archiveSha256,
   };
