@@ -42,7 +42,7 @@ export async function GET(
 
 /**
  * Updates editable fields of an ordinary source. System fields are rejected by
- * validation, the manual seed source is rejected with 409 `protected_source`,
+ * validation, protected seed sources are rejected with 409 `protected_source`,
  * and sources are never physically deleted (deactivate via `isActive: false`).
  */
 export async function PATCH(
