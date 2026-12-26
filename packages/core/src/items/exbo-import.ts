@@ -554,6 +554,26 @@ export async function applyExboItemDatabase(
         );
       }
 
+      // Check the complete immutable revision history, not only the current
+      // revision. An EXBO-owned current revision must not hide older revisions
+      // that were created by a different source.
+      const historyResult = await connection.query<{
+        max_revision_no: number | null;
+        has_foreign_source: boolean | null;
+      }>(
+        `select max(revision_no)::int as max_revision_no,
+                bool_or(source_id <> $2) as has_foreign_source
+           from item_revisions
+          where item_id = $1`,
+        [itemRow.id, source.id],
+      );
+      if (historyResult.rows[0]?.has_foreign_source === true) {
+        throw new ExboItemImportError(
+          "item_source_conflict",
+          "The EXBO importer will not alter a catalogue identity with revisions owned by another source.",
+        );
+      }
+
       if (
         current &&
         current.name === item.name &&
@@ -579,23 +599,7 @@ export async function applyExboItemDatabase(
           [current.id],
         );
       } else {
-        const previous = await connection.query<{
-          max_revision_no: number | null;
-          has_foreign_source: boolean | null;
-        }>(
-          `select max(revision_no)::int as max_revision_no,
-                  bool_or(source_id <> $2) as has_foreign_source
-             from item_revisions
-            where item_id = $1`,
-          [itemRow.id, source.id],
-        );
-        if (previous.rows[0]?.has_foreign_source === true) {
-          throw new ExboItemImportError(
-            "item_source_conflict",
-            "The EXBO importer will not adopt a catalogue identity with revisions owned by another source.",
-          );
-        }
-        nextRevisionNo = Number(previous.rows[0]?.max_revision_no ?? 0) + 1;
+        nextRevisionNo = Number(historyResult.rows[0]?.max_revision_no ?? 0) + 1;
       }
 
       await connection.query(
