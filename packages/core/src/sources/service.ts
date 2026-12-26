@@ -246,7 +246,8 @@ export async function updateSource(
   const result = await client.pool.query<{ id: string }>(
     `update sources
         set ${sets.join(", ")}
-      where id = ${idPlaceholder} and code <> 'manual_owner_observation'
+      where id = ${idPlaceholder}
+        and code not in ('manual_owner_observation', 'stalzone_item_database_github')
       returning id`,
     params,
   );
