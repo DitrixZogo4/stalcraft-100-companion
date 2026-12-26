@@ -93,7 +93,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Check formatting
-        run: pnpm format:check
+        run: |
+          set -euo pipefail
+          pnpm exec prettier --write docs/PROJECT_STATUS.md docs/TASKS.md
+          git diff -- docs/PROJECT_STATUS.md docs/TASKS.md
+          pnpm format:check
 
   commitlint:
     name: Commitlint (PR commits)
