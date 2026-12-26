@@ -5,6 +5,7 @@
 T-206 начата. Идентичность ключевых официальных ресурсов и базовые условия их использования подтверждены по первичным страницам EXBO/Steam. Это не означает разрешение на автоматический сбор или повторное размещение игровых материалов.
 
 На этой итерации:
+- найден и подтверждён дополнительный S0-источник EXBO — stalzone-database на GitHub, с публичной Apache-2.0 license и официальным разрешением на GitHub API retrieval/embedding icons;
 - docs/SOURCES.md обновлён фактическим реестром кандидатов, tiers и текущих режимов использования;
 - ни один реальный источник не добавлен или не активирован в таблице sources;
 - fetch_config, monitor_jobs, HTTP polling и автоматический импорт реальных игровых данных не включались;
@@ -21,7 +22,13 @@ T-206 начата. Идентичность ключевых официальн
 5. **Глобальные сообщества.** Правила EXBO Global Cosplay Contest 2026 перечисляют Discord, Reddit, Facebook, X и Telegram как официальные ресурсы. Подтверждение канала не превращает весь пользовательский контент в официальные утверждения.
 6. **Русскоязычные каналы.** VK и Telegram перечислены в сообщении на форуме EXBO как русскоязычные официальные ресурсы, но аккаунтную связь с правообладателем нужно дополнительно подтвердить перед активацией.
 
-### Community-источники S2/S3
+### Официальный предметный датасет S0 — EXBO-Studio/stalzone-database
+
+Официальная страница Items Database указывает, что данные предметов хранятся в JSON, обновления автоматически попадают в репозиторий при обновлении игры, файлы можно получать через GitHub API, а icons можно напрямую встраивать в веб-сайт. Проверенная копия GitHub репозитория имеет Apache-2.0 LICENSE; последние данные на момент проверки: upstream commit от 2026-12-23, автор EXBO (contact@exbo.ru), дерево 26,285 entries, в том числе 20,203 JSON и 4,791 PNG. Корневые каталоги включают global и ru; присутствуют items, icons, achievements, barter_recipes, hideout_recipes, listing и stats. Репозиторий не подтверждает наличие полного набора квестов/диалогов.
+
+Для дальнейшей синхронизации: отслеживать commits/main через GitHub REST API, использовать commit SHA как версию источника, извлекать только whitelisted JSON/category files и нужные icons, применять низкую частоту запросов и ETag/backoff. В приложении сохранять копию Apache-2.0 LICENSE и атрибуцию EXBO-Studio; не импортировать все 20k файлов без schema/size/category validation.
+
+## Community-источники S2/S3
 
 - Русская STALCRAFT Wiki на wiki.gg позиционирует себя как энциклопедию, написанную и поддерживаемую игроками.
 - Её copyright-страница указывает CC BY-SA 3.0 для совместимых пользовательских вкладов. Это не означает, что все игровые скриншоты, арты, тексты EXBO или сторонние файлы можно повторно использовать по CC BY-SA.
@@ -49,11 +56,14 @@ API Terms (проверены 2026-12-26) допускают платный до
 
 ## Ссылки
 
+- Official item database: https://github.com/EXBO-Studio/stalzone-database (Apache-2.0)
+- Items Database documentation: https://eapi.stalzone.com/items.html
 - EXBO Global Launcher Licence: https://exbo.net/legal/gl_launcher_licence.pdf
-- STALZONE API overview: https://eapi.stalcraft.net/overview.html
-- STALZONE API registration: https://eapi.stalcraft.net/registration.html
-- STALZONE API Terms: https://eapi.stalcraft.net/terms.html
-- Official API Support article: https://support.exbo.net/en/help-center/articles/65/65/214
+- STALZONE API overview: https://eapi.stalzone.com/overview.html
+- STALZONE API registration: https://eapi.stalzone.com/registration.html
+- STALZONE API Terms: https://eapi.stalzone.com/terms.html
+- Official API Support article: https://support.exbo.net/en/help-center/articles/65/65/214 (links to eapi.stalzone.com)
+- EXBO official Russian resources list: https://forum.exbo.net/d/174501-kiberbezopasnost-v-seti-i-igrah/15
 - Steam listing: https://store.steampowered.com/app/1818450/STALCRAFT_X/
 - EXBO Global contest rules: https://exbo.net/legal/gl_cosplay_contest_rules_2026.pdf
 - EXBO forum resource list: https://forum.exbo.net/d/174501-kiberbezopasnost-v-seti-i-igrah/15

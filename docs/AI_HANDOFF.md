@@ -4,7 +4,7 @@
 
 **Дата:** 2026-12-26. T-204 PR #30 и T-205 PR #31 объединены в main. T-205: head 9b05a445c5e8006b31a9ce5013b0ee83f539d1f0, merge commit 467bb04fff259cf481113b83f9d28621944f7419; PR CI 51965082853 — 11/11 success; post-merge CI 51967486252 — 10 applicable jobs success, Commitlint skipped.
 **Этап:** 2. T-201–T-205 — done; T-206 — in_progress (первичная верификация источников; owner approval API и права на автоматический сбор pending); T-207 — todo. T-804 остаётся review.
-**Текущая ветка:** docs/t205-closeout-t206-source-research от main 467bb04fff259cf481113b83f9d28621944f7419; PR #33 открыт и не объединён; head 58f9e882fa8ac3c00e772e30fb14b42aa9fc78a5.
+**Текущая ветка:** docs/t205-closeout-t206-source-research от main 467bb04fff259cf481113b83f9d28621944f7419; PR #33 открыт и не объединён; branch docs/t205-closeout-t206-source-research.
 **Последний объединённый PR:** #31 — T-205 data-quality CI; merge commit 467bb04fff259cf481113b83f9d28621944f7419; post-merge run 51967486252 success.
 **Текущая задача:** T-206 — первичная проверка источников. См. docs/SOURCES.md и docs/SOURCE_VERIFICATION_2026-12-26.md; источник API требует owner-led production approval, polling выключен.
 **Политика источников:** не опрашивать реальные источники до production API approval и проверки условий использования; EULA запрещает неразрешённое извлечение/копирование ресурсов, для derivative works предусмотрен официальный STALCRAFT: X API при соблюдении API Rules; manual_owner_observation не опрашивать никогда.
