@@ -42,7 +42,7 @@ export type ImportsOwnerSessionResult =
 
 /**
  * Validates the owner session cookie against the database (not only the proxy
- * cookie presence check). Both import endpoints are owner-only.
+ * cookie presence check). Import endpoints are owner-only. The single-owner account invariant is checked server-side.
  */
 export async function requireImportsOwnerSession(
   request: NextRequest,
