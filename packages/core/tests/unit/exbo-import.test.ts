@@ -150,7 +150,10 @@ describe("EXBO item import preview (T-206)", () => {
           return { rows: [], rowCount: 0 };
         }
         if (sql.includes("max(revision_no)")) {
-          return { rows: [{ max_revision_no: null }], rowCount: 1 };
+          return {
+            rows: [{ max_revision_no: null, has_foreign_source: false }],
+            rowCount: 1,
+          };
         }
         if (sql.includes("insert into item_revisions")) {
           revisionInsert.push({ sql, values });
@@ -205,6 +208,55 @@ describe("EXBO item import preview (T-206)", () => {
       color: "RANK_VETERAN",
     });
     expect(storage.putObject).not.toHaveBeenCalled();
+    expect(connection.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not adopt an item whose historical revisions belong to another source", async () => {
+    const fetcher = makeTransport();
+    const preview = await previewExboItemSource(source(), fetcher);
+    const transaction: string[] = [];
+    const revisionInsert = vi.fn();
+    const connection = {
+      query: vi.fn(async (sql: string) => {
+        transaction.push(sql.trim().split(/\\s+/).slice(0, 3).join(" "));
+        if (sql.includes("insert into items")) {
+          return { rows: [], rowCount: 0 };
+        }
+        if (sql.includes("select id, archived_at")) {
+          return {
+            rows: [{ id: "0199f0a0-0000-7000-8000-000000000101", archived_at: null }],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes("source_payload IS NOT DISTINCT FROM")) {
+          return { rows: [], rowCount: 0 };
+        }
+        if (sql.includes("bool_or(source_id <>")) {
+          return {
+            rows: [{ max_revision_no: 2, has_foreign_source: true }],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes("insert into item_revisions")) {
+          revisionInsert();
+        }
+        return { rows: [], rowCount: 0 };
+      }),
+      release: vi.fn(),
+    };
+    const pool = {
+      query: vi.fn(async () => ({ rows: [source()], rowCount: 1 })),
+      connect: vi.fn(async () => connection),
+    };
+    const client = { pool } as unknown as DbClient;
+    const storage = { putObject: vi.fn(async () => undefined), getObject: vi.fn() };
+
+    await expect(applyExboItemDatabase(client, preview, storage, fetcher)).rejects.toMatchObject({
+      name: "ExboItemImportError",
+      code: "item_source_conflict",
+    });
+    expect(revisionInsert).not.toHaveBeenCalled();
+    expect(transaction.at(-1)).toBe("rollback");
     expect(connection.release).toHaveBeenCalledTimes(1);
   });
 
