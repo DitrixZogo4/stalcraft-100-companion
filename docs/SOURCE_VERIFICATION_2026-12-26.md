@@ -30,8 +30,8 @@ T-206 начата. Идентичность ключевых официальн
 
 ## Community-источники S2/S3
 
-- Русская STALCRAFT Wiki на wiki.gg позиционирует себя как энциклопедию, написанную и поддерживаемую игроками.
-- Её copyright-страница указывает CC BY-SA 3.0 для совместимых пользовательских вкладов. Это не означает, что все игровые скриншоты, арты, тексты EXBO или сторонние файлы можно повторно использовать по CC BY-SA.
+- Русская STALCRAFT Wiki на wiki.gg позиционирует себя как энциклопедию, написанную и поддерживаемую игроками; на главной странице указано 0 активных редакторов и 1027 статей (снимок на дату индексации).
+- Её licensing page указывает CC BY-SA 3.0 (Unported), а актуальные footer отдельных страниц показывают CC BY-SA 4.0, если не указано иное. Следовательно, нельзя предполагать одну общую версию лицензии для всех страниц и файлов: фиксировать точную лицензию каждой используемой страницы; игровые assets могут иметь отдельные права.
 - Wiki и индивидуальные видео/гайды — вспомогательные источники для поиска зацепок. Критичные сведения о шагах, выборе диалога, награде и координатах должны подтверждаться источником более высокого tier либо ручным observation владельца.
 
 ## Юридические и технические ограничения
@@ -67,4 +67,5 @@ API Terms (проверены 2026-12-26) допускают платный до
 - Steam listing: https://store.steampowered.com/app/1818450/STALCRAFT_X/
 - EXBO Global contest rules: https://exbo.net/legal/gl_cosplay_contest_rules_2026.pdf
 - EXBO forum resource list: https://forum.exbo.net/d/174501-kiberbezopasnost-v-seti-i-igrah/15
-- Community wiki copyright: https://stalcraft.wiki.gg/ru/wiki/STALCRAFT_Wiki:Авторское_право
+- Community wiki licensing policy: https://stalcraft.wiki.gg/ru/wiki/STALCRAFT_Wiki:Авторское_право
+- Example wiki page footer showing CC BY-SA 4.0: https://stalcraft.wiki.gg/ru/wiki/Ключи_от_сейфа_Чёрного_Рынка
