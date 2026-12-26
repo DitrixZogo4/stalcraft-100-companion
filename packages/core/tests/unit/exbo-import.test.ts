@@ -268,7 +268,7 @@ describe("EXBO item import preview (T-206)", () => {
     const revisionInsert = vi.fn();
     const connection = {
       query: vi.fn(async (sql: string) => {
-        transaction.push(sql.trim().split(/\\s+/).slice(0, 3).join(" "));
+        transaction.push(sql.trim().split(/\s+/).slice(0, 3).join(" "));
         if (sql.includes("insert into items")) {
           return { rows: [], rowCount: 0 };
         }
