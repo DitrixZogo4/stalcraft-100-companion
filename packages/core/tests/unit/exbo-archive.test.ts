@@ -157,6 +157,35 @@ describe("EXBO item TAR.GZ archive scanner (T-206)", () => {
     expect(collected).toEqual(["global/icons/weapon/assault_rifle/AbC90.png"]);
   });
 
+  it("rejects duplicate realm/item IDs even when JSON paths differ", async () => {
+    const weapon = JSON.stringify({
+      id: "AbC90",
+      category: "weapon",
+      name: { type: "text", text: "Weapon" },
+    });
+    const armor = JSON.stringify({
+      id: "AbC90",
+      category: "armor",
+      name: { type: "text", text: "Armor" },
+    });
+    const result = await scan2([
+      tarEntry("stalzone-database/global/items/weapon/AbC90.json", weapon),
+      tarEntry("stalzone-database/global/items/armor/AbC90.json", armor),
+    ]);
+    expect(result).toMatchObject({
+      itemFiles: 2,
+      itemsParsed: 1,
+      invalidFiles: 1,
+      samples: [{ id: "AbC90", category: "weapon" }],
+      issues: [
+        {
+          path: "global/items/armor/AbC90.json",
+          code: "duplicate_item_slug",
+        },
+      ],
+    });
+  });
+
   it("skips variant JSON without counting it as a primary item", async () => {
     const result = await scan2([
       tarEntry(
