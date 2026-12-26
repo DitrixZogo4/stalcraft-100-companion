@@ -24,7 +24,7 @@ function chunk(type: string, data: Buffer): Buffer {
   return result;
 }
 
-function png(width = 1, height = 1): Buffer {
+function png(width = 1, height = 1, imageData?: Buffer): Buffer {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
@@ -34,7 +34,7 @@ function png(width = 1, height = 1): Buffer {
   return Buffer.concat([
     SIGNATURE,
     chunk("IHDR", ihdr),
-    chunk("IDAT", deflateSync(pixels)),
+    chunk("IDAT", imageData ?? deflateSync(pixels)),
     chunk("IEND", Buffer.alloc(0)),
   ]);
 }
@@ -54,6 +54,25 @@ describe("EXBO item icon validation (T-206)", () => {
     });
     expect(result.icon.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(result.icon.bytes).toBe(bytes);
+  });
+
+  it("rejects malformed, truncated and oversized zlib image data even when the PNG chunk CRC is valid", () => {
+    const path = "global/icons/weapon/AbC90.png";
+
+    expect(parseExboItemIcon(path, png(1, 1, Buffer.from("not a zlib stream")))).toMatchObject({
+      kind: "error",
+      code: "invalid_png_image_data",
+    });
+    expect(parseExboItemIcon(path, png(1, 1, deflateSync(Buffer.alloc(4))))).toMatchObject({
+      kind: "error",
+      code: "invalid_png_image_data",
+    });
+    expect(
+      parseExboItemIcon(path, png(1, 1, deflateSync(Buffer.from([5, 0, 0, 0, 0])))),
+    ).toMatchObject({ kind: "error", code: "invalid_png_image_data" });
+    expect(
+      parseExboItemIcon(path, png(1, 1, Buffer.concat([deflateSync(Buffer.alloc(5)), Buffer.from([0])]))),
+    ).toMatchObject({ kind: "error", code: "invalid_png_image_data" });
   });
 
   it("skips _variants paths and rejects traversal or unsupported paths", () => {

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { inflateSync } from "node:zlib";
 
 export const EXBO_ITEM_ICON_MAX_BYTES = 2 * 1024 * 1024;
 export const EXBO_ITEM_ICON_MAX_DIMENSION = 2_048;
@@ -37,6 +38,72 @@ const PNG_CRC_TABLE = (() => {
   return table;
 })();
 
+const PNG_CHANNELS_BY_COLOR_TYPE: Readonly<Record<number, number>> = {
+  0: 1,
+  2: 3,
+  3: 1,
+  4: 2,
+  6: 4,
+};
+
+const ADAM7_PASSES = [
+  [0, 0, 8, 8],
+  [4, 0, 8, 8],
+  [0, 4, 4, 8],
+  [2, 0, 4, 4],
+  [0, 2, 2, 4],
+  [1, 0, 2, 2],
+  [0, 1, 1, 2],
+] as const;
+
+/** Validates the bounded zlib stream and PNG scanline layout without reconstructing pixels. */
+function hasValidImageData(
+  chunks: readonly Buffer[],
+  width: number,
+  height: number,
+  bitDepth: number,
+  colorType: number,
+  interlace: number,
+): boolean {
+  const channels = PNG_CHANNELS_BY_COLOR_TYPE[colorType];
+  if (channels === undefined || chunks.length === 0) return false;
+
+  const passes: readonly (readonly [number, number, number, number])[] =
+    interlace === 1 ? ADAM7_PASSES : [[0, 0, 1, 1]];
+  const rows: { readonly rowBytes: number; readonly height: number }[] = [];
+  let expectedBytes = 0;
+  for (const [startX, startY, stepX, stepY] of passes) {
+    const passWidth = width > startX ? Math.ceil((width - startX) / stepX) : 0;
+    const passHeight = height > startY ? Math.ceil((height - startY) / stepY) : 0;
+    if (passWidth === 0 || passHeight === 0) continue;
+    const rowBytes = Math.ceil((passWidth * channels * bitDepth) / 8);
+    rows.push({ rowBytes, height: passHeight });
+    expectedBytes += (rowBytes + 1) * passHeight;
+  }
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 1) return false;
+
+  const compressed = Buffer.concat(chunks);
+  let inflated: Buffer;
+  let consumedBytes: number;
+  try {
+    const result = inflateSync(compressed, { info: true, maxOutputLength: expectedBytes + 1 });
+    inflated = result.buffer;
+    consumedBytes = result.engine.bytesWritten;
+  } catch {
+    return false;
+  }
+  if (inflated.byteLength !== expectedBytes || consumedBytes !== compressed.byteLength) return false;
+
+  let offset = 0;
+  for (const row of rows) {
+    for (let index = 0; index < row.height; index += 1) {
+      const filter = inflated[offset];
+      if (filter === undefined || filter > 4) return false;
+      offset += row.rowBytes + 1;
+    }
+  }
+  return offset === inflated.byteLength;
+}
 function crc32(bytes: Buffer): number {
   let crc = 0xffffffff;
   for (const byte of bytes) {
@@ -45,7 +112,7 @@ function crc32(bytes: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-/** Validates canonical EXBO icon paths and PNG chunk integrity without decoding pixels. */
+/** Validates canonical EXBO icon paths, chunk integrity and bounded PNG image data. */
 export function parseExboItemIcon(sourcePath: string, bytes: Buffer): ExboItemIconParseResult {
   if (
     typeof sourcePath !== "string" ||
@@ -102,7 +169,10 @@ export function parseExboItemIcon(sourcePath: string, bytes: Buffer): ExboItemIc
   let sawHeader = false;
   let sawPalette = false;
   let sawImageData = false;
+  let imageDataEnded = false;
   let sawImageEnd = false;
+  let interlace = -1;
+  const imageDataChunks: Buffer[] = [];
 
   while (offset < bytes.byteLength) {
     if (offset + 12 > bytes.byteLength) {
@@ -133,6 +203,7 @@ export function parseExboItemIcon(sourcePath: string, bytes: Buffer): ExboItemIc
       height = bytes.readUInt32BE(dataStart + 4);
       bitDepth = bytes[dataStart + 8] ?? -1;
       colorType = bytes[dataStart + 9] ?? -1;
+      interlace = bytes[dataStart + 12] ?? -1;
       const validDepths: Readonly<Record<number, readonly number[]>> = {
         0: [1, 2, 4, 8, 16],
         2: [8, 16],
@@ -157,15 +228,32 @@ export function parseExboItemIcon(sourcePath: string, bytes: Buffer): ExboItemIc
       return fail("invalid_png_header", "The PNG icon contains more than one IHDR chunk.");
     }
 
+    if (sawImageData && chunkType !== "IDAT" && chunkType !== "IEND") {
+      imageDataEnded = true;
+    }
+
     if (chunkType === "PLTE") {
-      if (sawImageData || chunkLength === 0 || chunkLength % 3 !== 0 || chunkLength > 768) {
+      if (
+        sawImageData ||
+        sawPalette ||
+        colorType === 0 ||
+        colorType === 4 ||
+        chunkLength < 3 ||
+        chunkLength % 3 !== 0 ||
+        chunkLength > 768 ||
+        (colorType === 3 && chunkLength / 3 > 2 ** bitDepth)
+      ) {
         return fail("invalid_png_palette", "The PNG icon contains an invalid color palette.");
       }
       sawPalette = true;
     } else if (chunkType === "IDAT") {
+      if (imageDataEnded) {
+        return fail("invalid_png_image_data", "PNG IDAT chunks must be consecutive.");
+      }
       if (colorType === 3 && !sawPalette) {
         return fail("invalid_png_palette", "An indexed PNG icon is missing its palette before image data.");
       }
+      imageDataChunks.push(bytes.subarray(dataStart, crcOffset));
       sawImageData = true;
     } else if (chunkType === "IEND") {
       if (chunkLength !== 0 || !sawImageData || chunkEnd !== bytes.byteLength) {
@@ -188,6 +276,9 @@ export function parseExboItemIcon(sourcePath: string, bytes: Buffer): ExboItemIc
 
   if (!sawHeader || !sawImageData || !sawImageEnd) {
     return fail("invalid_png_end", "The PNG icon is missing required image data or its final IEND chunk.");
+  }
+  if (!hasValidImageData(imageDataChunks, width, height, bitDepth, colorType, interlace)) {
+    return fail("invalid_png_image_data", "The PNG image data is not a valid bounded zlib scanline stream.");
   }
 
   return {
