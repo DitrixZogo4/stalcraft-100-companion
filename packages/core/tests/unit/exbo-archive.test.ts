@@ -1,7 +1,7 @@
 import { deflateSync, gzipSync } from "node:zlib";
 import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
-import { scanExboItemTarGz } from "../../src/items/exbo-archive.ts";
+import { EXBO_ARCHIVE_MAX_EXPANDED_BYTES, scanExboItemTarGz } from "../../src/items/exbo-archive.ts";
 
 function octal(value: number, width: number): Buffer {
   return Buffer.from(value.toString(8).padStart(width - 1, "0") + "\0", "ascii");
@@ -201,6 +201,15 @@ describe("EXBO item TAR.GZ archive scanner (T-206)", () => {
     const item = JSON.stringify(validItem());
     await expect(scan2([tarEntry(path, item), tarEntry(path, item)])).rejects.toMatchObject({
       code: "duplicate_item_path",
+    });
+  });
+
+  it("does not allow callers to raise the expanded archive ceiling", async () => {
+    await expect(
+      scan2([], { maxExpandedBytes: EXBO_ARCHIVE_MAX_EXPANDED_BYTES + 1 }),
+    ).rejects.toMatchObject({
+      name: "ExboItemArchiveError",
+      code: "invalid_scan_options",
     });
   });
 
