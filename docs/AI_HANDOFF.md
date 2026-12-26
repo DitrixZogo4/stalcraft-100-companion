@@ -6,7 +6,7 @@
 **Этап:** 2. T-201/T-202/T-203/T-204/T-205 — `done`; T-206 — `in_progress`; T-207 — `todo`. T-804 остаётся `review` из-за недостигнутых performance SLO.
 **Состояние `main`:** `50545acc0d91c49be98ded5f8017d0a2a8df3f3a`; merge PR #32 — docs-синхронизация после T-205; PR CI зелёный, post-merge CI проверяется.
 **Последний объединённый PR:** #32 — docs-синхронизация после T-205; предыдущий PR #31 — T-205 data-quality CI.
-**Текущая задача:** T-206 — подтвердить источники и ограничения их использования. S0 EXBO item database на GitHub подтверждён как публичный Apache-2.0 источник; официальная документация разрешает GitHub API retrieval и embed icons. Production OAuth API требует owner approval; остальные страницы/сообщества пока manual-only. См. docs/SOURCES.md и docs/SOURCE_VERIFICATION_2026-12-26.md. `manual_owner_observation` не опрашивать никогда.
+**Текущая задача:** T-206 — подтвердить источники и ограничения их использования. S0 EXBO item database на GitHub подтверждён как публичный Apache-2.0 источник и зарегистрирован неактивным через migration `0022`; официальная документация разрешает GitHub API retrieval и embedding icons. Production OAuth API требует owner approval; остальные страницы/сообщества пока manual-only. См. docs/SOURCES.md и docs/SOURCE_VERIFICATION_2026-12-26.md. `manual_owner_observation` не опрашивать никогда.
 **Команды:** `pnpm data-quality:check` — read-only data-quality checks; `pnpm db:migrate` — migrations; подробные правила T-205 — `docs/DATA_QUALITY.md`.
 
 ## 1. Состояние `main`
@@ -577,4 +577,4 @@
 - Production OAuth API требует регистрации приложения и одобрения EXBO. Это отдельный канал от публичного GitHub item repository; ключи/API approval не запрашивались.
 - Условия wiki.gg разнятся по страницам/файлам: licensing page указывает CC BY-SA 3.0, текущие footers могут показывать 4.0; проверять per-page, не копировать assets без прав.
 - Все ограничения и ссылки: docs/SOURCES.md и docs/SOURCE_VERIFICATION_2026-12-26.md. Никакого game-client scraping, traffic interception, web crawling без разрешения; manual_owner_observation не опрашивать.
-- Следующий безопасный шаг: seed S0 source record как inactive с commit metadata endpoint, затем отдельная задача для importer/upstream commit pinning и controlled GitHub API retrieval. Не создавать monitor_job до готовности importer и проверки лимитов.
+- Безопасный следующий шаг: bounded importer для allowlisted JSON категорий и иконок из официального EXBO GitHub dataset; фиксировать upstream commit SHA, schema/size checks, сохранять Apache-2.0 LICENSE/атрибуцию, GitHub API rate limits/ETag/backoff. `stalzone_item_database_github` уже зарегистрирован неактивным (миграция `0022`); не создавать monitor_job, пока importer не готов и не проверен.

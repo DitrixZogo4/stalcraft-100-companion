@@ -1237,7 +1237,7 @@ describe("migrations against real PostgreSQL 18", () => {
             where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
         );
         expect(columnsAfterSingleRollback.rows).toEqual([{ column_name: "idempotency_key" }]);
-        expect(await countRows(client, "sources")).toBe(2);
+        expect(await countRows(client, "sources")).toBe(1);
         expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 1);
         const probeAfter = await client.pool.query<{ pid: number }>(
           "select pid from public._rollback_probe",

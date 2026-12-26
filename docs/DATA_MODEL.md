@@ -174,6 +174,24 @@
 - Утверждение, подтверждённое только `manual_owner_observation`, не может получить статус выше `community` (не `verified_official`/`verified_multi`).
 - Seed-источник не удаляется и не деактивируется (защищено триггером/проверкой сервиса).
 
+### Seed-кандидат официальной базы предметов EXBO (T-206)
+
+Миграция `0022_seed_stalzone_item_database` добавляет второй источник в статусе **неактивен**. Это только регистрационная запись; она не создаёт снимки, расписания или задания опроса.
+
+| Поле | Значение |
+| --- | --- |
+| `code` | `stalzone_item_database_github` |
+| `title` | «EXBO: база предметов STALZONE (GitHub)» |
+| `url` | `https://api.github.com/repos/EXBO-Studio/stalzone-database/commits/main` |
+| `source_type` | `official_site` (официальный first-party ресурс в рамках существующего ENUM) |
+| `tier` | `0` (официальный источник EXBO) |
+| `license_note` | Apache-2.0; GitHub API retrieval и embedding item icons разрешены документацией EXBO; сохранять LICENSE/атрибуцию и pin upstream commit SHA |
+| `fetch_config` | `{"adapter":"http","timeoutMs":15000,"maxResponseBytes":1048576,"maxRedirects":2,"rateLimitPerMinute":1}` |
+| `is_active` | `false` |
+
+Endpoint возвращает только GitHub commit metadata для ветки `main`; это позволит в дальнейшем обнаруживать новую upstream-ревизию. Сам каталог предметов, изображения и JSON импортируются отдельным контролируемым importer после проверки размера/схемы и фиксации upstream SHA. OAuth API EXBO не требуется для чтения публичного GitHub API. Запись не подтверждает квесты/диалоги и не создаёт утверждений о них.
+
+
 ### `claims` (утверждения с типизированной привязкой к ревизиям)
 
 | Поле                           | Тип                                                                                                                       | Примечание                                                                 |
