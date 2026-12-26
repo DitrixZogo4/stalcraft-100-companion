@@ -17,7 +17,8 @@
     "rollback": "tsx src/scripts/rollback.ts",
     "verify": "tsx src/scripts/verify-connection.ts",
     "test": "vitest run",
-    "test:integration": "vitest run"
+    "test:integration": "vitest run",
+    "data-quality:check": "tsx src/scripts/data-quality.ts"
   },
   "dependencies": {
     "drizzle-orm": "0.45.4",
