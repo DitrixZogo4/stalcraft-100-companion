@@ -87,3 +87,8 @@ The approved GitHub item database is still a manual Preview/Apply source, not a 
 - Preview/Apply remain separate explicit tasks and use the pinned commit/archive digest. No `monitor_jobs`, source snapshots, or scheduler entry is introduced by this migration.
 
 The database now expects **26 migrations / 71 tables**. This additional protection does not constitute production API approval and does not authorize scrapers for other EXBO/community surfaces.
+
+
+## Latest CI observation (2026-12-26)
+
+PR #34 head `d9b5747e64755a82d437e0930e783ef2cc051e65` was associated with run [51986160281](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/51986160281). All 11 jobs completed with `runner_id=0`, `steps=[]` and no runner logs. This confirms checks did not execute; it does not establish a lint, typecheck, migration, or test result. Merge remains blocked until a run receives runners and completes successfully.
