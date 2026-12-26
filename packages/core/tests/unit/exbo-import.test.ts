@@ -188,7 +188,7 @@ describe("EXBO item import preview (T-206)", () => {
     expect(transaction).toEqual([
       "begin",
       "insert into items",
-      "select pg_advisory_xact_lock(hashtext('stalcraft.revision'),",
+      "select pg_advisory_xact_lock(hashtext('stalcraft.revision'), hashtext($1::text))",
       "select id, archived_at",
       "select id, revision_no, source_id,",
       "select max(revision_no)::int as",
