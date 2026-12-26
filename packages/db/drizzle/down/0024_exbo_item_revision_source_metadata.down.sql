@@ -1,0 +1,9 @@
+ALTER TABLE "item_revisions"
+  DROP CONSTRAINT "item_revisions_upstream_commit_sha_chk",
+  DROP CONSTRAINT "item_revisions_realm_chk",
+  DROP COLUMN "source_payload",
+  DROP COLUMN "upstream_commit_sha",
+  DROP COLUMN "source_path",
+  DROP COLUMN "category",
+  DROP COLUMN "realm",
+  DROP COLUMN "external_id";
