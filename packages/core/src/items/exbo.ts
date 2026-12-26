@@ -97,7 +97,12 @@ function resolveItemType(category: string): ExboItemType {
 function parseSourcePath(
   sourcePath: string,
 ):
-  | { readonly kind: "valid"; readonly realm: ExboItemRealm; readonly id: string; readonly category: string }
+  | {
+      readonly kind: "valid";
+      readonly realm: ExboItemRealm;
+      readonly id: string;
+      readonly category: string;
+    }
   | { readonly kind: "variant" }
   | { readonly kind: "error"; readonly result: ExboItemParseResult } {
   if (
@@ -109,19 +114,31 @@ function parseSourcePath(
     sourcePath.includes("?") ||
     sourcePath.includes("#")
   ) {
-    return { kind: "error", result: fail("invalid_path", "The source path is not a safe relative GitHub path.") };
+    return {
+      kind: "error",
+      result: fail("invalid_path", "The source path is not a safe relative GitHub path."),
+    };
   }
 
   const segments = sourcePath.split("/");
   if (segments.some((segment) => segment.length === 0 || segment === "." || segment === "..")) {
-    return { kind: "error", result: fail("invalid_path", "The source path contains an invalid path segment.") };
+    return {
+      kind: "error",
+      result: fail("invalid_path", "The source path contains an invalid path segment."),
+    };
   }
   const realm = segments[0];
   if (realm !== "global" && realm !== "ru") {
-    return { kind: "error", result: fail("unsupported_realm", "Only the global and ru realms are supported.") };
+    return {
+      kind: "error",
+      result: fail("unsupported_realm", "Only the global and ru realms are supported."),
+    };
   }
   if (segments[1] !== "items" || !sourcePath.endsWith(".json") || segments.length < 4) {
-    return { kind: "error", result: fail("unsupported_file", "The source path must point to a JSON item file.") };
+    return {
+      kind: "error",
+      result: fail("unsupported_file", "The source path must point to a JSON item file."),
+    };
   }
   if (segments.includes("_variants")) {
     return { kind: "variant" };
@@ -134,11 +151,17 @@ function parseSourcePath(
     Buffer.byteLength(id, "utf8") > 128 ||
     /[\u0000-\u001f\u007f]/.test(id)
   ) {
-    return { kind: "error", result: fail("invalid_path", "The source path does not contain a valid opaque item ID.") };
+    return {
+      kind: "error",
+      result: fail("invalid_path", "The source path does not contain a valid opaque item ID."),
+    };
   }
   const categorySegments = segments.slice(2, -1);
   if (categorySegments.some((segment) => !/^[A-Za-z0-9_-]+$/.test(segment))) {
-    return { kind: "error", result: fail("invalid_path", "The source path contains an unsupported category segment.") };
+    return {
+      kind: "error",
+      result: fail("invalid_path", "The source path contains an unsupported category segment."),
+    };
   }
   const category = categorySegments.join("/");
   return { kind: "valid", realm, id, category };
@@ -178,11 +201,21 @@ export function parseExboItemFile(sourcePath: string, content: string): ExboItem
     return fail("item_id_mismatch", "The JSON item ID does not match the repository filename.");
   }
   if (parsed.category !== path.category) {
-    return fail("category_mismatch", "The JSON item category does not match its repository directory.");
+    return fail(
+      "category_mismatch",
+      "The JSON item category does not match its repository directory.",
+    );
   }
 
-  if (!isRecord(parsed.name) || parsed.name.type !== "translation" || !isRecord(parsed.name.lines)) {
-    return fail("missing_name", "The item name must contain a translation object with locale lines.");
+  if (
+    !isRecord(parsed.name) ||
+    parsed.name.type !== "translation" ||
+    !isRecord(parsed.name.lines)
+  ) {
+    return fail(
+      "missing_name",
+      "The item name must contain a translation object with locale lines.",
+    );
   }
 
   const names: Record<string, string> = {};

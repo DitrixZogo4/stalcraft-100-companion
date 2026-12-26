@@ -66,7 +66,12 @@ describe("EXBO item file parser (T-206)", () => {
 
   it("uses the English translation when a Russian line is absent", () => {
     const payload = itemPayload({
-      name: { type: "translation", key: "item.example.name", args: {}, lines: { en: "English only" } },
+      name: {
+        type: "translation",
+        key: "item.example.name",
+        args: {},
+        lines: { en: "English only" },
+      },
     });
     const result = parse("ru/items/weapon/pistol/AbC90.json", payload);
 
@@ -136,9 +141,13 @@ describe("EXBO item file parser (T-206)", () => {
   });
 
   it("rejects invalid JSON and oversized files without echoing file content", () => {
-    expect(parseExboItemFile("global/items/weapon/assault_rifle/AbC90.json", "{secret").kind).toBe("error");
+    expect(
+      parseExboItemFile("global/items/weapon/assault_rifle/AbC90.json", "{secret").kind,
+    ).toBe("error");
     const oversized = " ".repeat(EXBO_ITEM_MAX_JSON_BYTES + 1);
-    expect(parseExboItemFile("global/items/weapon/assault_rifle/AbC90.json", oversized)).toMatchObject({
+    expect(
+      parseExboItemFile("global/items/weapon/assault_rifle/AbC90.json", oversized),
+    ).toMatchObject({
       kind: "error",
       code: "file_too_large",
     });
@@ -146,13 +155,18 @@ describe("EXBO item file parser (T-206)", () => {
 
   it("rejects items without a usable Russian or English translation", () => {
     const payload = itemPayload({
-      name: { type: "translation", key: "item.example.name", args: {}, lines: { fr: "Nom français" } },
+      name: {
+        type: "translation",
+        key: "item.example.name",
+        args: {},
+        lines: { fr: "Nom français" },
+      },
     });
     const result = parse("global/items/weapon/assault_rifle/AbC90.json", payload);
     expect(result).toMatchObject({ kind: "error", code: "missing_name" });
   });
 
-  it("rejects malformed infoBlocks while allowing absent infoBlocks for forward compatibility", () => {
+  it("rejects malformed infoBlocks and allows the field to be absent", () => {
     const malformed = parse(
       "global/items/weapon/assault_rifle/AbC90.json",
       itemPayload({ infoBlocks: {} }),
