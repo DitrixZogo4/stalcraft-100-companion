@@ -303,10 +303,14 @@ export interface ExboItemApplyResult {
 
 interface ExboItemApplyInput {
   readonly slug: string;
+  readonly realm: "global" | "ru";
+  readonly id: string;
+  readonly category: string;
   readonly name: string;
   readonly itemType: string;
   readonly iconPathCandidate: string;
   readonly sourcePath: string;
+  readonly rawPayload: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -396,10 +400,14 @@ export async function applyExboItemDatabase(
       seenSlugs.add(item.slug);
       items.push({
         slug: item.slug,
+        realm: item.realm,
+        id: item.id,
+        category: item.category,
         name: item.name,
         itemType: item.itemType,
         iconPathCandidate: item.iconPathCandidate,
         sourcePath: item.sourcePath,
+        rawPayload: item.rawPayload,
       });
     },
     onIcon(icon) {
@@ -486,12 +494,19 @@ export async function applyExboItemDatabase(
         item_type: string | null;
         icon_object_key: string | null;
         description: string | null;
+        external_id: string | null;
+        realm: string | null;
+        category: string | null;
+        source_path: string | null;
+        source_payload_matches: boolean;
       }>(
-        `select id, revision_no, source_id, name, item_type, icon_object_key, description
+        `select id, revision_no, source_id, name, item_type, icon_object_key, description,
+                external_id, realm, category, source_path,
+                source_payload IS NOT DISTINCT FROM $2::jsonb AS source_payload_matches
            from item_revisions
           where item_id = $1 and is_current = true
           for update`,
-        [itemRow.id],
+        [itemRow.id, JSON.stringify(item.rawPayload)],
       );
       const current = currentResult.rows[0];
       if (current && current.source_id !== source.id) {
@@ -506,7 +521,12 @@ export async function applyExboItemDatabase(
         current.name === item.name &&
         current.item_type === item.itemType &&
         current.icon_object_key === iconObjectKey &&
-        current.description === null
+        current.description === null &&
+        current.external_id === item.id &&
+        current.realm === item.realm &&
+        current.category === item.category &&
+        current.source_path === item.sourcePath &&
+        current.source_payload_matches === true
       ) {
         itemsUnchanged += 1;
         continue;
@@ -533,8 +553,10 @@ export async function applyExboItemDatabase(
       await connection.query(
         `insert into item_revisions
            (item_id, revision_no, confidence, source_id, change_summary,
-            is_current, created_at, name, item_type, icon_object_key, description)
-         values ($1, $2, 'unconfirmed', $3, $4, true, now(), $5, $6, $7, null)`,
+            is_current, created_at, name, item_type, icon_object_key, description,
+            external_id, realm, category, source_path, upstream_commit_sha, source_payload)
+         values ($1, $2, 'unconfirmed', $3, $4, true, now(), $5, $6, $7, null,
+                 $8, $9, $10, $11, $12, $13::jsonb)`,
         [
           itemRow.id,
           nextRevisionNo,
@@ -543,6 +565,12 @@ export async function applyExboItemDatabase(
           item.name,
           item.itemType,
           iconObjectKey,
+          item.id,
+          item.realm,
+          item.category,
+          item.sourcePath,
+          preview.upstreamCommitSha,
+          JSON.stringify(item.rawPayload),
         ],
       );
       revisionsCreated += 1;
