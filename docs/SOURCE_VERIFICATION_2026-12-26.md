@@ -110,3 +110,8 @@ GitHub's current [Actions limits documentation](https://docs.github.com/en/actio
 ## Конкурентный доступ к ревизиям
 
 В дополнительном статическом ревью обнаружен риск несовместимого порядка блокировок: общий `createRevision` сериализует изменения через `pg_advisory_xact_lock(hashtext('stalcraft.revision'), hashtext('item:<itemId>'))`, тогда как EXBO Apply сначала блокировал строки предмета/ревизии. Apply теперь сначала разрешает ID без row lock, затем берёт тот же advisory transaction lock и только после него выполняет `SELECT ... FOR UPDATE` предмета и ревизий. Это единый порядок сериализации со всеми остальными writers item revisions. Unit regression assertions проверяют SQL lock key и порядок операций; тест ещё требует реального запуска CI.
+
+
+## S3 bucket provisioning для локального Compose
+
+Статический аудит Compose обнаружил, что `minio` healthcheck подтверждает только доступность сервера; сам сервис не создавал default `S3_BUCKET=stalcraft-snapshots`. Существующий CI smoke проверял запись в отдельный `stalcraft-smoke` bucket, поэтому не гарантировал готовность bucket, используемого `createS3SnapshotStorage` и T-206 icon Apply. Добавлены `docker/minio/ensure-bucket.sh` и одноразовый `minio-init`: после healthcheck MinIO он выполняет SigV4 HEAD настроенного bucket, создаёт его через PUT только при 404, повторно проверяет результат и завершает работу ошибкой при неожиданном HTTP статусе. Worker ждёт `minio-init` с `service_completed_successfully`. CI smoke теперь проверяет HEAD именно `stalcraft-snapshots`. Это изменение относится к local Compose; production bucket должен быть заранее provisioned инфраструктурой.
