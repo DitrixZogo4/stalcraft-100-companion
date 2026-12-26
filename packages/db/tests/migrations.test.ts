@@ -962,31 +962,36 @@ describe("migrations against real PostgreSQL 18", () => {
     ).not.toThrow();
   });
 
-  it("rolls back the last five migrations and re-applies them", async () => {
-    const partial = await rollbackMigrations(client, { steps: 5 });
+  it("rolls back the last six migrations and re-applies them", async () => {
+    const partial = await rollbackMigrations(client, { steps: 6 });
     expect(partial.rolledBack).toEqual([
+      "0025_protect_exbo_item_source",
+      "0024_exbo_item_revision_source_metadata",
       "0023_item_import_runs",
       "0022_seed_stalzone_item_database",
       "0021_claim_import_operations",
       "0020_audit_log",
-      "0019_sources_no_physical_delete",
     ]);
-    expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 5);
+    expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 6);
     expect(await countRows(client, "sources")).toBe(1);
     // 0009/0010 (manual seed), 0013 (idempotency_key), 0015 (impact tables)
-    // and 0016 (reward_items CHECK) remain applied; 0023 (import run journal),
-    // 0022 (EXBO source seed), 0021 (claim import tables), 0020 (audit_log)
-    // and 0019 (source protections) were rolled back.
+    // and 0016 (reward_items CHECK) remain applied. T-206 migrations 0022–0025,
+    // claim-import migration 0021 and audit-log migration 0020 were rolled back.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
     expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(0);
     expect(await countTriggers(client, "sources_no_delete_trg")).toBe(0);
     expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(0);
     expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(0);
+    expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(0);
     expect(await countTriggers(client, "source_snapshots_append_only_trg")).toBe(1);
     const functions0019AfterPartial = await client.pool.query<{ proname: string }>(
       "select proname from pg_proc where proname in ('prevent_source_delete', 'prevent_source_truncate', 'protect_manual_owner_source_config') order by proname",
     );
     expect(functions0019AfterPartial.rows).toEqual([]);
+    const exboProtectionFunctionAfterPartial = await client.pool.query<{ proname: string }>(
+      "select proname from pg_proc where proname = 'protect_exbo_item_source'",
+    );
+    expect(exboProtectionFunctionAfterPartial.rows).toEqual([]);
     // The original 0009 seed protection still works without migration 0019.
     await expect(
       client.pool.query(
