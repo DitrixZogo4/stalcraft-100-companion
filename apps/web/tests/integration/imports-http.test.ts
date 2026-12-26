@@ -569,6 +569,54 @@ describe("claims importer HTTP API (Next.js 16 + PostgreSQL 18, T-204)", () => {
     await closeDbClient(db);
   });
 
+  it("denies every private owner area when a second account violates the single-owner invariant", async () => {
+    const secondary = await db.pool.query<{ id: string }>(
+      `insert into accounts (email, password_hash, display_name, created_at, updated_at)
+       values ($1, $2, $3, now(), now())
+       returning id`,
+      ["secondary-owner-bypass@example.invalid", "not-a-login-capable-password-hash", "Secondary"],
+    );
+    const secondaryAccountId = secondary.rows[0]?.id;
+    expect(secondaryAccountId).toBeTruthy();
+    if (!secondaryAccountId) return;
+
+    try {
+      const session = await createSession(db, {
+        accountId: secondaryAccountId,
+        ttlSeconds: 3600,
+      });
+      const headers = {
+        ...cookieHeader(session.token),
+        [CSRF_HEADER_NAME]: csrfToken,
+      };
+      const privateApiPaths = [
+        PREVIEW_PATH,
+        "/api/items/import/preview",
+        `/api/items/import/runs/${randomUUID()}/apply`,
+      ];
+
+      for (const path of privateApiPaths) {
+        const { response, body } = await apiRequest(path, {
+          method: "POST",
+          headers,
+          body: {},
+        });
+        expect(response.status, path).toBe(401);
+        expectNoStore(response, path);
+        expect(body, path).toEqual({ error: "unauthorized" });
+      }
+
+      const page = await fetch(`${baseUrl}/items`, {
+        headers: cookieHeader(session.token),
+        redirect: "manual",
+      });
+      expect(page.status).toBe(307);
+      expect(page.headers.get("location")).toContain("/login");
+    } finally {
+      await db.pool.query("delete from accounts where id = $1", [secondaryAccountId]);
+    }
+  });
+
   it("denies unauthenticated and invalid-session access to both import endpoints", async () => {
     const content = jsonImportFile([importRecord("imports.http.unauthorized")]);
     for (const headers of [{}, cookieHeader("invalid-session-token")]) {
