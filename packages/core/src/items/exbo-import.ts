@@ -505,12 +505,31 @@ export async function applyExboItemDatabase(
       if (insertedItem.rowCount === 1) {
         itemsCreated += 1;
       }
+      // Resolve the stable item identity without taking a row lock first.
+      // All revision writers share the same per-item advisory lock; acquire it
+      // before locking item/revision rows to preserve one global lock order.
+      let itemId = insertedItem.rows[0]?.id as string | undefined;
+      if (!itemId) {
+        const identityResult = await connection.query<{ id: string }>(
+          `select id from items where slug = $1`,
+          [item.slug],
+        );
+        itemId = identityResult.rows[0]?.id;
+      }
+      if (!itemId) {
+        throw new Error("An imported item identity could not be resolved.");
+      }
+      await connection.query(
+        `select pg_advisory_xact_lock(hashtext('stalcraft.revision'), hashtext($1::text))`,
+        [`item:${itemId}`],
+      );
+
       const itemResult = await connection.query<{
         id: string;
         archived_at: Date | string | null;
       }>(
-        `select id, archived_at from items where slug = $1 for update`,
-        [item.slug],
+        `select id, archived_at from items where id = $1 for update`,
+        [itemId],
       );
       const itemRow = itemResult.rows[0];
       if (!itemRow) {
