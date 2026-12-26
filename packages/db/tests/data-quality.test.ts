@@ -144,6 +144,20 @@ describe("data-quality SQL checks (PostgreSQL 18)", () => {
         [invalidEvidenceClaim.rows[0]!.id, sourceBId],
       );
 
+      const manualEvidenceClaim = await connection.query<{ id: string }>(
+        "insert into claims (claim_key, value, confidence, quest_revision_id, created_at, updated_at) " +
+          "values ('dq.manual-evidence-url', '{\"fixture\":true}'::jsonb, 'unconfirmed', $1, now(), now()) " +
+          "returning id::text as id",
+        [questRevisionId],
+      );
+
+      const manualEvidence = await connection.query<{ id: string }>(
+        "insert into claim_sources (claim_id, source_id, url, quote, seen_at) " +
+          "values ($1, $2, 'https://example.com/manual-observation', " +
+          "'Synthetic manual observation fixture.', now()) returning id::text as id",
+        [manualEvidenceClaim.rows[0]!.id, seedSourceId],
+      );
+
       await connection.query(
         "insert into quest_edges (from_quest_id, to_quest_id, relation, created_at) " +
           "values ($1, $2, 'prerequisite', now()), ($2, $1, 'unlocks', now())",
@@ -174,6 +188,11 @@ describe("data-quality SQL checks (PostgreSQL 18)", () => {
           "values ($1, '0 0 * * *', $2, now(), now(), now())",
         [sourceBId, jobRun.rows[0]!.id],
       );
+      const manualMonitorJob = await connection.query<{ id: string }>(
+        "insert into monitor_jobs (source_id, schedule_cron, created_at, updated_at) " +
+          "values ($1, '0 6 * * *', now(), now()) returning id::text as id",
+        [seedSourceId],
+      );
       const backupRun = await connection.query<{ id: string }>(
         "insert into backup_runs (backup_type, started_at, status) " +
           "values ('db_full', now(), 'error') returning id::text as id",
@@ -195,6 +214,7 @@ describe("data-quality SQL checks (PostgreSQL 18)", () => {
       expect(issues).toContain("claim_evidence_url_invalid");
       expect(issues).toContain("change_event_snapshot_source_mismatch");
       expect(issues).toContain("monitor_job_last_run_mismatch");
+      expect(issues).toContain("manual_observation_monitor_job_present");
       expect(issues).toContain("quest_dependency_cycle");
       expect(issues).toContain("review_item_status_inconsistent");
       expect(issues).toContain("job_run_status_inconsistent");
@@ -216,6 +236,20 @@ describe("data-quality SQL checks (PostgreSQL 18)", () => {
       );
       expect(report.issues.some((entry) => entry.entityId === backupRun.rows[0]!.id)).toBe(true);
       expect(report.issues.some((entry) => entry.entityId === reviewItem.rows[0]!.id)).toBe(true);
+      expect(
+        report.issues.some(
+          (entry) =>
+            entry.checkId === "claim_evidence_url_invalid" &&
+            entry.entityId === manualEvidence.rows[0]!.id,
+        ),
+      ).toBe(true);
+      expect(
+        report.issues.some(
+          (entry) =>
+            entry.checkId === "manual_observation_monitor_job_present" &&
+            entry.entityId === manualMonitorJob.rows[0]!.id,
+        ),
+      ).toBe(true);
     } finally {
       await connection.query("ROLLBACK");
       connection.release();

@@ -13,6 +13,7 @@ export type DataQualityCheckId =
   | "claim_snapshot_source_mismatch"
   | "change_event_snapshot_source_mismatch"
   | "manual_observation_snapshot_present"
+  | "manual_observation_monitor_job_present"
   | "manual_observation_evidence_metadata_missing"
   | "monitor_job_last_run_mismatch"
   | "quest_dependency_cycle"
@@ -258,7 +259,10 @@ export async function runDataQualityChecks(executor: QueryExecutor): Promise<Dat
   );
   for (const row of urls.rows) {
     const allowManual = row.source_code === MANUAL_OWNER_OBSERVATION_CODE;
-    if (!isValidDataQualityUrl(row.url, allowManual)) {
+    const validUrl = allowManual
+      ? row.url === MANUAL_OWNER_OBSERVATION_URL
+      : isValidDataQualityUrl(row.url);
+    if (!validUrl) {
       const checkId: DataQualityCheckId =
         row.entity_type === "source"
           ? "source_url_invalid"
@@ -338,6 +342,26 @@ export async function runDataQualityChecks(executor: QueryExecutor): Promise<Dat
         "source_snapshot",
         row.id,
         "The protected manual owner-observation source must never be polled or have snapshots.",
+      ),
+    );
+  }
+
+  const manualMonitorJobs = await executor.query<IdRow>(
+    `select mj.id::text as id
+       from monitor_jobs mj
+       join sources s on s.id = mj.source_id
+      where s.code = $1
+      order by mj.id`,
+    [MANUAL_OWNER_OBSERVATION_CODE],
+  );
+  for (const row of manualMonitorJobs.rows) {
+    issues.push(
+      createIssue(
+        "manual_observation_monitor_job_present",
+        "error",
+        "monitor_job",
+        row.id,
+        "The protected manual owner-observation source must never have a monitor job.",
       ),
     );
   }
