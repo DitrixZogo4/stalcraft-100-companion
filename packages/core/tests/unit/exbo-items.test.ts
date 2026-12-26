@@ -64,6 +64,22 @@ describe("EXBO item file parser (T-206)", () => {
     }
   });
 
+  it("keeps untrusted translation keys out of the object prototype", () => {
+    const lines = JSON.parse(
+      '{"__proto__":"not a prototype","constructor":"not a constructor","ru":"Безопасное имя"}',
+    ) as Record<string, unknown>;
+    const payload = itemPayload({
+      name: { type: "translation", key: "item.example.name", args: {}, lines },
+    });
+    const result = parse("global/items/weapon/assault_rifle/AbC90.json", payload);
+    expect(result.kind).toBe("item");
+    if (result.kind === "item") {
+      expect(result.item.names.ru).toBe("Безопасное имя");
+      expect(Object.getPrototypeOf(result.item.names)).toBeNull();
+      expect(Object.hasOwn(result.item.names, "__proto__")).toBe(true);
+    }
+  });
+
   it("supports plain text item names for non-localized values", () => {
     const payload = itemPayload({
       name: { type: "text", text: "$5" },
