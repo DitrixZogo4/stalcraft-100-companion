@@ -76,3 +76,14 @@ API Terms (проверены 2026-12-26) допускают платный до
 - EXBO forum resource list: https://forum.exbo.net/d/174501-kiberbezopasnost-v-seti-i-igrah/15
 - Community wiki licensing policy: https://stalcraft.wiki.gg/ru/wiki/STALCRAFT_Wiki:Авторское_право
 - Example wiki page footer showing CC BY-SA 4.0: https://stalcraft.wiki.gg/ru/wiki/Ключи_от_сейфа_Чёрного_Рынка
+
+
+## Runtime and source-registry safeguards added after initial verification
+
+The approved GitHub item database is still a manual Preview/Apply source, not a regular monitor target. To enforce that boundary:
+- the owner source registry reports `stalzone_item_database_github` as protected and rejects edits through `updateSource`;
+- PostgreSQL migration `0025_protect_exbo_item_source` rejects direct UPDATE attempts that enable the seed or change the reviewed GitHub endpoint, source type, tier, or bounded fetch policy (SQLSTATE `23514`);
+- the existing no-delete trigger prevents physical deletion;
+- Preview/Apply remain separate explicit tasks and use the pinned commit/archive digest. No `monitor_jobs`, source snapshots, or scheduler entry is introduced by this migration.
+
+The database now expects **26 migrations / 71 tables**. This additional protection does not constitute production API approval and does not authorize scrapers for other EXBO/community surfaces.
