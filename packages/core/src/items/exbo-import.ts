@@ -291,7 +291,7 @@ function createDefaultTransport(
         headers: { accept: "application/gzip, application/x-gzip, */*" },
         timeoutMs: options.timeoutMs,
         maxResponseBytes: options.maxResponseBytes,
-        maxRedirects: options.maxRedirects,
+        maxRedirects,
         rateLimitPerMinute: EXBO_ITEM_RATE_LIMIT_PER_MINUTE,
         userAgent: DEFAULT_SOURCE_HTTP_SETTINGS.userAgent,
         runtime,
