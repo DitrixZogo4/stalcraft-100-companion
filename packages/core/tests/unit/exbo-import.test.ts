@@ -178,7 +178,7 @@ describe("EXBO item import preview (T-206)", () => {
       archiveSha256: preview.archiveSha256,
     });
     expect(pool.connect).toHaveBeenCalledTimes(1);
-    expect(transaction).toEqual(["begin", "insert into items (slug,", "select id, archived_at", "select id, revision_no, source_id,", "select max(revision_no)::int as", "insert into item_revisions", "commit"]);
+    expect(transaction).toEqual(["begin", "insert into items", "select id, archived_at", "select id, revision_no, source_id,", "select max(revision_no)::int as", "insert into item_revisions", "commit"]);
     expect(revisionInsert).toHaveLength(1);
     const [sql, values] = [revisionInsert[0]!.sql, revisionInsert[0]!.values];
     expect(sql).toContain("external_id, realm, category, source_path, upstream_commit_sha, source_payload");
