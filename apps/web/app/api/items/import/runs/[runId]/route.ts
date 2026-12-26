@@ -39,6 +39,7 @@ export async function GET(
         completedAt: run.completedAt,
         attempts: run.attempts,
         preview: run.preview,
+        application: run.application,
         error: run.status === "failed"
           ? { code: run.errorCode, message: run.errorMessage }
           : null,
