@@ -4,7 +4,7 @@
 
 **Дата:** 2026-12-26. T-204 завершена: PR #30 объединён в `main` (merge commit `55b8d396f09900f05bf55f90408cd0316d07466c`), PR CI 51958426946 — 10/10 success, post-merge CI 51959255994 — 9 применимых jobs success.
 **Этап:** 2. T-201/T-202/T-203/T-204 — `done`; T-205 — `review` (data-quality CI, PR #31); T-206/T-207 — `todo`. T-804 остаётся `review`.
-**Текущая ветка:** `feat/t205-data-quality-ci` от `main` `55b8d396f09900f05bf55f90408cd0316d07466c`; PR #31 открыт; кодовый head `a75fc1cc78e3c0902ace98ba9c69dc5a05a3aa9e`.
+**Текущая ветка:** `feat/t205-data-quality-ci` от `main` `55b8d396f09900f05bf55f90408cd0316d07466c`; PR #31 открыт; первоначальный кодовый commit `a75fc1cc78e3c0902ace98ba9c69dc5a05a3aa9e`.
 **Последний объединённый PR:** #30 — T-204 claims JSON/YAML importer; merge commit `55b8d396f09900f05bf55f90408cd0316d07466c`; post-merge run `51959255994` success.
 **Текущая задача:** T-205 — read-only data-quality checks, команда `pnpm data-quality:check`, отдельный CI job на PostgreSQL 18; ждём CI на PR #31. Следующая — T-206 с обязательным участием владельца.
 **Политика источников:** до T-206 не опрашивать реальные источники по HTTP; `manual_owner_observation` не опрашивать никогда; URL validation в T-205 синтаксическая, не сетевая; игровые факты не выдумывать, автопубликацию не включать.

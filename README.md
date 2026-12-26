@@ -17,7 +17,7 @@
 | [docs/TASKS.md](docs/TASKS.md)                   | Реестр задач и бэклог                                                                              |
 | [docs/SOURCES.md](docs/SOURCES.md)               | Реестр источников и система достоверности данных                                                   |
 | [docs/IMPORTS.md](docs/IMPORTS.md)               | Импорт утверждений (claims) из JSON/YAML: формат, лимиты, отчёт по строкам, коды ошибок (T-204)    |
-| [docs/DATA_QUALITY.md](docs/DATA_QUALITY.md)     | Read-only проверки качества данных, правила warnings/errors и CI (T-205)                         |
+| [docs/DATA_QUALITY.md](docs/DATA_QUALITY.md)     | Read-only проверки качества данных, правила warnings/errors и CI (T-205)                           |
 | [docs/DECISIONS.md](docs/DECISIONS.md)           | Журнал архитектурных решений (ADR-0001…ADR-0033)                                                   |
 | [docs/AI_HANDOFF.md](docs/AI_HANDOFF.md)         | Передача контекста между исполнителями (разработчик ↔ ChatGPT ↔ владелец)                          |
 

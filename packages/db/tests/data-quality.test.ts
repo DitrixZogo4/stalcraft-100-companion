@@ -202,7 +202,8 @@ describe("data-quality SQL checks (PostgreSQL 18)", () => {
 
       expect(
         report.issues.some(
-          (entry) => entry.entityId === unconfirmedClaim.rows[0]!.id && entry.severity === "warning",
+          (entry) =>
+            entry.entityId === unconfirmedClaim.rows[0]!.id && entry.severity === "warning",
         ),
       ).toBe(true);
       expect(

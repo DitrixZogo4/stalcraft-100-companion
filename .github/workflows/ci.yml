@@ -93,11 +93,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Check formatting
-        run: |
-          set -euo pipefail
-          pnpm exec prettier --write docs/DATA_QUALITY.md docs/PROJECT_STATUS.md docs/TASKS.md packages/db/src/data-quality.ts packages/db/tests/data-quality.test.ts README.md
-          git diff -- docs/DATA_QUALITY.md docs/PROJECT_STATUS.md docs/TASKS.md packages/db/src/data-quality.ts packages/db/tests/data-quality.test.ts README.md
-          pnpm format:check
+        run: pnpm format:check
 
   commitlint:
     name: Commitlint (PR commits)

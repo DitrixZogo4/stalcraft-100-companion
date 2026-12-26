@@ -141,7 +141,10 @@ export function findQuestDependencyCycles(
 
   const sortedAdjacency = new Map<string, readonly string[]>();
   for (const [node, neighbours] of adjacency) {
-    sortedAdjacency.set(node, [...neighbours].sort((a, b) => a.localeCompare(b)));
+    sortedAdjacency.set(
+      node,
+      [...neighbours].sort((a, b) => a.localeCompare(b)),
+    );
   }
 
   const state = new Map<string, 1 | 2>();
@@ -184,8 +187,7 @@ export function findQuestDependencyCycles(
         }
         const cycleNodes = path.slice(cycleStart);
         const first = cycleNodes.reduce(
-          (best, node, index) =>
-            node.localeCompare(cycleNodes[best]!) < 0 ? index : best,
+          (best, node, index) => (node.localeCompare(cycleNodes[best]!) < 0 ? index : best),
           0,
         );
         const canonical = [...cycleNodes.slice(first), ...cycleNodes.slice(0, first)];
