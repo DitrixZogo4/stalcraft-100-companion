@@ -822,3 +822,12 @@ ADD CONSTRAINT checklist_items_type_ref_chk CHECK (
 ### T-206 — EXBO item source provenance (migration 0024)
 
 Таблица `item_revisions` дополнена nullable-полями `external_id`, `realm`, `category`, `source_path`, `upstream_commit_sha` и `source_payload` (JSONB). Они сохраняют opaque ID и realm источника, исходную категорию/путь GitHub, commit SHA и полный проверенный JSON карточки. Поля допускают NULL для исторических и вручную созданных ревизий. CHECK ограничивает realm значениями `global`/`ru`, а commit SHA — lowercase hex из 40 символов. Down-SQL удаляет только новые поля и CHECK-ограничения; существующие ревизии не переписываются.
+
+
+### T-206 — EXBO item source provenance and protected seed (migrations 0022–0025)
+
+- `0022_seed_stalzone_item_database`: inserts `stalzone_item_database_github` as `official_site`, tier 0, with the reviewed GitHub metadata endpoint and bounded HTTP fetch config. The seed starts with `is_active=false`; no `source_snapshots` or `monitor_jobs` rows are created.
+- `0023_item_import_runs`: adds durable owner-scoped import preview runs and the `item_import` job type. The enum value remains after down migration because PostgreSQL does not safely remove committed enum labels.
+- `0024_exbo_item_revision_source_metadata`: adds nullable `external_id`, `realm`, `category`, `source_path`, `upstream_commit_sha`, and `source_payload` JSONB fields to `item_revisions`, with realm and commit SHA CHECK constraints. Existing/human-authored rows remain valid.
+- `0025_protect_exbo_item_source`: installs `sources_protect_exbo_item_source_trg` and `protect_exbo_item_source()`. An UPDATE to the EXBO seed is rejected with SQLSTATE `23514` if it attempts to activate the source, change the fixed commit API URL, source type, tier, or reviewed fetch config. The source service and UI also mark it protected. Physical deletion is covered by the existing source no-delete trigger.
+- Rollback order is `0025` → `0024` → `0023` → `0022`. Migration test expectations: **71 public tables, 26 migrations**. No new public table is added by migrations 0024–0025.
