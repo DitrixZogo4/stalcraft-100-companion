@@ -9,7 +9,7 @@ import {
 } from "@stalcraft/core";
 import { SourceAdapterError } from "@stalcraft/sources";
 import type { DbClient } from "@stalcraft/db/client";
-import type { SnapshotStorage } from "./s3.ts";
+import { S3StorageError, type SnapshotStorage } from "./s3.ts";
 import { EXBO_ITEM_APPLY_QUEUE } from "./queues.ts";
 import type { TrackedJobDefinition } from "./run-job.ts";
 
@@ -35,6 +35,9 @@ function parseJobData(raw: unknown): ExboItemApplyJobData {
 function isRetryableApplyError(error: unknown): boolean {
   if (error instanceof SourceAdapterError) {
     return error.transient;
+  }
+  if (error instanceof S3StorageError) {
+    return error.status === null || error.status === 408 || error.status === 429 || error.status >= 500;
   }
   const code =
     typeof error === "object" && error !== null && "code" in error
@@ -64,6 +67,9 @@ function safeErrorMessage(error: unknown): string {
   }
   if (error instanceof SourceAdapterError) {
     return "The pinned upstream archive request failed. The worker may retry it automatically.";
+  }
+  if (error instanceof S3StorageError) {
+    return "The icon object storage request failed. The worker may retry it automatically.";
   }
   return "The EXBO item import could not be applied. No partial database changes were committed.";
 }
