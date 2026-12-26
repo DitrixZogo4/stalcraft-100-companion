@@ -853,10 +853,7 @@ describe("imports Apply flow (unit)", () => {
 
   it("rejects malformed Apply reports and preserves the pending UUID", async () => {
     const malformedReports: Array<{ readonly name: string; readonly report: unknown }> = [];
-    const addMalformed = (
-      name: string,
-      mutate: (report: Record<string, unknown>) => void,
-    ) => {
+    const addMalformed = (name: string, mutate: (report: Record<string, unknown>) => void) => {
       const report = JSON.parse(JSON.stringify(applyReport())) as Record<string, unknown>;
       mutate(report);
       malformedReports.push({ name, report });
@@ -916,10 +913,9 @@ describe("imports Apply flow (unit)", () => {
       let attempts = 0;
       const { fetchImpl, calls } = fakeFetch(() => {
         attempts += 1;
-        return new Response(
-          JSON.stringify(attempts === 1 ? report : applyReport()),
-          { status: 200 },
-        );
+        return new Response(JSON.stringify(attempts === 1 ? report : applyReport()), {
+          status: 200,
+        });
       });
 
       const first = await runImportApplyFlow({

@@ -93,11 +93,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Check formatting
-        run: |
-          set -euo pipefail
-          pnpm exec prettier --write apps/web/tests/unit/imports-apply-flow.test.ts
-          git diff -- apps/web/tests/unit/imports-apply-flow.test.ts
-          pnpm format:check
+        run: pnpm format:check
 
   commitlint:
     name: Commitlint (PR commits)
