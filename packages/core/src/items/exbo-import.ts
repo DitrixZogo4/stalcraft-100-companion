@@ -268,9 +268,7 @@ function createDefaultTransport(
     },
   });
   const maxRedirects = EXBO_ITEM_MAX_REDIRECTS;
-  const rateLimitPerMinute = config.rateLimitPerMinute ?? 1;
-
-  return {
+  const transport: ExboItemImportTransport = {
     async fetchCommitMetadata(url, options) {
       const result = await httpGet({
         url,
