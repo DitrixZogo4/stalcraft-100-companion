@@ -211,7 +211,7 @@ export function parseExboItemFile(sourcePath: string, content: string): ExboItem
     return fail("missing_name", "The item name must be a supported text or translation object.");
   }
 
-  const names: Record<string, string> = {};
+  const names = Object.create(null) as Record<string, string>;
   let name: string | null = null;
   if (parsed.name.type === "translation" && isRecord(parsed.name.lines)) {
     for (const [locale, rawName] of Object.entries(parsed.name.lines)) {
