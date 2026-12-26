@@ -217,15 +217,15 @@ export function parseExboItemFile(sourcePath: string, content: string): ExboItem
     for (const [locale, rawName] of Object.entries(parsed.name.lines)) {
       const localizedName = nonEmptyString(rawName);
       if (localizedName) {
-        names[locale] = localizedName;
+        names[locale] = localizedName.replace(/@/g, "\n");
       }
     }
     name = names.ru ?? names.en ?? null;
   } else if (parsed.name.type === "text") {
     const plainText = nonEmptyString(parsed.name.text);
     if (plainText) {
-      names.default = plainText;
-      name = plainText;
+      names.default = plainText.replace(/@/g, "\n");
+      name = names.default;
     }
   }
   if (!name) {
