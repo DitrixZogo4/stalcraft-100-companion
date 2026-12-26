@@ -25,7 +25,18 @@ function fail(code: string, message: string): ExboItemIconParseResult {
   return { kind: "error", code, message };
 }
 
-/** Validates the canonical EXBO icon path and PNG header without decoding pixels. */
+function crc32(bytes: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ ((crc & 1) !== 0 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** Validates canonical EXBO icon paths and PNG chunk integrity without decoding pixels. */
 export function parseExboItemIcon(sourcePath: string, bytes: Buffer): ExboItemIconParseResult {
   if (
     typeof sourcePath !== "string" ||
@@ -67,25 +78,107 @@ export function parseExboItemIcon(sourcePath: string, bytes: Buffer): ExboItemIc
   if (categorySegments.some((segment) => !/^[A-Za-z0-9_-]+$/.test(segment))) {
     return fail("invalid_icon_path", "The icon path contains an unsupported category segment.");
   }
-  if (!Buffer.isBuffer(bytes) || bytes.byteLength < 33 || bytes.byteLength > EXBO_ITEM_ICON_MAX_BYTES) {
-    return fail("invalid_icon", "The PNG icon is empty or exceeds the configured byte limit.");
+  if (!Buffer.isBuffer(bytes) || bytes.byteLength < 57 || bytes.byteLength > EXBO_ITEM_ICON_MAX_BYTES) {
+    return fail("invalid_icon", "The PNG icon is incomplete or exceeds the configured byte limit.");
   }
   if (!bytes.subarray(0, 8).equals(PNG_SIGNATURE)) {
     return fail("invalid_png_signature", "The icon file does not have a PNG signature.");
   }
-  if (bytes.readUInt32BE(8) !== 13 || bytes.toString("ascii", 12, 16) !== "IHDR") {
-    return fail("invalid_png_header", "The PNG icon does not start with a valid IHDR chunk.");
+
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let colorType = -1;
+  let bitDepth = -1;
+  let sawHeader = false;
+  let sawPalette = false;
+  let sawImageData = false;
+  let sawImageEnd = false;
+
+  while (offset < bytes.byteLength) {
+    if (offset + 12 > bytes.byteLength) {
+      return fail("invalid_png_chunk", "The PNG icon ends inside a chunk header.");
+    }
+    const chunkLength = bytes.readUInt32BE(offset);
+    const chunkType = bytes.toString("ascii", offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const crcOffset = dataStart + chunkLength;
+    const chunkEnd = crcOffset + 4;
+    if (
+      !/^[A-Za-z]{4}$/.test(chunkType) ||
+      !Number.isSafeInteger(chunkEnd) ||
+      chunkEnd > bytes.byteLength
+    ) {
+      return fail("invalid_png_chunk", "The PNG icon contains an invalid or truncated chunk.");
+    }
+    const actualCrc = crc32(bytes.subarray(offset + 4, crcOffset));
+    if (actualCrc !== bytes.readUInt32BE(crcOffset)) {
+      return fail("invalid_png_crc", "A PNG chunk failed its CRC integrity check.");
+    }
+
+    if (!sawHeader) {
+      if (chunkType !== "IHDR" || chunkLength !== 13 || offset !== 8) {
+        return fail("invalid_png_header", "The PNG icon does not start with one valid IHDR chunk.");
+      }
+      width = bytes.readUInt32BE(dataStart);
+      height = bytes.readUInt32BE(dataStart + 4);
+      bitDepth = bytes[dataStart + 8] ?? -1;
+      colorType = bytes[dataStart + 9] ?? -1;
+      const validDepths: Readonly<Record<number, readonly number[]>> = {
+        0: [1, 2, 4, 8, 16],
+        2: [8, 16],
+        3: [1, 2, 4, 8],
+        4: [8, 16],
+        6: [8, 16],
+      };
+      if (
+        width < 1 ||
+        height < 1 ||
+        width > EXBO_ITEM_ICON_MAX_DIMENSION ||
+        height > EXBO_ITEM_ICON_MAX_DIMENSION ||
+        !validDepths[colorType]?.includes(bitDepth) ||
+        bytes[dataStart + 10] !== 0 ||
+        bytes[dataStart + 11] !== 0 ||
+        (bytes[dataStart + 12] !== 0 && bytes[dataStart + 12] !== 1)
+      ) {
+        return fail("invalid_png_dimensions", "The PNG header contains unsupported dimensions or image parameters.");
+      }
+      sawHeader = true;
+    } else if (chunkType === "IHDR") {
+      return fail("invalid_png_header", "The PNG icon contains more than one IHDR chunk.");
+    }
+
+    if (chunkType === "PLTE") {
+      if (sawImageData || chunkLength === 0 || chunkLength % 3 !== 0 || chunkLength > 768) {
+        return fail("invalid_png_palette", "The PNG icon contains an invalid color palette.");
+      }
+      sawPalette = true;
+    } else if (chunkType === "IDAT") {
+      if (colorType === 3 && !sawPalette) {
+        return fail("invalid_png_palette", "An indexed PNG icon is missing its palette before image data.");
+      }
+      sawImageData = true;
+    } else if (chunkType === "IEND") {
+      if (chunkLength !== 0 || !sawImageData || chunkEnd !== bytes.byteLength) {
+        return fail("invalid_png_end", "The PNG icon has an invalid IEND chunk or trailing bytes.");
+      }
+      sawImageEnd = true;
+      offset = chunkEnd;
+      break;
+    } else if (
+      chunkType !== "IHDR" &&
+      chunkType !== "PLTE" &&
+      chunkType !== "IDAT" &&
+      /^[A-Z]/.test(chunkType)
+    ) {
+      return fail("unsupported_png_chunk", "The PNG icon contains an unsupported critical chunk.");
+    }
+
+    offset = chunkEnd;
   }
 
-  const width = bytes.readUInt32BE(16);
-  const height = bytes.readUInt32BE(20);
-  if (
-    width < 1 ||
-    height < 1 ||
-    width > EXBO_ITEM_ICON_MAX_DIMENSION ||
-    height > EXBO_ITEM_ICON_MAX_DIMENSION
-  ) {
-    return fail("invalid_png_dimensions", "The PNG icon dimensions are outside the allowed range.");
+  if (!sawHeader || !sawImageData || !sawImageEnd) {
+    return fail("invalid_png_end", "The PNG icon is missing required image data or its final IEND chunk.");
   }
 
   return {
