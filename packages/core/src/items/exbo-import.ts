@@ -102,7 +102,13 @@ export type ExboItemImportErrorCode =
   | "upstream_metadata_invalid"
   | "upstream_host_mismatch"
   | "archive_host_mismatch"
-  | "archive_status_invalid";
+  | "archive_status_invalid"
+  | "preview_not_applicable"
+  | "archive_changed"
+  | "duplicate_item_slug"
+  | "icon_storage_unavailable"
+  | "item_source_conflict"
+  | "archived_item";
 
 export class ExboItemImportError extends Error {
   readonly code: ExboItemImportErrorCode;
@@ -443,12 +449,16 @@ export async function applyExboItemDatabase(
   try {
     await connection.query("begin");
     for (const item of items) {
-      await connection.query(
+      const insertedItem = await connection.query(
         `insert into items (slug, created_at)
          values ($1, now())
-         on conflict (slug) do nothing`,
+         on conflict (slug) do nothing
+         returning id`,
         [item.slug],
       );
+      if (insertedItem.rowCount === 1) {
+        itemsCreated += 1;
+      }
       const itemResult = await connection.query<{
         id: string;
         archived_at: Date | string | null;
@@ -518,7 +528,6 @@ export async function applyExboItemDatabase(
           [itemRow.id],
         );
         nextRevisionNo = Number(previous.rows[0]?.max_revision_no ?? 0) + 1;
-        itemsCreated += 1;
       }
 
       await connection.query(
