@@ -84,6 +84,10 @@ export interface ExboItemImportPreview {
   readonly variantFilesSkipped: number;
   readonly invalidFiles: number;
   readonly itemBytes: number;
+  readonly iconFiles: number;
+  readonly iconsParsed: number;
+  readonly invalidIcons: number;
+  readonly iconBytes: number;
   readonly canApply: boolean;
   readonly samples: readonly ExboItemArchiveSample[];
   readonly issues: readonly ExboItemArchiveIssue[];
@@ -371,7 +375,11 @@ function mapArchivePreview(
     variantFilesSkipped: scan.variantFilesSkipped,
     invalidFiles: scan.invalidFiles,
     itemBytes: scan.itemBytes,
-    canApply: scan.itemsParsed > 0 && scan.invalidFiles === 0,
+    iconFiles: scan.iconFiles,
+    iconsParsed: scan.iconsParsed,
+    invalidIcons: scan.invalidIcons,
+    iconBytes: scan.iconBytes,
+    canApply: scan.itemsParsed > 0 && scan.invalidFiles === 0 && scan.invalidIcons === 0,
     samples: scan.samples,
     issues: scan.issues,
   };
