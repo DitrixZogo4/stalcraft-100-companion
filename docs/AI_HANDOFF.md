@@ -2,12 +2,12 @@
 
 > Обновляется после каждого этапа. Предназначен для независимой проверки ChatGPT через GitHub и для продолжения работы следующим исполнителем.
 
-**Дата:** 2026-12-26. T-204 завершена: PR #30 объединён в `main` (merge commit `55b8d396f09900f05bf55f90408cd0316d07466c`), PR CI 51958426946 — 10/10 success, post-merge CI 51959255994 — 9 применимых jobs success.
-**Этап:** 2. T-201/T-202/T-203/T-204 — `done`; T-205 — `review` (data-quality CI, PR #31); T-206/T-207 — `todo`. T-804 остаётся `review`.
-**Текущая ветка:** `feat/t205-data-quality-ci` от `main` `55b8d396f09900f05bf55f90408cd0316d07466c`; PR #31 открыт; первоначальный кодовый commit `a75fc1cc78e3c0902ace98ba9c69dc5a05a3aa9e`.
-**Последний объединённый PR:** #30 — T-204 claims JSON/YAML importer; merge commit `55b8d396f09900f05bf55f90408cd0316d07466c`; post-merge run `51959255994` success.
-**Текущая задача:** T-205 — read-only data-quality checks, команда `pnpm data-quality:check`, отдельный CI job на PostgreSQL 18; ждём CI на PR #31. Следующая — T-206 с обязательным участием владельца.
-**Политика источников:** до T-206 не опрашивать реальные источники по HTTP; `manual_owner_observation` не опрашивать никогда; URL validation в T-205 синтаксическая, не сетевая; игровые факты не выдумывать, автопубликацию не включать.
+**Дата:** 2026-12-26. T-205 завершена: PR #31 объединён в `main` (merge commit `467bb04fff259cf481113b83f9d28621944f7419`, финальный head PR `9b05a445c5e8006b31a9ce5013b0ee83f539d1f0`); PR CI 51965082853 — 11/11 success; post-merge CI 51967486252 — 10 применимых jobs success.
+**Этап:** 2. T-201/T-202/T-203/T-204/T-205 — `done`; T-206/T-207 — `todo`. T-804 остаётся `review` из-за недостигнутых performance SLO.
+**Состояние `main`:** `467bb04fff259cf481113b83f9d28621944f7419`; PR #31 — T-205, merge success; CI подтверждён.
+**Последний объединённый PR:** #31 — T-205 data-quality checks in CI; PR #30 — T-204 claims importer.
+**Текущая задача:** T-206 — owner-led verification of real game sources and source usage conditions. До завершения T-206 реальные источники по HTTP не опрашивать; `manual_owner_observation` не опрашивать никогда.
+**Команды:** `pnpm data-quality:check` — read-only data-quality checks; `pnpm db:migrate` — migrations; подробные правила T-205 — `docs/DATA_QUALITY.md`.
 
 ## 1. Состояние `main`
 
@@ -559,3 +559,12 @@
 - **Тесты (`apps/web/tests/unit/imports-apply-flow.test.ts`):** +5 (15): A) `200` + Preview-отчёт не закрывает операцию, сырая pending-запись и UUID прежние, повтор использует тот же UUID; B) `409` + `{ error: "internal" }` сохраняет pending/UUID, новый UUID не генерируется; C) `409` + пустое/невалидное JSON-тело сохраняет pending/UUID, повтор с прежним UUID; D) `409` + `{ error: "idempotency_conflict" }` очищает pending, следующая намеренная операция получает новый UUID; E) `200` + структурно валидный Apply-отчёт закрывает операцию, неполный `mode: "apply"` отчёт — нет. Для ошибочных ответов дополнительно проверяется отсутствие вызовов `removeItem` (`storage.removedKeys.length === 0`) и неизменность сырой записи `storage.data.get(...)`. Итоги: web unit 83 (`imports-apply-flow.test.ts` — 15), всего unit 401 (sources 69, core 139, web 83, worker 110), integration 286 (db 78, core 81, web 73, worker 54), E2E 27.
 - **Миграции и безопасность:** новых миграций нет; `0000–0021` не изменялись (70 таблиц, 22 миграции); Drizzle drift — «No schema changes». Гарантии раундов 1–3 сохранены.
 - **Локальные проверки и CI:** см. итоговый отчёт; CI PR #30 — в описании PR и итоговом отчёте.
+
+
+## 19. T-205 — завершена
+
+- PR [#31](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/31), ветка `feat/t205-data-quality-ci`, merge commit `467bb04fff259cf481113b83f9d28621944f7419`, финальный head `9b05a445c5e8006b31a9ce5013b0ee83f539d1f0`.
+- PR CI [51965082853](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/51965082853) — `completed/success`, 11/11 jobs; post-merge CI [51967486252](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/51967486252) — `completed/success`, 10 применимых jobs, Commitlint — `skipped` штатно.
+- Добавлен read-only runner `pnpm data-quality:check`, чистый PostgreSQL 18 CI job, PostgreSQL integration fixtures с `ROLLBACK`, `docs/DATA_QUALITY.md`.
+- Проверяются evidence/confidence, URL syntax, same-source references, границы `manual_owner_observation` (точный manual URL, no snapshots/no monitor jobs, quote/locator), monitor last-run ownership, циклы активных quest dependencies и lifecycle statuses.
+- Новых миграций нет; нет сетевых запросов, автоматического исправления, promotion confidence или auto-publishing.
