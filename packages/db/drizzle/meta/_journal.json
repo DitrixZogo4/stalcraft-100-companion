@@ -176,6 +176,13 @@
       "when": 1798304700000,
       "tag": "0024_exbo_item_revision_source_metadata",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798305600000,
+      "tag": "0025_protect_exbo_item_source",
+      "breakpoints": true
     }
   ]
 }
