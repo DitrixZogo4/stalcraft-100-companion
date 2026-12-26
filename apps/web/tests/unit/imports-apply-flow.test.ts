@@ -850,7 +850,10 @@ describe("imports Apply flow (unit)", () => {
     expect(calls).toHaveLength(3);
     expect(sentKey(calls[2]!)).not.toBe(firstKey);
   });
-  it("keeps the pending UUID when a 2xx Apply report violates row or totals invariants", async () => {
+
+  it(
+    "keeps the pending UUID when a 2xx Apply report violates row or totals invariants",
+    async () => {
     const malformedReports: Array<{ readonly name: string; readonly report: unknown }> = [];
     const addMalformed = (
       name: string,
@@ -957,6 +960,6 @@ describe("imports Apply flow (unit)", () => {
       expect(storage.removedKeys, name).toEqual([IMPORT_PENDING_OPERATION_STORAGE_KEY]);
       expect(readPendingImportOperation(storage), name).toBeNull();
     }
-  });
-
+    },
+  );
 });
