@@ -302,8 +302,7 @@ export async function requestItemImportApply(
   };
   const result = await client.pool.query(
     `update item_import_runs
-        set queue_job_id = $3,
-            preview = jsonb_set(preview, '{application}', $4::jsonb, true)
+        set preview = jsonb_set(preview, '{application}', $4::jsonb, true)
       where id = $1
         and account_id = $2
         and status = 'succeeded'
@@ -342,7 +341,7 @@ export async function markItemImportApplyRunning(
     `update item_import_runs
         set preview = jsonb_set(preview, '{application}', $3::jsonb, true)
       where id = $1
-        and queue_job_id = $2
+        and preview->'application'->>'queueJobId' = $2
         and status = 'succeeded'
         and preview->>'canApply' = 'true'
         and preview->'application'->>'status' in ('queued', 'running')`,
@@ -380,7 +379,7 @@ export async function completeItemImportApply(
           true
         )
       where id = $1
-        and queue_job_id = $2
+        and preview->'application'->>'queueJobId' = $2
         and status = 'succeeded'
         and preview->'application'->>'status' = 'running'`,
     [runId, queueJobId, JSON.stringify(application)],
@@ -414,7 +413,7 @@ export async function failItemImportApply(
     `update item_import_runs
         set preview = jsonb_set(preview, '{application}', $3::jsonb, true)
       where id = $1
-        and queue_job_id = $2
+        and preview->'application'->>'queueJobId' = $2
         and status = 'succeeded'
         and preview->'application'->>'status' in ('queued', 'running')`,
     [runId, queueJobId, JSON.stringify(application)],
