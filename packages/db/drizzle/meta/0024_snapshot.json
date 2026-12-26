@@ -2320,7 +2320,16 @@
         }
       },
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "item_revisions_realm_chk": {
+          "name": "item_revisions_realm_chk",
+          "value": "\"item_revisions\".\"realm\" is null or \"item_revisions\".\"realm\" in ('global', 'ru')"
+        },
+        "item_revisions_upstream_commit_sha_chk": {
+          "name": "item_revisions_upstream_commit_sha_chk",
+          "value": "\"item_revisions\".\"upstream_commit_sha\" is null or \"item_revisions\".\"upstream_commit_sha\" ~ '^[a-f0-9]{40}$'"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.items": {
