@@ -124,10 +124,11 @@ afterAll(async () => {
 describe("sources registry service on a freshly migrated database", () => {
   it("exposes the seeded manual source as protected with an empty snapshot history", async () => {
     const page = await listSources(client, defaultSourcesListQuery());
-    expect(page.total).toBe(1);
+    expect(page.total).toBe(2);
     expect(page.totalPages).toBe(1);
-    expect(page.items).toHaveLength(1);
-    const seeded = page.items[0];
+    expect(page.items).toHaveLength(2);
+    const seeded = page.items.find((item) => item.id === seedId);
+    expect(seeded).toBeDefined();
     expect(seeded?.id).toBe(seedId);
     expect(seeded?.code).toBe(MANUAL_OWNER_OBSERVATION_CODE);
     expect(seeded?.title).toBe("Ручное наблюдение владельца");
@@ -151,6 +152,11 @@ describe("sources registry service on a freshly migrated database", () => {
     expect(seeded?.snapshotCount).toBe(0);
     expect(seeded?.lastCheckedAt).toBeNull();
     expect(seeded?.lastSuccessAt).toBeNull();
+    const exbo = page.items.find((item) => item.code === "stalzone_item_database_github");
+    expect(exbo).toBeDefined();
+    expect(exbo?.isActive).toBe(false);
+    expect(exbo?.isProtected).toBe(true);
+    expect(exbo?.snapshotCount).toBe(0);
 
     const byId = await getSource(client, seedId);
     expect(byId).toEqual(seeded);
