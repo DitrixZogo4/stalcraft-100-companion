@@ -59,6 +59,7 @@ test.describe("dialogue editor (E2E)", () => {
     await expect(page.getByText("Узел · e2e-dialogue-next", { exact: true })).toBeVisible();
 
     // Nodes are displayed in saved position order; intro is the first node.
+    // Node order follows the saved position field in the dialogue tree.
     const introNode = page.locator(".dialogue-node-card").first();
     const optionForm = introNode
       .locator("details")
