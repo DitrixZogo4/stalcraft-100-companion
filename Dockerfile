@@ -50,12 +50,13 @@ USER node
 EXPOSE 3000
 CMD ["node", "apps/web/server.js"]
 
-# Worker production dependencies: only @stalcraft/worker and its workspace
-# dependencies (@stalcraft/db, @stalcraft/shared, @stalcraft/sources) plus runtime packages (pg-boss, pg, drizzle-orm).
+# Worker production dependencies: @stalcraft/worker and its workspace dependencies
+# (@stalcraft/core, @stalcraft/db, @stalcraft/shared, @stalcraft/sources).
 FROM base AS worker-deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/worker/package.json apps/worker/package.json
 COPY packages/db/package.json packages/db/package.json
+COPY packages/core/package.json packages/core/package.json
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/sources/package.json packages/sources/package.json
 RUN pnpm install --frozen-lockfile --prod --filter @stalcraft/worker...
@@ -69,6 +70,7 @@ WORKDIR /app
 COPY --from=worker-deps --chown=node:node /app ./
 COPY --chown=node:node apps/worker/src ./apps/worker/src
 COPY --chown=node:node packages/db/src ./packages/db/src
+COPY --chown=node:node packages/core/src ./packages/core/src
 COPY --chown=node:node packages/shared/src ./packages/shared/src
 COPY --chown=node:node packages/sources/src ./packages/sources/src
 USER node
