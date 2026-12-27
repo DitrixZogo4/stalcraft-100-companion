@@ -95,5 +95,7 @@ export function parseGuideCreateInput(value: unknown): GuideValidationResult<Gui
 export function parseGuideDraftVersionInput(
   value: unknown,
 ): GuideValidationResult<GuideDraftVersionInput> {
-  return validationResult(guideDraftVersionSchema.safeParse(value));
+  const parsed = guideDraftVersionSchema.safeParse(value);
+  if (!parsed.success) return validationResult(parsed);
+  return { success: true, data: parsed.data as GuideDraftVersionInput };
 }
