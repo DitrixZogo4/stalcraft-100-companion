@@ -1304,7 +1304,7 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(result.rolledBack).toEqual([latestTag]);
         expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
 
-        // 0025 only removes the EXBO source protection trigger/function.
+        // 0026 only removes the quest dependency-cycle guard; source protections from 0025 remain.
         // Earlier item-import tables and source seed remain; the probe is an
         // additional public table while the down migration is still applied.
         const tablesAfterSingleRollback = await getPublicTableNames(client);
@@ -1327,11 +1327,17 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
         expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);
         expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
-        expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(0);
+        expect(await countTriggers(client, "quest_edges_acyclic_trg")).toBe(0);
+        const cycleGuardFunctionAfterSingleRollback = await client.pool.query<{ proname: string }>(
+          "select proname from pg_proc where proname = 'prevent_quest_dependency_cycle'",
+        );
+        expect(cycleGuardFunctionAfterSingleRollback.rows).toHaveLength(0);
+        // Migration 0025 remains installed because only 0026 was rolled back.
+        expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(1);
         const exboFunctionAfterSingleRollback = await client.pool.query<{ proname: string }>(
           "select proname from pg_proc where proname = 'protect_exbo_item_source'",
         );
-        expect(exboFunctionAfterSingleRollback.rows).toHaveLength(0);
+        expect(exboFunctionAfterSingleRollback.rows).toHaveLength(1);
         const functions0019AfterSingleRollback = await client.pool.query<{ proname: string }>(
           "select proname from pg_proc where proname in ('prevent_source_delete', 'prevent_source_truncate', 'protect_manual_owner_source_config') order by proname",
         );
@@ -1428,6 +1434,11 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(await countTriggers(client, "source_snapshots_append_only_trg")).toBe(1);
         expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(1);
         expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(1);
+        expect(await countTriggers(client, "quest_edges_acyclic_trg")).toBe(1);
+        const cycleGuardFunctionAfterSingleReapply = await client.pool.query<{ proname: string }>(
+          "select proname from pg_proc where proname = 'prevent_quest_dependency_cycle'",
+        );
+        expect(cycleGuardFunctionAfterSingleReapply.rows).toHaveLength(1);
         const exboFunctionAfterSingleReapply = await client.pool.query<{ proname: string }>(
           "select proname from pg_proc where proname = 'protect_exbo_item_source'",
         );
