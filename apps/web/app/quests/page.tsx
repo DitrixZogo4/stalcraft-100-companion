@@ -32,13 +32,13 @@ export default async function QuestsPage(): Promise<JSX.Element> {
       tier: number;
       is_active: boolean;
     }>(
-      \`select id::text as id, code, title, tier, is_active
+      `select id::text as id, code, title, tier, is_active
          from sources
         order by case when code = 'manual_owner_observation' then 0 else 1 end,
-                 tier, code\`,
+                 tier, code`,
     ),
     client.pool.query<{ id: string; label: string }>(
-      \`select f.id::text as id, coalesce(fr.name, f.code) as label
+      `select f.id::text as id, coalesce(fr.name, f.code) as label
          from factions f
          left join lateral (
            select name from faction_revisions
@@ -46,7 +46,7 @@ export default async function QuestsPage(): Promise<JSX.Element> {
             order by revision_no desc limit 1
          ) fr on true
         where f.archived_at is null
-        order by label, f.code\`,
+        order by label, f.code`,
     ),
   ]);
   const csrfToken = getCsrfToken();
