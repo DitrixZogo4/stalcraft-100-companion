@@ -10,7 +10,12 @@ import {
 } from "./types.ts";
 
 const uuidSchema = z.string().uuid();
-const slugSchema = z.string().trim().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
+const slugSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 const nullableText = (max: number) =>
   z.string().trim().max(max).nullable().optional().default(null);
 
@@ -73,7 +78,10 @@ const guideDraftVersionSchema = z
     changeEventId: uuidSchema.nullable().optional().default(null),
     changeSummary: nullableText(2_000),
     contentSnapshot: z.record(z.string(), z.unknown()),
-    contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    contentHash: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     items: z.array(guideItemSchema).max(1_000),
   })
   .strict();
