@@ -25,7 +25,7 @@ function normalizeJson(value: unknown, seen: Set<object>): GuideJsonValue {
     seen.add(value);
     const normalized = value.map((item) => normalizeJson(item, seen));
     seen.delete(value);
-    return normalized as GuideJsonObject;
+    return normalized;
   }
   if (typeof value === "object") {
     const record = value as Record<string, unknown>;
@@ -68,7 +68,7 @@ export function canonicalizeGuideSnapshot(value: unknown): GuideJsonObject {
   if (normalized === null || Array.isArray(normalized) || typeof normalized !== "object") {
     throw new TypeError("A guide content snapshot must be a JSON object.");
   }
-  return normalized;
+  return normalized as unknown as GuideJsonObject;
 }
 
 export function serializeGuideSnapshot(value: unknown): string {
