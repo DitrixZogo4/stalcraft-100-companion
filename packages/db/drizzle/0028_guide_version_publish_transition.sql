@@ -108,6 +108,18 @@ BEGIN
   END IF;
 
   v_snapshot_items := v_snapshot -> 'items';
+  SELECT count(*)::integer
+    INTO v_position_count
+    FROM guide_version_items
+   WHERE guide_version_id = v_version_id;
+
+  -- Older owner-created guide rows may have an empty legacy JSON object and
+  -- no guide_version_items. Preserve those records; every new service-created
+  -- version supplies an explicit items array.
+  IF v_snapshot_items IS NULL AND v_position_count = 0 THEN
+    RETURN NULL;
+  END IF;
+
   IF jsonb_typeof(v_snapshot_items) IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'guide snapshot items must be a JSON array'
       USING ERRCODE = 'check_violation',
@@ -115,11 +127,6 @@ BEGIN
   END IF;
 
   v_item_count := jsonb_array_length(v_snapshot_items);
-  SELECT count(*)::integer
-    INTO v_position_count
-    FROM guide_version_items
-   WHERE guide_version_id = v_version_id;
-
   IF v_item_count <> v_position_count THEN
     RAISE EXCEPTION 'guide snapshot item count does not match pinned revision rows'
       USING ERRCODE = 'check_violation',
