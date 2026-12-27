@@ -106,6 +106,25 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
       "select count(*)::text as count from guide_versions where guide_id = $1",
       [guide.value.id],
     );
+    const mismatchedReferences = await createGuideDraftVersion(client, guide.value.id, {
+      ...draftInput.data,
+      contentSnapshot: {
+        ...snapshotV1,
+        items: [
+          {
+            position: 0,
+            itemType: "quest",
+            revisionId: "00000000-0000-7000-8000-0000000000ff",
+            title: "Not the pinned revision",
+          },
+        ],
+      },
+    });
+    expect(mismatchedReferences).toEqual({
+      ok: false,
+      error: "snapshot_reference_mismatch",
+    });
+
     const mismatchedHash = await createGuideDraftVersion(client, guide.value.id, {
       ...draftInput.data,
       contentHash: "0".repeat(64),
