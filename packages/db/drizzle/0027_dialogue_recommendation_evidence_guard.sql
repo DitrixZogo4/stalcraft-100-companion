@@ -22,6 +22,12 @@ BEGIN
          AND supporting.position = NEW.position
          AND supporting.next_node_id IS NOT DISTINCT FROM NEW.next_node_id
          AND supporting.requirement IS NOT DISTINCT FROM NEW.requirement
+         AND c.value = jsonb_build_object(
+           'text', supporting.text,
+           'position', supporting.position,
+           'nextNodeId', supporting.next_node_id,
+           'requirement', supporting.requirement
+         )
          AND c.confidence IN ('verified_official', 'verified_multi')
          AND EXISTS (
            SELECT 1
@@ -64,6 +70,12 @@ BEGIN
                 AND supporting.position = recommended.position
                 AND supporting.next_node_id IS NOT DISTINCT FROM recommended.next_node_id
                 AND supporting.requirement IS NOT DISTINCT FROM recommended.requirement
+                AND c.value = jsonb_build_object(
+                  'text', supporting.text,
+                  'position', supporting.position,
+                  'nextNodeId', supporting.next_node_id,
+                  'requirement', supporting.requirement
+                )
                 AND c.confidence IN ('verified_official', 'verified_multi')
                 AND EXISTS (
                   SELECT 1
@@ -91,7 +103,7 @@ CREATE TRIGGER "dialogue_option_recommendation_evidence_trg"
   EXECUTE FUNCTION "enforce_dialogue_recommendation_evidence"();
 --> statement-breakpoint
 CREATE TRIGGER "claims_dialogue_recommendation_evidence_trg"
-  AFTER UPDATE OF confidence, dialogue_option_revision_id
+  AFTER UPDATE OF confidence, dialogue_option_revision_id, value
   ON "claims"
   FOR EACH ROW
   EXECUTE FUNCTION "enforce_dialogue_recommendation_evidence"();
