@@ -110,6 +110,7 @@ describe("EXBO item file parser (T-206)", () => {
 
   it("supports plain text item names for non-localized values", () => {
     const payload = itemPayload({
+      category: "currency/token",
       name: { type: "text", text: "$5" },
     });
     const result = parse("global/items/currency/token/AbC90.json", payload);
@@ -138,6 +139,7 @@ describe("EXBO item file parser (T-206)", () => {
 
   it("uses the English translation when a Russian line is absent", () => {
     const payload = itemPayload({
+      category: "weapon/pistol",
       name: {
         type: "translation",
         key: "item.example.name",
