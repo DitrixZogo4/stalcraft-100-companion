@@ -28,7 +28,7 @@ function normalizeJson(value: unknown, seen: Set<object>): GuideJsonValue {
       if (key === "length") continue;
       if (
         typeof key === "symbol" ||
-        !/^(0|[1-9]\\d*)$/.test(key) ||
+        !/^(0|[1-9]\d*)$/.test(key) ||
         Number(key) >= value.length
       ) {
         throw new TypeError("Snapshot arrays cannot contain symbol or custom properties.");
