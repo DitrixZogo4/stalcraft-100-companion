@@ -16,30 +16,30 @@ export default async function DialogueDetailPage({ params }: PageProps): Promise
 
   const [sources, quests, steps, items] = await Promise.all([
     client.pool.query<{ id: string; code: string; title: string; tier: number }>(
-      \`select id::text as id, code, title, tier
+      `select id::text as id, code, title, tier
          from sources
-        order by case when code = 'manual_owner_observation' then 0 else 1 end, tier, code\`,
+        order by case when code = 'manual_owner_observation' then 0 else 1 end, tier, code`,
     ),
     client.pool.query<{ id: string; label: string }>(
-      \`select qr.id::text as id,
+      `select qr.id::text as id,
               q.slug || ' · ' || qr.title || ' · rev ' || qr.revision_no as label
          from quest_revisions qr join quests q on q.id = qr.quest_id
-        where q.archived_at is null order by q.slug, qr.revision_no desc limit 500\`,
+        where q.archived_at is null order by q.slug, qr.revision_no desc limit 500`,
     ),
     client.pool.query<{ id: string; label: string }>(
-      \`select sr.id::text as id,
+      `select sr.id::text as id,
               q.slug || ' / ' || qs.step_key || ' · ' || sr.title || ' · rev ' || sr.revision_no as label
          from quest_step_revisions sr
          join quest_steps qs on qs.id = sr.quest_step_id
          join quests q on q.id = qs.quest_id
         where qs.archived_at is null and q.archived_at is null
-        order by q.slug, qs.position, sr.revision_no desc limit 1000\`,
+        order by q.slug, qs.position, sr.revision_no desc limit 1000`,
     ),
     client.pool.query<{ id: string; label: string }>(
-      \`select ir.id::text as id, i.slug || ' · ' || ir.name || ' · rev ' || ir.revision_no as label
+      `select ir.id::text as id, i.slug || ' · ' || ir.name || ' · rev ' || ir.revision_no as label
          from item_revisions ir join items i on i.id = ir.item_id
         where i.archived_at is null
-        order by i.slug, ir.revision_no desc limit 1000\`,
+        order by i.slug, ir.revision_no desc limit 1000`,
     ),
   ]);
 
