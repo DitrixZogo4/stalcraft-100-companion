@@ -1,5 +1,5 @@
 -- Durable, owner-scoped state for long-running EXBO dataset previews.
-ALTER TYPE "job_type" ADD VALUE 'item_import' BEFORE 'other';
+ALTER TYPE "job_type" ADD VALUE IF NOT EXISTS 'item_import' BEFORE 'other';
 
 CREATE TABLE "item_import_runs" (
   "id" uuid PRIMARY KEY DEFAULT uuidv7() NOT NULL,
