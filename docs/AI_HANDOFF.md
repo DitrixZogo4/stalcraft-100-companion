@@ -2,12 +2,12 @@
 
 > Обновляется после каждого этапа. Предназначен для независимой проверки ChatGPT через GitHub и для продолжения работы следующим исполнителем.
 
-**Дата:** 2026-12-27. T-206 и T-207 завершены. PR #34 объединён в `main` (merge commit `46154dce431ff0ec07008a1d67aa5af5011ce7b3`); PR CI [52099779474](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/52099779474) — 11/11 success; post-merge CI [52100389777](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/52100389777) — 10 применимых jobs success, Commitlint skipped штатно.
-**Этап:** 2 завершён (T-201…T-207 — `done`); следующий — этап 3, T-301. T-804 остаётся `review` из-за недостигнутых performance SLO.
-**Состояние `main`:** `46154dce431ff0ec07008a1d67aa5af5011ce7b3`; репозиторий Public; PR #34 — последний merge.
-**Проверка T-301:** аудит `main` обнаружил, что все 13 revision tables и append-only triggers уже существуют; новая миграция не нужна. В PR #36 добавлен интеграционный аудит NOT NULL/FK RESTRICT/partial current indexes; задача остаётся `in_progress` до полного зелёного CI.
-**Последний объединённый PR:** #34 — T-206, verified EXBO source + owner-only Preview/Apply; PR CI и post-merge CI зелёные.
-**Текущая задача:** T-301 — реализовать единый механизм append-only ревизий сущностей (quests, steps, edges, conditions, rewards, dialogues, options, consequences): `source_id NOT NULL`, FK `ON DELETE RESTRICT`, partial unique `is_current`, `created_at`, тесты ревизий и неизменяемости provenance. Сначала сверить существующую схему и `DATA_MODEL.md`, не менять контракт без решения; `manual_owner_observation` остаётся единственным допустимым ручным источником и никогда не опрашивается. T-206: EXBO S0/Apache-2.0, source inactive/protected; Preview/Apply owner-only, pinned commit/archive digest, транзакционные `unconfirmed` revisions и S3 icons; no polling/snapshots/monitor_jobs/claims/confidence elevation. См. `docs/SOURCES.md`, `docs/SOURCE_VERIFICATION_2026-12-26.md`, `docs/DATA_MODEL.md`. Production OAuth API требует отдельного owner approval; не скрейпить сторонние сайты/сообщества без проверки прав.
+**Дата:** 2026-12-27. T-301 завершена: PR #36 объединён, merge commit `cd27dd6e4df4bd88068842596c83780864a8fd1d`, PR CI и post-merge CI зелёные. T-302 выполняется в ветке `feat/t302-quest-management`.
+**Этап:** 3 — T-301 `done`; T-302 `in_progress`. Этап 2 (T-201…T-207) завершён; T-804 остаётся `review` по недостигнутым performance SLO.
+**Состояние `main`:** `cd27dd6e4df4bd88068842596c83780864a8fd1d`; репозиторий Public; последние merge PR #35 (docs-sync) и #36 (T-301). Post-merge CI T-301 run `52113993715` — completed/success.
+**Последний объединённый PR:** #36 — аудит append-only ревизий по всем 13 сущностям; схема уже содержала immutable triggers, source provenance, FK RESTRICT и partial current indexes.
+**Текущая задача:** T-302 — owner-only UI/API заданий, шагов, зависимостей, условий и наград. Миграция 0026 добавляет DB-level guard для циклов активных `prerequisite`/`unlocks`; `excludes`/`alternative` не образуют зависимость. Новые ревизии — `unconfirmed` с обязательным source_id. Нет автоматического polling, публикации или выдумывания игровых фактов.
+**Команды:** `pnpm test:unit`, `pnpm test:integration`, `pnpm test:e2e`, `pnpm db:check`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`.
 **Команды:** `pnpm data-quality:check` — read-only data-quality checks; `pnpm db:migrate` — migrations; подробные правила T-205 — `docs/DATA_QUALITY.md`.
 
 ## 1. Состояние `main`
