@@ -126,7 +126,11 @@ describe("EXBO item TAR.GZ archive scanner (T-206)", () => {
         ),
         tarEntry("stalzone-database/README.md", "not an item"),
       ],
-      { onItem: (item) => { collected.push(item.slug); } },
+      {
+        onItem: (item) => {
+          collected.push(item.slug);
+        },
+      },
     );
 
     expect(result).toMatchObject({
@@ -151,7 +155,11 @@ describe("EXBO item TAR.GZ archive scanner (T-206)", () => {
         ),
         tarEntry("stalzone-database/global/icons/weapon/assault_rifle/AbC90.png", validPng()),
       ],
-      { onIcon: (icon) => { collected.push(icon.sourcePath); } },
+      {
+        onIcon: (icon) => {
+          collected.push(icon.sourcePath);
+        },
+      },
     );
 
     expect(result).toMatchObject({

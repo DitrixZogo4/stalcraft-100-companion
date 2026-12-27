@@ -125,6 +125,7 @@ The upstream repository root exposes `LICENSE` (Apache-2.0) and no `NOTICE` file
 После перевода репозитория в Public GitHub начал назначать стандартные hosted runners. Это подтвердило, что предыдущие ошибки с `runner_id=0` были связаны с доступностью Actions для приватного репозитория, а не с выполнением тестовых шагов.
 
 Реальные CI-прогоны выявили и привели к исправлениям:
+
 - незакрытое SQL-выражение ограничения `item_revisions_upstream_commit_sha_chk` в Drizzle-схеме; схема восстановлена от `main` с сохранением только шести T-206 provenance-полей и двух CHECK constraints;
 - отсутствующий импорт `EXBO_ITEM_MAX_JSON_BYTES` в архивном scanner;
 - два тестовых payload, у которых категория не совпадала с путём исходного JSON;
