@@ -127,7 +127,7 @@ BEGIN
     END IF;
 
     -- New/reviewed versions must always carry a self-contained items array.
-    IF v_version_status IN ('in_review', 'published') OR v_position_count > 0 THEN
+    IF v_version_status IN ('in_review', 'published') THEN
       RAISE EXCEPTION 'a guide version must have an explicit snapshot items array before review or publication'
         USING ERRCODE = 'check_violation',
               CONSTRAINT = 'guide_version_snapshot_items_match_trg';
