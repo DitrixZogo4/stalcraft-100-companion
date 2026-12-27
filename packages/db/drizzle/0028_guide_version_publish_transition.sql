@@ -3,7 +3,7 @@
 CREATE OR REPLACE FUNCTION "enforce_guide_version_immutability"() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
-    IF NEW.status = 'published' OR NEW.published_at IS NOT NULL OR NEW.published_by IS NOT NULL THEN
+    IF NEW.status <> 'draft' OR NEW.published_at IS NOT NULL OR NEW.published_by IS NOT NULL THEN
       RAISE EXCEPTION 'guide versions must be inserted as drafts without publication metadata'
         USING ERRCODE = 'check_violation';
     END IF;
