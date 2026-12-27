@@ -56,7 +56,7 @@ test.describe("dialogue editor (E2E)", () => {
     await nextNodeForm.locator('input[name="position"]').fill("1");
     await nextNodeForm.locator('select[name="sourceId"]').selectOption({ index: 0 });
     await nextNodeForm.getByRole("button", { name: "Добавить узел" }).click();
-    await expect(page.getByText("e2e-dialogue-next", { exact: true })).toBeVisible();
+    await expect(page.getByText("Узел · e2e-dialogue-next", { exact: true })).toBeVisible();
 
     const optionForm = page
       .locator("form")
