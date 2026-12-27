@@ -12,6 +12,10 @@ import type {
   QuestRevisionInput,
   QuestStepCreateInput,
   QuestStepCreatedRecord,
+  QuestStepRevisionInput,
+  QuestEdgeRevisionInput,
+  StepConditionRevisionInput,
+  StepRewardRevisionInput,
   QuestSummary,
   QuestStepSummary,
   QuestEdgeSummary,
@@ -742,6 +746,170 @@ export async function createStepReward(
         ok: true,
         value: { id: identity.rows[0]!.id, stepId, rewardKey: input.rewardKey, revisionId: revision.rows[0]!.id },
       };
+    });
+  } catch (error) {
+    return { ok: false, error: mapPgError(error) ?? "invalid_reference" };
+  }
+}
+ 
+
+/** Appends a quest-step revision while preserving the previous text and provenance. */
+export async function createQuestStepRevision(
+  client: DbClient,
+  stepId: string,
+  input: QuestStepRevisionInput,
+  createdBy: string | null = null,
+): Promise<QuestMutationResult<QuestRevisionCreatedRecord>> {
+  try {
+    return await transaction(client, async (connection) => {
+      await acquireRevisionLock(connection, "quest-step:" + stepId);
+      const identity = await connection.query<{ id: string }>(
+        "select id from quest_steps where id = $1 and archived_at is null for update",
+        [stepId],
+      );
+      if (identity.rows.length === 0) return { ok: false, error: "step_not_found" };
+      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      const current = await connection.query<{ id: string; revision_no: number }>(
+        "select id, revision_no from quest_step_revisions where quest_step_id = $1 and is_current = true for update",
+        [stepId],
+      );
+      const next = Number(current.rows[0]?.revision_no ?? 0) + 1;
+      if (current.rows[0]) {
+        await connection.query("update quest_step_revisions set is_current = false where id = $1", [current.rows[0].id]);
+      }
+      const inserted = await connection.query<{ id: string }>(
+        `insert into quest_step_revisions
+           (quest_step_id, revision_no, confidence, source_id, change_summary, created_by,
+            is_current, created_at, title, description, step_type)
+         values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6, $7, $8)
+         returning id`,
+        [stepId, next, input.sourceId, input.changeSummary, createdBy, input.title, input.description, input.stepType],
+      );
+      return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next, title: input.title } };
+    });
+  } catch (error) {
+    return { ok: false, error: mapPgError(error) ?? "invalid_reference" };
+  }
+}
+
+/** Appends a condition revision; callers cannot edit an existing revision in place. */
+export async function createStepConditionRevision(
+  client: DbClient,
+  conditionId: string,
+  input: StepConditionRevisionInput,
+  createdBy: string | null = null,
+): Promise<QuestMutationResult<QuestRevisionCreatedRecord>> {
+  try {
+    return await transaction(client, async (connection) => {
+      await acquireRevisionLock(connection, "step-condition:" + conditionId);
+      const identity = await connection.query<{ id: string }>(
+        "select id from step_conditions where id = $1 and archived_at is null for update",
+        [conditionId],
+      );
+      if (identity.rows.length === 0) return { ok: false, error: "condition_not_found" };
+      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      const current = await connection.query<{ id: string; revision_no: number }>(
+        "select id, revision_no from step_condition_revisions where step_condition_id = $1 and is_current = true for update",
+        [conditionId],
+      );
+      const next = Number(current.rows[0]?.revision_no ?? 0) + 1;
+      if (current.rows[0]) {
+        await connection.query("update step_condition_revisions set is_current = false where id = $1", [current.rows[0].id]);
+      }
+      const inserted = await connection.query<{ id: string }>(
+        `insert into step_condition_revisions
+           (step_condition_id, revision_no, confidence, source_id, change_summary, created_by,
+            is_current, created_at, condition_type, params, description)
+         values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6::condition_type, $7::jsonb, $8)
+         returning id`,
+        [conditionId, next, input.sourceId, input.changeSummary, createdBy, input.conditionType, JSON.stringify(input.params), input.description],
+      );
+      return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next, title: "Условие шага" } };
+    });
+  } catch (error) {
+    return { ok: false, error: mapPgError(error) ?? "invalid_reference" };
+  }
+}
+
+/** Appends a reward revision and validates item-reference semantics at the service boundary. */
+export async function createStepRewardRevision(
+  client: DbClient,
+  rewardId: string,
+  input: StepRewardRevisionInput,
+  createdBy: string | null = null,
+): Promise<QuestMutationResult<QuestRevisionCreatedRecord>> {
+  if (
+    (input.rewardType === "item" && input.itemRevisionId === null) ||
+    (input.rewardType !== "item" && input.itemRevisionId !== null) ||
+    (input.amount !== null && Number(input.amount) <= 0)
+  ) {
+    return { ok: false, error: "invalid_reference" };
+  }
+  try {
+    return await transaction(client, async (connection) => {
+      await acquireRevisionLock(connection, "step-reward:" + rewardId);
+      const identity = await connection.query<{ id: string }>(
+        "select id from step_rewards where id = $1 and archived_at is null for update",
+        [rewardId],
+      );
+      if (identity.rows.length === 0) return { ok: false, error: "reward_not_found" };
+      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      const current = await connection.query<{ id: string; revision_no: number }>(
+        "select id, revision_no from step_reward_revisions where step_reward_id = $1 and is_current = true for update",
+        [rewardId],
+      );
+      const next = Number(current.rows[0]?.revision_no ?? 0) + 1;
+      if (current.rows[0]) {
+        await connection.query("update step_reward_revisions set is_current = false where id = $1", [current.rows[0].id]);
+      }
+      const inserted = await connection.query<{ id: string }>(
+        `insert into step_reward_revisions
+           (step_reward_id, revision_no, confidence, source_id, change_summary, created_by,
+            is_current, created_at, item_revision_id, reward_type, amount, note, is_optimal)
+         values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6, $7::reward_type, $8, $9, $10)
+         returning id`,
+        [rewardId, next, input.sourceId, input.changeSummary, createdBy, input.itemRevisionId, input.rewardType, input.amount, input.note, input.isOptimal],
+      );
+      return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next, title: "Награда шага" } };
+    });
+  } catch (error) {
+    return { ok: false, error: mapPgError(error) ?? "invalid_reference" };
+  }
+}
+
+/** Appends a dependency-condition revision; the identity's directed relation is immutable. */
+export async function createQuestEdgeRevision(
+  client: DbClient,
+  edgeId: string,
+  input: QuestEdgeRevisionInput,
+  createdBy: string | null = null,
+): Promise<QuestMutationResult<QuestRevisionCreatedRecord>> {
+  try {
+    return await transaction(client, async (connection) => {
+      await acquireRevisionLock(connection, "quest-edge:" + edgeId);
+      const identity = await connection.query<{ id: string }>(
+        "select id from quest_edges where id = $1 and archived_at is null for update",
+        [edgeId],
+      );
+      if (identity.rows.length === 0) return { ok: false, error: "edge_not_found" };
+      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      const current = await connection.query<{ id: string; revision_no: number }>(
+        "select id, revision_no from quest_edge_revisions where quest_edge_id = $1 and is_current = true for update",
+        [edgeId],
+      );
+      const next = Number(current.rows[0]?.revision_no ?? 0) + 1;
+      if (current.rows[0]) {
+        await connection.query("update quest_edge_revisions set is_current = false where id = $1", [current.rows[0].id]);
+      }
+      const inserted = await connection.query<{ id: string }>(
+        `insert into quest_edge_revisions
+           (quest_edge_id, revision_no, confidence, source_id, change_summary, created_by,
+            is_current, created_at, condition)
+         values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6::jsonb)
+         returning id`,
+        [edgeId, next, input.sourceId, input.changeSummary, createdBy, input.condition === null ? null : JSON.stringify(input.condition)],
+      );
+      return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next, title: "Зависимость задания" } };
     });
   } catch (error) {
     return { ok: false, error: mapPgError(error) ?? "invalid_reference" };
