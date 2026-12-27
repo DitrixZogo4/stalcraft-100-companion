@@ -77,6 +77,17 @@ export interface GuideVersionCreatedRecord {
   readonly itemCount: number;
 }
 
+export interface GuideSummary {
+  readonly id: string;
+  readonly slug: string;
+  readonly title: string;
+  readonly guideType: GuideType;
+  readonly sideScope: GuideSideScope;
+  readonly latestPublishedVersionNo: number | null;
+  readonly latestPublishedAt: string | null;
+  readonly versionCount: number;
+}
+
 export interface GuideVersionSummary {
   readonly id: string;
   readonly versionNo: number;
