@@ -912,9 +912,9 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
     expect(html).toContain('class="app-header"');
     expect(html).toContain("STALCRAFT 100% Companion");
     expect(html).toContain("Статус разработки");
-    expect(html).toContain("Базовая инфраструктура и мониторинг уже работают");
-    expect(html).toContain("Сейчас идёт этап 2 — источники, достоверность и импорт");
-    expect(html).toContain("Игровой контент и гайды пока не реализованы");
+    expect(html).toContain("Базовая инфраструктура, источники и административное ревью утверждений уже работают");
+    expect(html).toContain("Этап 2 (источники, достоверность и импорт) завершён");
+    expect(html).toContain("В T-302 доступны первые приватные страницы заданий и цепочек");
     expect(html).toContain("В рамках T-206 проверена официальная база предметов EXBO");
     expect(html).toContain('href="/items"');
     expect(html).not.toContain("Идёт этап 1");
