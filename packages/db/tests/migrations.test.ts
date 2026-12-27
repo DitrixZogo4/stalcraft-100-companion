@@ -1005,8 +1005,8 @@ describe("migrations against real PostgreSQL 18", () => {
       await countTriggers(client, "dialogue_option_revision_requires_recommendation_evidence_trg"),
     ).toBe(0);
     expect(await countTriggers(client, "quest_edges_acyclic_trg")).toBe(0);
-    expect(await countTriggers(client, "dialogue_option_recommendation_evidence_trg")).toBe(1);
-    expect(await countTriggers(client, "claims_dialogue_recommendation_evidence_trg")).toBe(1);
+    expect(await countTriggers(client, "dialogue_option_recommendation_evidence_trg")).toBe(0);
+    expect(await countTriggers(client, "claims_dialogue_recommendation_evidence_trg")).toBe(0);
     expect(await countTriggers(client, "source_snapshots_append_only_trg")).toBe(1);
     const functions0019AfterPartial = await client.pool.query<{ proname: string }>(
       "select proname from pg_proc where proname in ('prevent_source_delete', 'prevent_source_truncate', 'protect_manual_owner_source_config') order by proname",
@@ -1342,8 +1342,8 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);
         expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
         expect(await countTriggers(client, "quest_edges_acyclic_trg")).toBe(1);
-        expect(await countTriggers(client, "dialogue_option_recommendation_evidence_trg")).toBe(0);
-        expect(await countTriggers(client, "claims_dialogue_recommendation_evidence_trg")).toBe(0);
+        expect(await countTriggers(client, "dialogue_option_recommendation_evidence_trg")).toBe(1);
+        expect(await countTriggers(client, "claims_dialogue_recommendation_evidence_trg")).toBe(1);
         const recommendationGuardFunctionAfterSingleRollback = await client.pool.query<{
           proname: string;
         }>(
