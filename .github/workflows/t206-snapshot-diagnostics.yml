@@ -31,24 +31,24 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Print validator context from Drizzle Kit bundle
+      - name: Instrument Drizzle Kit and print snapshot Zod issues
         run: |
           set -euo pipefail
           BIN="$(find node_modules/.pnpm -path '*drizzle-kit@0.31.11*/node_modules/drizzle-kit/bin.cjs' -print -quit)"
           test -n "$BIN"
           node --input-type=module - "$BIN" <<'NODE'
           import fs from "node:fs";
-          const source = fs.readFileSync(process.argv[2], "utf8");
-          for (const needle of ["malformed.push", "safeParse"]) {
-            const matches = [];
-            let index = 0;
-            while ((index = source.indexOf(needle, index)) >= 0 && matches.length < 20) {
-              matches.push({
-                index,
-                context: source.slice(Math.max(0, index - 900), Math.min(source.length, index + 700)),
-              });
-              index += needle.length;
-            }
-            process.stdout.write(JSON.stringify({ needle, matches }, null, 2) + "\\n");
+          const file = process.argv[2];
+          let source = fs.readFileSync(file, "utf8");
+          const needle = "accum.malformed.push(it)";
+          const index = source.indexOf(needle);
+          if (index < 0) {
+            process.stderr.write("Unable to find malformed snapshot marker.\\n");
+            process.exit(2);
           }
+          const injected = 'console.error("[DRIZZLE_ZOD_ISSUES]", it, JSON.stringify(result2.error.issues, null, 2)); ' + needle;
+          source = source.slice(0, index) + source.slice(index).replace(needle, injected);
+          fs.writeFileSync(file, source);
+          process.stdout.write("Installed Drizzle Zod issue logger.\\n");
           NODE
+          pnpm --filter @stalcraft/db check
