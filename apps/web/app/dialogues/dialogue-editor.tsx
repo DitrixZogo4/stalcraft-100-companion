@@ -1,5 +1,6 @@
 "use client";
 
+import type { JSX } from "react";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -27,7 +28,6 @@ interface ItemOption {
 interface Props {
   readonly csrfToken: string;
   readonly dialogue: DialogueDetail;
-  readonly sources: readonly SourceOption[];
   readonly quests: readonly QuestOption[];
   readonly steps: readonly StepOption[];
   readonly items: readonly ItemOption[];
@@ -395,7 +395,7 @@ export function DialogueEditor({ csrfToken, dialogue, sources, quests, steps, it
                     changeSummary: String(values.get("changeSummary") ?? ""),
                   }),
                 )}>
-                  <ConsequenceFields sources={sources} quests={quests} steps={steps} items={items} sourceSelect={selectSource} revision={consequence.revision} />
+                  <ConsequenceFields quests={quests} steps={steps} items={items} sourceSelect={selectSource} revision={consequence.revision} />
                   <div className="form-actions"><button type="submit" disabled={optionPending !== null || sources.length === 0}>Сохранить ревизию последствия</button></div>
                 </form>
               </details>
@@ -478,7 +478,6 @@ export function DialogueEditor({ csrfToken, dialogue, sources, quests, steps, it
 }
 
 function ConsequenceFields({
-  sources,
   quests,
   steps,
   items,
