@@ -64,7 +64,7 @@ export interface GuideDraftVersionInput {
   readonly changeSummary: string | null;
   readonly contentSnapshot: Readonly<Record<string, unknown>>;
   /** Optional caller checksum; a mismatch is rejected before any row is written. */
-  readonly contentHash?: string;
+  readonly contentHash?: string | undefined;
   readonly items: readonly GuideVersionItemInput[];
 }
 
