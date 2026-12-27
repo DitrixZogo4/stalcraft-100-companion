@@ -445,8 +445,8 @@ export async function getDialogue(client: DbClient, dialogueId: string): Promise
     )
   );
   const claimRows: ClaimRow[] = optionIds.length === 0 ? [] : (
-    await client.pool.query<ClaimRow>(
-      `select c.id, supporting.option_id, c.dialogue_option_revision_id,
+    (await client.pool.query<ClaimRow>(
+         `select c.id, supporting.option_id, c.dialogue_option_revision_id,
               supporting.text as supporting_text, supporting.position as supporting_position,
               supporting.next_node_id as supporting_next_node_id,
               supporting.requirement as supporting_requirement,
