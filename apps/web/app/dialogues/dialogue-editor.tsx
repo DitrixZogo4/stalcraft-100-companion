@@ -484,7 +484,6 @@ function ConsequenceFields({
   sourceSelect,
   revision,
 }: {
-  readonly sources: readonly SourceOption[];
   readonly quests: readonly QuestOption[];
   readonly steps: readonly StepOption[];
   readonly items: readonly ItemOption[];
