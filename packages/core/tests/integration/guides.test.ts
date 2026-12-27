@@ -226,19 +226,16 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
     );
     expect(afterInvalidReference.rows[0]?.count).toBe(draftCount.rows[0]?.count);
 
-    expect(
-      await getGuideVersionSnapshot(client, guide.value.slug, 1),
-    ).toBeNull();
-    expect(
-      await getGuideVersionSnapshot(client, guide.value.slug, 1, true),
-    ).toMatchObject({ version: { status: "draft", contentSnapshot: snapshotV1 } });
+    expect(await getGuideVersionSnapshot(client, guide.value.slug, 1)).toBeNull();
+    expect(await getGuideVersionSnapshot(client, guide.value.slug, 1, true)).toMatchObject({
+      version: { status: "draft", contentSnapshot: snapshotV1 },
+    });
 
-    expect(
-      await submitGuideVersionForReview(client, guide.value.id, draft.value.id),
-    ).toEqual({ ok: true, value: { id: draft.value.id, status: "in_review" } });
-    expect(
-      await publishGuideVersion(client, guide.value.id, draft.value.id, null),
-    ).toEqual({
+    expect(await submitGuideVersionForReview(client, guide.value.id, draft.value.id)).toEqual({
+      ok: true,
+      value: { id: draft.value.id, status: "in_review" },
+    });
+    expect(await publishGuideVersion(client, guide.value.id, draft.value.id, null)).toEqual({
       ok: true,
       value: { id: draft.value.id, versionNo: 1, status: "published" },
     });
@@ -299,19 +296,23 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
     ).toMatchObject({ ok: true, value: { versionNo: 2, status: "published" } });
 
     const history = await listGuideVersions(client, guide.value.slug);
-    expect(history?.versions.map((version) => ({
-      versionNo: version.versionNo,
-      status: version.status,
-    }))).toEqual([
+    expect(
+      history?.versions.map((version) => ({
+        versionNo: version.versionNo,
+        status: version.status,
+      })),
+    ).toEqual([
       { versionNo: 2, status: "published" },
       { versionNo: 1, status: "outdated" },
     ]);
 
     // Version 1 remains available from its immutable snapshot after v2 publishes.
-    expect((await getGuideVersionSnapshot(client, guide.value.slug, 1))?.version.contentSnapshot)
-      .toEqual(snapshotV1);
-    expect((await getGuideVersionSnapshot(client, guide.value.slug, 2))?.version.contentSnapshot)
-      .toEqual(snapshotV2);
+    expect(
+      (await getGuideVersionSnapshot(client, guide.value.slug, 1))?.version.contentSnapshot,
+    ).toEqual(snapshotV1);
+    expect(
+      (await getGuideVersionSnapshot(client, guide.value.slug, 2))?.version.contentSnapshot,
+    ).toEqual(snapshotV2);
   });
 
   it("rejects a bad source without creating a guide version", async () => {
