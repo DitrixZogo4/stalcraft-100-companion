@@ -331,8 +331,110 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
       },
     ]);
 
-    // The trigger also prevents a later claim downgrade from silently invalidating
-    // the current recommendation, including direct SQL outside the application service.
+    // Withdraw the active recommendation so the following two transactions
+    // can race: one creates a new recommendation while the other downgrades its claim.
+    const withdrawnBeforeRace = await createDialogueOptionRevision(client, option.value.id, {
+      text: "Take the confirmed route.",
+      position: 0,
+      nextNodeId: null,
+      requirement: { faction: "stalker" },
+      isRecommended: false,
+      recommendationReason: null,
+      sourceId: SOURCE_ID,
+      changeSummary: "Withdraw recommendation before concurrency test",
+    });
+    expect(withdrawnBeforeRace.ok).toBe(true);
+    if (!withdrawnBeforeRace.ok) return;
+
+    const recommendationWriter = await client.pool.connect();
+    const claimReviewer = await client.pool.connect();
+    try {
+      await recommendationWriter.query("begin");
+      const previous = await recommendationWriter.query<{ id: string; revision_no: number }>(
+        "select id, revision_no from dialogue_option_revisions where option_id = $1 and is_current = true for update",
+        [option.value.id],
+      );
+      expect(previous.rows).toHaveLength(1);
+      const nextRevisionNo = previous.rows[0]!.revision_no + 1;
+      await recommendationWriter.query(
+        "update dialogue_option_revisions set is_current = false where id = $1",
+        [previous.rows[0]!.id],
+      );
+      await recommendationWriter.query(
+        `insert into dialogue_option_revisions
+           (option_id, revision_no, confidence, source_id, change_summary, created_by,
+            is_current, created_at, text, position, next_node_id, requirement,
+            is_recommended, recommendation_reason)
+         values ($1, $2, 'unconfirmed', $3, $4, null, true, now(), $5, 0, null,
+                 $6::jsonb, true, $7)`,
+        [
+          option.value.id,
+          nextRevisionNo,
+          SOURCE_ID,
+          "Concurrent direct SQL recommendation",
+          "Take the confirmed route.",
+          JSON.stringify({ faction: "stalker" }),
+          "Evidence confirms this exact option and requirement.",
+        ],
+      );
+
+      await claimReviewer.query("begin");
+      const reviewerPid = await claimReviewer.query<{ pid: number }>(
+        "select pg_backend_pid() as pid",
+      );
+      let downgradeSettled = false;
+      const downgradeAttempt = claimReviewer
+        .query("update claims set confidence = 'unconfirmed' where id = $1", [claim.claim.id])
+        .then(
+          () => {
+            downgradeSettled = true;
+            return { ok: true as const };
+          },
+          (error: unknown) => {
+            downgradeSettled = true;
+            return { ok: false as const, error };
+          },
+        );
+
+      let waitingForRecommendationLock = false;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const activity = await recommendationWriter.query<{
+          state: string;
+          wait_event_type: string | null;
+          wait_event: string | null;
+        }>(
+          "select state, wait_event_type, wait_event from pg_stat_activity where pid = $1",
+          [reviewerPid.rows[0]!.pid],
+        );
+        if (
+          activity.rows[0]?.wait_event_type === "Lock" &&
+          activity.rows[0]?.wait_event === "advisory"
+        ) {
+          waitingForRecommendationLock = true;
+          break;
+        }
+        if (downgradeSettled) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(waitingForRecommendationLock).toBe(true);
+
+      await recommendationWriter.query("commit");
+      const downgrade = await downgradeAttempt;
+      expect(downgrade.ok).toBe(false);
+      if (downgrade.ok) throw new Error("Concurrent claim downgrade unexpectedly succeeded.");
+      expect(downgrade.error).toMatchObject({
+        code: "23514",
+        constraint: "dialogue_option_recommendation_evidence_trg",
+      });
+      await claimReviewer.query("rollback");
+    } finally {
+      await recommendationWriter.query("rollback").catch(() => undefined);
+      await claimReviewer.query("rollback").catch(() => undefined);
+      recommendationWriter.release();
+      claimReviewer.release();
+    }
+
+    // The database trigger also prevents a sequential direct SQL downgrade.
     await expect(
       client.pool.query("update claims set confidence = 'unconfirmed' where id = $1", [
         claim.claim.id,
