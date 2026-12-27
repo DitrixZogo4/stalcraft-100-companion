@@ -320,7 +320,7 @@ export async function listDialogues(client: DbClient, query: DialogueListQuery):
   }
   const where = filters.join(" and ");
   const count = await client.pool.query<{ total: number }>(
-    \`select count(*)::int as total
+    `select count(*)::int as total
        from (
          select dn.dialogue_id
            from dialogue_nodes dn
@@ -331,9 +331,9 @@ export async function listDialogues(client: DbClient, query: DialogueListQuery):
               where node_id = dn.id and is_current = true
               order by revision_no desc limit 1
            ) dnr on true
-          where \${where}
+          where ${where}
           group by dn.dialogue_id
-       ) grouped\`,
+       ) grouped`,
     params,
   );
   const total = Number(count.rows[0]?.total ?? 0);
@@ -346,7 +346,7 @@ export async function listDialogues(client: DbClient, query: DialogueListQuery):
     updated_at: Timestamp;
     first_line: string | null;
   }>(
-    \`select dn.dialogue_id,
+    `select dn.dialogue_id,
             min(dn.quest_id::text)::uuid as quest_id,
             min(q.slug) as quest_slug,
             count(distinct dn.id)::int as node_count,
@@ -362,10 +362,10 @@ export async function listDialogues(client: DbClient, query: DialogueListQuery):
           order by revision_no desc limit 1
        ) dnr on true
        left join dialogue_options opt on opt.node_id = dn.id and opt.archived_at is null
-      where \${where}
+      where ${where}
       group by dn.dialogue_id
       order by max(coalesce(dnr.created_at, dn.created_at)) desc, dn.dialogue_id desc
-      limit $\${params.length + 1} offset $\${params.length + 2}\`,
+      limit $${params.length + 1} offset $${params.length + 2}`,
     [...params, query.pageSize, (query.page - 1) * query.pageSize],
   );
   const totalPages = total === 0 ? 0 : Math.ceil(total / query.pageSize);
@@ -389,7 +389,7 @@ export async function listDialogues(client: DbClient, query: DialogueListQuery):
 /** Loads a grouped dialogue, ordered node/option revisions, consequences and evidence claims. */
 export async function getDialogue(client: DbClient, dialogueId: string): Promise<DialogueDetail | null> {
   const nodeResult = await client.pool.query<NodeRow>(
-    \`select dn.id, dn.dialogue_id, dn.node_key, dn.quest_id, q.slug as quest_slug,
+    `select dn.id, dn.dialogue_id, dn.node_key, dn.quest_id, q.slug as quest_slug,
             dn.step_id, qs.step_key, dn.created_at,
             nr.id as revision_id, nr.revision_no, nr.speaker::text as speaker,
             nr.npc_name, nr.text, nr.position, nr.confidence::text as confidence,
@@ -404,13 +404,13 @@ export async function getDialogue(client: DbClient, dialogueId: string): Promise
           order by revision_no desc limit 1
        ) nr on true
       where dn.dialogue_id = $1 and dn.archived_at is null
-      order by coalesce(nr.position, 0), dn.node_key, dn.id\`,
+      order by coalesce(nr.position, 0), dn.node_key, dn.id`,
     [dialogueId],
   );
   if (nodeResult.rows.length === 0) return null;
   const nodeIds = nodeResult.rows.map((row) => row.id);
   const optionRows = (await client.pool.query<OptionRow>(
-    \`select o.id, o.node_id, o.option_key,
+    `select o.id, o.node_id, o.option_key,
             r.id as revision_id, r.revision_no, r.text, r.position, r.next_node_id,
             next_node.node_key as next_node_key, r.requirement, r.is_recommended,
             r.recommendation_reason, r.confidence::text as confidence, r.source_id,
@@ -425,13 +425,13 @@ export async function getDialogue(client: DbClient, dialogueId: string): Promise
        ) r on true
        left join dialogue_nodes next_node on next_node.id = r.next_node_id
       where o.node_id = any($1::uuid[]) and o.archived_at is null
-      order by o.node_id, coalesce(r.position, 0), o.option_key\`,
+      order by o.node_id, coalesce(r.position, 0), o.option_key`,
     [nodeIds],
   )).rows;
   const optionIds = optionRows.map((row) => row.id);
   const consequenceRows = optionIds.length === 0 ? [] : (
     await client.pool.query<ConsequenceRow>(
-      \`select c.id, c.option_id, c.consequence_key,
+      `select c.id, c.option_id, c.consequence_key,
               r.id as revision_id, r.revision_no, r.consequence_type::text as consequence_type,
               r.target_quest_revision_id, r.target_step_revision_id, r.target_item_revision_id,
               r.params, r.description, r.is_positive, r.confidence::text as confidence,
@@ -446,7 +446,7 @@ export async function getDialogue(client: DbClient, dialogueId: string): Promise
             order by revision_no desc limit 1
          ) r on true
         where c.option_id = any($1::uuid[]) and c.archived_at is null
-        order by c.option_id, c.consequence_key\`,
+        order by c.option_id, c.consequence_key`,
       [optionIds],
     )
   );
@@ -501,16 +501,16 @@ export async function createDialogue(
       const dialogueId = idResult.rows[0]!.dialogue_id;
       await dialogueLock(connection, dialogueId);
       const node = await connection.query<{ id: string }>(
-        \`insert into dialogue_nodes (dialogue_id, quest_id, step_id, node_key, created_at)
-         values ($1, $2, $3, $4, now()) returning id\`,
+        `insert into dialogue_nodes (dialogue_id, quest_id, step_id, node_key, created_at)
+         values ($1, $2, $3, $4, now()) returning id`,
         [dialogueId, context.questId, input.stepId, input.nodeKey],
       );
       const revision = await connection.query<{ id: string; revision_no: number }>(
-        \`insert into dialogue_node_revisions
+        `insert into dialogue_node_revisions
            (node_id, revision_no, confidence, source_id, change_summary, created_by,
             is_current, created_at, speaker, npc_name, text, position)
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5::text, $6, $7, $8)
-         returning id, revision_no\`,
+         returning id, revision_no`,
         [node.rows[0]!.id, input.sourceId, input.changeSummary, createdBy, input.speaker, input.npcName, input.text, input.position],
       );
       return {
@@ -547,16 +547,16 @@ export async function createDialogueNode(
       if (!context.ok) return context;
       if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
       const node = await connection.query<{ id: string }>(
-        \`insert into dialogue_nodes (dialogue_id, quest_id, step_id, node_key, created_at)
-         values ($1, $2, $3, $4, now()) returning id\`,
+        `insert into dialogue_nodes (dialogue_id, quest_id, step_id, node_key, created_at)
+         values ($1, $2, $3, $4, now()) returning id`,
         [dialogueId, context.questId, input.stepId, input.nodeKey],
       );
       const revision = await connection.query<{ id: string }>(
-        \`insert into dialogue_node_revisions
+        `insert into dialogue_node_revisions
            (node_id, revision_no, confidence, source_id, change_summary, created_by,
             is_current, created_at, speaker, npc_name, text, position)
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5::text, $6, $7, $8)
-         returning id\`,
+         returning id`,
         [node.rows[0]!.id, input.sourceId, input.changeSummary, createdBy, input.speaker, input.npcName, input.text, input.position],
       );
       return {
@@ -593,11 +593,11 @@ export async function createDialogueNodeRevision(
         await connection.query("update dialogue_node_revisions set is_current = false where id = $1", [current.rows[0].id]);
       }
       const inserted = await connection.query<{ id: string }>(
-        \`insert into dialogue_node_revisions
+        `insert into dialogue_node_revisions
            (node_id, revision_no, confidence, source_id, change_summary, created_by,
             is_current, created_at, speaker, npc_name, text, position)
          values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6::text, $7, $8, $9)
-         returning id\`,
+         returning id`,
         [nodeId, next, input.sourceId, input.changeSummary, createdBy, input.speaker, input.npcName, input.text, input.position],
       );
       return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next } };
@@ -630,12 +630,12 @@ export async function createDialogueOption(
         [nodeId, input.optionKey],
       );
       const revision = await connection.query<{ id: string }>(
-        \`insert into dialogue_option_revisions
+        `insert into dialogue_option_revisions
            (option_id, revision_no, confidence, source_id, change_summary, created_by,
             is_current, created_at, text, position, next_node_id, requirement,
             is_recommended, recommendation_reason)
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5, $6, $7, $8::jsonb, false, null)
-         returning id\`,
+         returning id`,
         [option.rows[0]!.id, input.sourceId, input.changeSummary, createdBy, input.text, input.position, input.nextNodeId, input.requirement === null ? null : JSON.stringify(input.requirement)],
       );
       return {
@@ -663,11 +663,11 @@ export async function createDialogueOptionRevision(
     return await transaction(client, async (connection) => {
       await revisionLock(connection, "dialogue-option:" + optionId);
       const option = await connection.query<{ id: string; node_id: string; dialogue_id: string }>(
-        \`select o.id, o.node_id, n.dialogue_id
+        `select o.id, o.node_id, n.dialogue_id
            from dialogue_options o
            join dialogue_nodes n on n.id = o.node_id
           where o.id = $1 and o.archived_at is null and n.archived_at is null
-          for update of o\`,
+          for update of o`,
         [optionId],
       );
       const identity = option.rows[0];
@@ -678,7 +678,7 @@ export async function createDialogueOptionRevision(
       }
       if (input.isRecommended) {
         const supported = await connection.query<{ id: string }>(
-          \`select c.id
+          `select c.id
              from claims c
              join dialogue_option_revisions supporting
                on supporting.id = c.dialogue_option_revision_id
@@ -689,7 +689,7 @@ export async function createDialogueOptionRevision(
               and supporting.requirement is not distinct from $5::jsonb
               and c.confidence in ('verified_official', 'verified_multi')
               and exists (select 1 from claim_sources cs where cs.claim_id = c.id)
-            limit 1\`,
+            limit 1`,
           [optionId, input.text, input.position, input.nextNodeId, input.requirement === null ? null : JSON.stringify(input.requirement)],
         );
         if (supported.rows.length === 0) {
@@ -708,12 +708,12 @@ export async function createDialogueOptionRevision(
         await connection.query("update dialogue_option_revisions set is_current = false where id = $1", [current.rows[0].id]);
       }
       const inserted = await connection.query<{ id: string }>(
-        \`insert into dialogue_option_revisions
+        `insert into dialogue_option_revisions
            (option_id, revision_no, confidence, source_id, change_summary, created_by,
             is_current, created_at, text, position, next_node_id, requirement,
             is_recommended, recommendation_reason)
          values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6, $7, $8, $9::jsonb, $10, $11)
-         returning id\`,
+         returning id`,
         [optionId, next, input.sourceId, input.changeSummary, createdBy, input.text, input.position,
           input.nextNodeId, input.requirement === null ? null : JSON.stringify(input.requirement),
           input.isRecommended, input.isRecommended ? input.recommendationReason : null],
@@ -747,13 +747,13 @@ export async function createChoiceConsequence(
         [optionId, input.consequenceKey],
       );
       const revision = await connection.query<{ id: string }>(
-        \`insert into choice_consequence_revisions
+        `insert into choice_consequence_revisions
            (choice_consequence_id, revision_no, confidence, source_id, change_summary, created_by,
             is_current, created_at, consequence_type, target_quest_revision_id,
             target_step_revision_id, target_item_revision_id, params, description, is_positive)
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5::consequence_type,
                  $6, $7, $8, $9::jsonb, $10, $11)
-         returning id\`,
+         returning id`,
         [consequence.rows[0]!.id, input.sourceId, input.changeSummary, createdBy,
           input.consequenceType, input.targetQuestRevisionId, input.targetStepRevisionId,
           input.targetItemRevisionId, JSON.stringify(input.params), input.description, input.isPositive],
@@ -795,13 +795,13 @@ export async function createChoiceConsequenceRevision(
         await connection.query("update choice_consequence_revisions set is_current = false where id = $1", [current.rows[0].id]);
       }
       const inserted = await connection.query<{ id: string }>(
-        \`insert into choice_consequence_revisions
+        `insert into choice_consequence_revisions
            (choice_consequence_id, revision_no, confidence, source_id, change_summary, created_by,
             is_current, created_at, consequence_type, target_quest_revision_id,
             target_step_revision_id, target_item_revision_id, params, description, is_positive)
          values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6::consequence_type,
                  $7, $8, $9, $10::jsonb, $11, $12)
-         returning id\`,
+         returning id`,
         [consequenceId, next, input.sourceId, input.changeSummary, createdBy,
           input.consequenceType, input.targetQuestRevisionId, input.targetStepRevisionId,
           input.targetItemRevisionId, JSON.stringify(input.params), input.description, input.isPositive],
