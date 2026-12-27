@@ -731,6 +731,9 @@ export async function createChoiceConsequence(
   input: ChoiceConsequenceCreateInput,
   createdBy: string | null = null,
 ): Promise<DialogueMutationResult<ChoiceConsequenceCreatedRecord>> {
+  const targets = [input.targetQuestRevisionId, input.targetStepRevisionId, input.targetItemRevisionId]
+    .filter((value) => value !== null);
+  if (targets.length > 1) return { ok: false, error: "invalid_reference" };
   try {
     return await transaction(client, async (connection) => {
       const option = await connection.query<{ id: string }>(
