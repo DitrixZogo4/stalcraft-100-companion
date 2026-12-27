@@ -40,14 +40,14 @@ export async function GET(
         attempts: run.attempts,
         preview: run.preview,
         application: run.application,
-        error: run.status === "failed"
-          ? { code: run.errorCode, message: run.errorMessage }
-          : null,
+        error: run.status === "failed" ? { code: run.errorCode, message: run.errorMessage } : null,
       },
       200,
     );
   } catch {
-    console.error(JSON.stringify({ service: "stalcraft-web", event: "item_import_run_read_error" }));
+    console.error(
+      JSON.stringify({ service: "stalcraft-web", event: "item_import_run_read_error" }),
+    );
     return importsErrorResponse(500, "internal");
   }
 }

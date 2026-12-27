@@ -115,10 +115,12 @@ export default async function HomePage() {
           <button type="submit">Выйти</button>
         </form>
       </section>
-          <section className="panel">
+      <section className="panel">
         <h2>Каталог предметов EXBO</h2>
         <p>Проверка официального датасета и предварительный просмотр без сохранения данных.</p>
-        <p><a href="/items">Открыть проверку предметов →</a></p>
+        <p>
+          <a href="/items">Открыть проверку предметов →</a>
+        </p>
       </section>
     </main>
   );

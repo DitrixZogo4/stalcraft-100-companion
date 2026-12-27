@@ -994,14 +994,15 @@ describe("sources registry API over HTTP (Next.js 16 + PostgreSQL 18)", () => {
 
   it("protects the EXBO item source from activation or mutation through the generic registry", async () => {
     const headers = ownerHeaders();
-    const before = await apiRequest(
-      "/api/sources?search=stalzone_item_database_github",
-      { headers },
-    );
+    const before = await apiRequest("/api/sources?search=stalzone_item_database_github", {
+      headers,
+    });
     expect(before.response.status).toBe(200);
     const listed = asRecord(before.body);
     const items = Array.isArray(listed.items) ? listed.items : [];
-    const source = items.map(asRecord).find((item) => item.code === "stalzone_item_database_github");
+    const source = items
+      .map(asRecord)
+      .find((item) => item.code === "stalzone_item_database_github");
     expect(source).toMatchObject({
       code: "stalzone_item_database_github",
       isActive: false,

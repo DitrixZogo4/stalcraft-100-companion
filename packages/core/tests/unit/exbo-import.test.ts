@@ -81,9 +81,7 @@ function source(overrides: Partial<ExboItemSourceRecord> = {}): ExboItemSourceRe
   };
 }
 
-function makeTransport(
-  overrides: Partial<ExboItemImportTransport> = {},
-): ExboItemImportTransport {
+function makeTransport(overrides: Partial<ExboItemImportTransport> = {}): ExboItemImportTransport {
   return {
     fetchCommitMetadata: vi.fn(async () => ({
       finalUrl: EXBO_ITEM_COMMIT_API_URL,
@@ -128,7 +126,6 @@ describe("EXBO item import preview (T-206)", () => {
       expect.objectContaining({ rateLimitPerMinute: 1 }),
     );
   });
-
 
   it("applies the exact preview into immutable source-linked revisions in one transaction", async () => {
     const fetcher = makeTransport();
@@ -201,7 +198,9 @@ describe("EXBO item import preview (T-206)", () => {
     );
     expect(revisionInsert).toHaveLength(1);
     const [sql, values] = [revisionInsert[0]!.sql, revisionInsert[0]!.values];
-    expect(sql).toContain("external_id, realm, category, source_path, upstream_commit_sha, source_payload");
+    expect(sql).toContain(
+      "external_id, realm, category, source_path, upstream_commit_sha, source_payload",
+    );
     expect(values).toEqual(
       expect.arrayContaining([
         "AbC90",
@@ -294,20 +293,22 @@ describe("EXBO item import preview (T-206)", () => {
         }
         if (sql.includes("source_payload IS NOT DISTINCT FROM")) {
           return {
-            rows: [{
-              id: "0199f0a0-0000-7000-8000-000000000201",
-              revision_no: 3,
-              source_id: source().id,
-              name: "Older EXBO revision",
-              item_type: "weapon",
-              icon_object_key: null,
-              description: null,
-              external_id: "AbC90",
-              realm: "global",
-              category: "weapon/assault_rifle",
-              source_path: "global/items/weapon/assault_rifle/AbC90.json",
-              source_payload_matches: false,
-            }],
+            rows: [
+              {
+                id: "0199f0a0-0000-7000-8000-000000000201",
+                revision_no: 3,
+                source_id: source().id,
+                name: "Older EXBO revision",
+                item_type: "weapon",
+                icon_object_key: null,
+                description: null,
+                external_id: "AbC90",
+                realm: "global",
+                category: "weapon/assault_rifle",
+                source_path: "global/items/weapon/assault_rifle/AbC90.json",
+                source_payload_matches: false,
+              },
+            ],
             rowCount: 1,
           };
         }
@@ -357,7 +358,9 @@ describe("EXBO item import preview (T-206)", () => {
       archiveSha256: "a".repeat(64),
     };
 
-    await expect(applyExboItemDatabase(client, changedPreview, storage, fetcher)).rejects.toMatchObject({
+    await expect(
+      applyExboItemDatabase(client, changedPreview, storage, fetcher),
+    ).rejects.toMatchObject({
       name: "ExboItemImportError",
       code: "archive_changed",
     });
@@ -375,9 +378,9 @@ describe("EXBO item import preview (T-206)", () => {
     await expect(
       previewExboItemSource(source({ url: "https://example.invalid/" }), makeTransport()),
     ).rejects.toMatchObject({ code: "source_url_mismatch" });
-    await expect(
-      previewExboItemSource(source({ tier: 1 }), makeTransport()),
-    ).rejects.toMatchObject({ code: "source_not_official" });
+    await expect(previewExboItemSource(source({ tier: 1 }), makeTransport())).rejects.toMatchObject(
+      { code: "source_not_official" },
+    );
   });
 
   it("rejects a redirected commit endpoint outside api.github.com", async () => {
@@ -410,7 +413,8 @@ describe("EXBO item import preview (T-206)", () => {
     const body = Readable.from([archiveBuffer()]);
     const fetcher = makeTransport({
       fetchArchive: vi.fn(async () => ({
-        finalUrl: "https://evil.invalid/EXBO-Studio/stalzone-database.tar.gz/516f784d1ddc3e69b3d7311424383a32751b914d",
+        finalUrl:
+          "https://evil.invalid/EXBO-Studio/stalzone-database.tar.gz/516f784d1ddc3e69b3d7311424383a32751b914d",
         status: 200,
         body,
       })),

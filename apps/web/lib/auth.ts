@@ -85,9 +85,7 @@ export async function validateOwnerSessionToken(
     return null;
   }
 
-  const accounts = await getDb().pool.query<{ id: string }>(
-    "select id from accounts limit 2",
-  );
+  const accounts = await getDb().pool.query<{ id: string }>("select id from accounts limit 2");
   if (accounts.rows.length !== 1 || accounts.rows[0]?.id !== session.account.id) {
     return null;
   }

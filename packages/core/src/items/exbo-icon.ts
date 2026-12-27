@@ -145,18 +145,18 @@ export function parseExboItemIcon(sourcePath: string, bytes: Buffer): ExboItemIc
 
   const fileName = segments.at(-1) ?? "";
   const id = fileName.slice(0, -".png".length);
-  if (
-    id.length === 0 ||
-    Buffer.byteLength(id, "utf8") > 128 ||
-    /[\u0000-\u001f\u007f]/.test(id)
-  ) {
+  if (id.length === 0 || Buffer.byteLength(id, "utf8") > 128 || /[\u0000-\u001f\u007f]/.test(id)) {
     return fail("invalid_icon_path", "The icon path does not contain a valid opaque item ID.");
   }
   const categorySegments = segments.slice(2, -1);
   if (categorySegments.some((segment) => !/^[A-Za-z0-9_-]+$/.test(segment))) {
     return fail("invalid_icon_path", "The icon path contains an unsupported category segment.");
   }
-  if (!Buffer.isBuffer(bytes) || bytes.byteLength < 57 || bytes.byteLength > EXBO_ITEM_ICON_MAX_BYTES) {
+  if (
+    !Buffer.isBuffer(bytes) ||
+    bytes.byteLength < 57 ||
+    bytes.byteLength > EXBO_ITEM_ICON_MAX_BYTES
+  ) {
     return fail("invalid_icon", "The PNG icon is incomplete or exceeds the configured byte limit.");
   }
   if (!bytes.subarray(0, 8).equals(PNG_SIGNATURE)) {
@@ -223,7 +223,10 @@ export function parseExboItemIcon(sourcePath: string, bytes: Buffer): ExboItemIc
         bytes[dataStart + 11] !== 0 ||
         (bytes[dataStart + 12] !== 0 && bytes[dataStart + 12] !== 1)
       ) {
-        return fail("invalid_png_dimensions", "The PNG header contains unsupported dimensions or image parameters.");
+        return fail(
+          "invalid_png_dimensions",
+          "The PNG header contains unsupported dimensions or image parameters.",
+        );
       }
       sawHeader = true;
     } else if (chunkType === "IHDR") {
@@ -253,7 +256,10 @@ export function parseExboItemIcon(sourcePath: string, bytes: Buffer): ExboItemIc
         return fail("invalid_png_image_data", "PNG IDAT chunks must be consecutive.");
       }
       if (colorType === 3 && !sawPalette) {
-        return fail("invalid_png_palette", "An indexed PNG icon is missing its palette before image data.");
+        return fail(
+          "invalid_png_palette",
+          "An indexed PNG icon is missing its palette before image data.",
+        );
       }
       imageDataChunks.push(bytes.subarray(dataStart, crcOffset));
       sawImageData = true;
@@ -277,7 +283,10 @@ export function parseExboItemIcon(sourcePath: string, bytes: Buffer): ExboItemIc
   }
 
   if (!sawHeader || !sawImageData || !sawImageEnd) {
-    return fail("invalid_png_end", "The PNG icon is missing required image data or its final IEND chunk.");
+    return fail(
+      "invalid_png_end",
+      "The PNG icon is missing required image data or its final IEND chunk.",
+    );
   }
   if (!hasValidImageData(imageDataChunks, width, height, bitDepth, colorType, interlace)) {
     return fail(

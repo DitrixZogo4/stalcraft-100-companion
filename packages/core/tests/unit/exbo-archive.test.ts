@@ -1,7 +1,10 @@
 import { deflateSync, gzipSync } from "node:zlib";
 import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
-import { EXBO_ARCHIVE_MAX_EXPANDED_BYTES, scanExboItemTarGz } from "../../src/items/exbo-archive.ts";
+import {
+  EXBO_ARCHIVE_MAX_EXPANDED_BYTES,
+  scanExboItemTarGz,
+} from "../../src/items/exbo-archive.ts";
 
 function octal(value: number, width: number): Buffer {
   return Buffer.from(value.toString(8).padStart(width - 1, "0") + "\0", "ascii");
@@ -100,7 +103,10 @@ function validItem(id = "AbC90"): Record<string, unknown> {
   };
 }
 
-async function scan2(entries: readonly Buffer[], options: Parameters<typeof scanExboItemTarGz>[1] = {}) {
+async function scan2(
+  entries: readonly Buffer[],
+  options: Parameters<typeof scanExboItemTarGz>[1] = {},
+) {
   const archive = makeTarGz(entries);
   return scanExboItemTarGz(Readable.from([archive]), options);
 }
@@ -110,8 +116,14 @@ describe("EXBO item TAR.GZ archive scanner (T-206)", () => {
     const collected: string[] = [];
     const result = await scan2(
       [
-        tarEntry("stalzone-database/global/items/weapon/assault_rifle/AbC90.json", JSON.stringify(validItem())),
-        tarEntry("stalzone-database/ru/items/weapon/assault_rifle/ru01.json", JSON.stringify(validItem("ru01"))),
+        tarEntry(
+          "stalzone-database/global/items/weapon/assault_rifle/AbC90.json",
+          JSON.stringify(validItem()),
+        ),
+        tarEntry(
+          "stalzone-database/ru/items/weapon/assault_rifle/ru01.json",
+          JSON.stringify(validItem("ru01")),
+        ),
         tarEntry("stalzone-database/README.md", "not an item"),
       ],
       { onItem: (item) => collected.push(item.slug) },
@@ -129,7 +141,6 @@ describe("EXBO item TAR.GZ archive scanner (T-206)", () => {
     expect(result.expandedBytes).toBeGreaterThan(0);
   });
 
-
   it("scans only structurally valid PNG icons and provides backpressure to the caller", async () => {
     const collected: string[] = [];
     const result = await scan2(
@@ -138,10 +149,7 @@ describe("EXBO item TAR.GZ archive scanner (T-206)", () => {
           "stalzone-database/global/items/weapon/assault_rifle/AbC90.json",
           JSON.stringify(validItem()),
         ),
-        tarEntry(
-          "stalzone-database/global/icons/weapon/assault_rifle/AbC90.png",
-          validPng(),
-        ),
+        tarEntry("stalzone-database/global/icons/weapon/assault_rifle/AbC90.png", validPng()),
       ],
       { onIcon: (icon) => collected.push(icon.sourcePath) },
     );
@@ -262,8 +270,6 @@ describe("EXBO item TAR.GZ archive scanner (T-206)", () => {
     );
     corrupt[0] = 0x58;
     await expect(scan2([corrupt])).rejects.toMatchObject({ code: "invalid_tar_checksum" });
-    await expect(
-      scanExboItemTarGz(Readable.from([Buffer.from("not gzip")])),
-    ).rejects.toBeDefined();
+    await expect(scanExboItemTarGz(Readable.from([Buffer.from("not gzip")]))).rejects.toBeDefined();
   });
 });

@@ -146,7 +146,11 @@ function parseCommitMetadata(body: Buffer): {
       error,
     );
   }
-  if (!isPlainObject(parsed) || typeof parsed.sha !== "string" || !/^[a-f0-9]{40}$/i.test(parsed.sha)) {
+  if (
+    !isPlainObject(parsed) ||
+    typeof parsed.sha !== "string" ||
+    !/^[a-f0-9]{40}$/i.test(parsed.sha)
+  ) {
     throw new ExboItemImportError(
       "upstream_metadata_invalid",
       "GitHub commit metadata did not contain a valid 40-character commit SHA.",
@@ -156,7 +160,9 @@ function parseCommitMetadata(body: Buffer): {
   const author = commit && isPlainObject(commit.author) ? commit.author : null;
   const rawDate = asString(author?.date);
   const committedAt =
-    rawDate !== null && Number.isFinite(Date.parse(rawDate)) ? new Date(rawDate).toISOString() : null;
+    rawDate !== null && Number.isFinite(Date.parse(rawDate))
+      ? new Date(rawDate).toISOString()
+      : null;
   return { sha: parsed.sha.toLowerCase(), committedAt };
 }
 
@@ -192,10 +198,7 @@ function assertTrustedFinalUrl(
   }
 }
 
-function assertTrustedArchiveResponse(
-  response: ExboItemArchiveResponse,
-  commitSha: string,
-): void {
+function assertTrustedArchiveResponse(response: ExboItemArchiveResponse, commitSha: string): void {
   try {
     assertTrustedFinalUrl(
       response.finalUrl,
@@ -210,7 +213,10 @@ function assertTrustedArchiveResponse(
 
 function validateSource(source: ExboItemSourceRecord): ReturnType<typeof parseFetchConfig> {
   if (source.code !== EXBO_ITEM_SOURCE_CODE) {
-    throw new ExboItemImportError("source_not_found", "The EXBO item source registry entry is missing.");
+    throw new ExboItemImportError(
+      "source_not_found",
+      "The EXBO item source registry entry is missing.",
+    );
   }
   if (source.is_active) {
     throw new ExboItemImportError(
@@ -389,7 +395,10 @@ export async function applyExboItemDatabase(
   );
   const source = sourceResult.rows[0];
   if (!source) {
-    throw new ExboItemImportError("source_not_found", "The EXBO item source registry entry is missing.");
+    throw new ExboItemImportError(
+      "source_not_found",
+      "The EXBO item source registry entry is missing.",
+    );
   }
   validateSource(source);
 
@@ -527,10 +536,7 @@ export async function applyExboItemDatabase(
       const itemResult = await connection.query<{
         id: string;
         archived_at: Date | string | null;
-      }>(
-        `select id, archived_at from items where id = $1 for update`,
-        [itemId],
-      );
+      }>(`select id, archived_at from items where id = $1 for update`, [itemId]);
       const itemRow = itemResult.rows[0];
       if (!itemRow) {
         throw new Error("An imported item identity could not be locked.");
@@ -613,10 +619,9 @@ export async function applyExboItemDatabase(
       if (current) {
         nextRevisionNo = Number(current.revision_no) + 1;
         // The database trigger permits only the is_current flag to change.
-        await connection.query(
-          `update item_revisions set is_current = false where id = $1`,
-          [current.id],
-        );
+        await connection.query(`update item_revisions set is_current = false where id = $1`, [
+          current.id,
+        ]);
       } else {
         nextRevisionNo = Number(historyResult.rows[0]?.max_revision_no ?? 0) + 1;
       }

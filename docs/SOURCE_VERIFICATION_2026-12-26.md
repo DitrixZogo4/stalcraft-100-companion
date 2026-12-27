@@ -5,6 +5,7 @@
 T-206 начата. Идентичность ключевых официальных ресурсов и базовые условия их использования подтверждены по первичным страницам EXBO/Steam. Подтверждённый предметный датасет зарегистрирован в БД неактивно; importer ещё не реализован. Это не означает разрешение на автоматический сбор или повторное размещение игровых материалов.
 
 На этой итерации:
+
 - найден и подтверждён дополнительный S0-источник EXBO — stalzone-database на GitHub, с публичной Apache-2.0 license и официальным разрешением на GitHub API retrieval/embedding icons;
 - docs/SOURCES.md обновлён фактическим реестром кандидатов, tiers и текущих режимов использования;
 - единственный зарегистрированный источник — `stalzone_item_database_github`, добавленный миграцией `0022` в `sources` с `is_active=false`;
@@ -44,6 +45,7 @@ T-206 начата. Идентичность ключевых официальн
 ## Юридические и технические ограничения
 
 Проверенная глобальная лицензия EXBO Launcher указывает редакцию от 2025-10-15:
+
 - §3.2 разрешает производные работы через официальный STALCRAFT: X API при соблюдении API Rules;
 - §4.1.4–4.1.5 запрещают массовый разбор/получение данных в игре, автоматизированное использование игры и чрезмерную нагрузку;
 - §4.1.15 ограничивает копирование, распространение, публикацию и иное использование материалов сайта/ресурсов и объектов интеллектуальной собственности EXBO, кроме разрешённых случаев;
@@ -77,19 +79,16 @@ API Terms (проверены 2026-12-26) допускают платный до
 - Community wiki licensing policy: https://stalcraft.wiki.gg/ru/wiki/STALCRAFT_Wiki:Авторское_право
 - Example wiki page footer showing CC BY-SA 4.0: https://stalcraft.wiki.gg/ru/wiki/Ключи_от_сейфа_Чёрного_Рынка
 
-
 ## Runtime and source-registry safeguards added after initial verification
 
 The approved GitHub item database is still a manual Preview/Apply source, not a regular monitor target. To enforce that boundary:
+
 - the owner source registry reports `stalzone_item_database_github` as protected and rejects edits through `updateSource`;
 - PostgreSQL migration `0025_protect_exbo_item_source` rejects direct UPDATE attempts that enable the seed or change the reviewed GitHub endpoint, source type, tier, or bounded fetch policy (SQLSTATE `23514`);
 - the existing no-delete trigger prevents physical deletion;
 - Preview/Apply remain separate explicit tasks and use the pinned commit/archive digest. No `monitor_jobs`, source snapshots, or scheduler entry is introduced by this migration.
 
 The database now expects **26 migrations / 71 tables**. This additional protection does not constitute production API approval and does not authorize scrapers for other EXBO/community surfaces.
-
-
-
 
 ## Проверка фактического upstream tree (commit 516f784d)
 
@@ -110,7 +109,6 @@ GitHub's current [Actions limits documentation](https://docs.github.com/en/actio
 ## Конкурентный доступ к ревизиям
 
 В дополнительном статическом ревью обнаружен риск несовместимого порядка блокировок: общий `createRevision` сериализует изменения через `pg_advisory_xact_lock(hashtext('stalcraft.revision'), hashtext('item:<itemId>'))`, тогда как EXBO Apply сначала блокировал строки предмета/ревизии. Apply теперь сначала разрешает ID без row lock, затем берёт тот же advisory transaction lock и только после него выполняет `SELECT ... FOR UPDATE` предмета и ревизий. Это единый порядок сериализации со всеми остальными writers item revisions. Unit regression assertions проверяют SQL lock key и порядок операций; тест ещё требует реального запуска CI.
-
 
 ## S3 bucket provisioning для локального Compose
 

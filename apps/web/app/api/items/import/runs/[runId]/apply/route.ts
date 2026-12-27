@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
-import {
-  failItemImportApply,
-  ItemImportRunError,
-  requestItemImportApply,
-} from "@stalcraft/core";
+import { failItemImportApply, ItemImportRunError, requestItemImportApply } from "@stalcraft/core";
 import { getDb } from "@/lib/auth";
 import {
   importsErrorResponse,
@@ -53,7 +49,9 @@ export async function POST(
     if (error instanceof ItemImportRunError) {
       return importsErrorResponse(409, "preview_not_ready");
     }
-    console.error(JSON.stringify({ service: "stalcraft-web", event: "item_import_apply_reserve_error" }));
+    console.error(
+      JSON.stringify({ service: "stalcraft-web", event: "item_import_apply_reserve_error" }),
+    );
     return importsErrorResponse(500, "internal");
   }
 

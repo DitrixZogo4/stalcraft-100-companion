@@ -1,11 +1,7 @@
 import { createHash } from "node:crypto";
 import { Transform, type Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
-import {
-  EXBO_ITEM_MAX_JSON_BYTES,
-  parseExboItemFile,
-  type ExboItemRecord,
-} from "./exbo.ts";
+import { EXBO_ITEM_MAX_JSON_BYTES, parseExboItemFile, type ExboItemRecord } from "./exbo.ts";
 import { parseExboItemIcon, type ExboItemIconRecord } from "./exbo-icon.ts";
 
 export const EXBO_ARCHIVE_MAX_COMPRESSED_BYTES = 400 * 1024 * 1024;
@@ -206,7 +202,11 @@ class AsyncByteReader {
   }
 
   async readExactly(length: number): Promise<Buffer | null> {
-    if (!Number.isSafeInteger(length) || length < 0 || length > EXBO_ARCHIVE_MAX_SINGLE_ENTRY_READ_BYTES) {
+    if (
+      !Number.isSafeInteger(length) ||
+      length < 0 ||
+      length > EXBO_ARCHIVE_MAX_SINGLE_ENTRY_READ_BYTES
+    ) {
       throw archiveError("invalid_tar_read", "A TAR field requested an invalid read length.");
     }
     if (length === 0) {
@@ -267,8 +267,7 @@ class AsyncByteReader {
 
 function isItemJsonPath(path: string): boolean {
   return (
-    (path.startsWith("global/items/") || path.startsWith("ru/items/")) &&
-    path.endsWith(".json")
+    (path.startsWith("global/items/") || path.startsWith("ru/items/")) && path.endsWith(".json")
   );
 }
 
@@ -277,7 +276,9 @@ function isVariantItemJson(path: string): boolean {
 }
 
 function isIconPngPath(path: string): boolean {
-  return (path.startsWith("global/icons/") || path.startsWith("ru/icons/")) && path.endsWith(".png");
+  return (
+    (path.startsWith("global/icons/") || path.startsWith("ru/icons/")) && path.endsWith(".png")
+  );
 }
 
 function isRegularFile(typeFlag: string): boolean {
@@ -316,23 +317,47 @@ export async function scanExboItemTarGz(
       "maxExpandedBytes must be between 512 bytes and the supported archive expansion limit.",
     );
   }
-  if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > EXBO_ARCHIVE_MAX_ENTRIES) {
+  if (
+    !Number.isSafeInteger(maxEntries) ||
+    maxEntries < 1 ||
+    maxEntries > EXBO_ARCHIVE_MAX_ENTRIES
+  ) {
     throw archiveError("invalid_scan_options", "maxEntries is outside its supported range.");
   }
-  if (!Number.isSafeInteger(maxItemFiles) || maxItemFiles < 1 || maxItemFiles > EXBO_ARCHIVE_MAX_ITEM_FILES) {
+  if (
+    !Number.isSafeInteger(maxItemFiles) ||
+    maxItemFiles < 1 ||
+    maxItemFiles > EXBO_ARCHIVE_MAX_ITEM_FILES
+  ) {
     throw archiveError("invalid_scan_options", "maxItemFiles is outside its supported range.");
   }
-  if (!Number.isSafeInteger(maxItemBytes) || maxItemBytes < 1 || maxItemBytes > EXBO_ARCHIVE_MAX_ITEM_BYTES) {
+  if (
+    !Number.isSafeInteger(maxItemBytes) ||
+    maxItemBytes < 1 ||
+    maxItemBytes > EXBO_ARCHIVE_MAX_ITEM_BYTES
+  ) {
     throw archiveError("invalid_scan_options", "maxItemBytes is outside its supported range.");
   }
 
-  if (!Number.isSafeInteger(maxIconFiles) || maxIconFiles < 1 || maxIconFiles > EXBO_ARCHIVE_MAX_ICON_FILES) {
+  if (
+    !Number.isSafeInteger(maxIconFiles) ||
+    maxIconFiles < 1 ||
+    maxIconFiles > EXBO_ARCHIVE_MAX_ICON_FILES
+  ) {
     throw archiveError("invalid_scan_options", "maxIconFiles is outside its supported range.");
   }
-  if (!Number.isSafeInteger(maxIconBytes) || maxIconBytes < 33 || maxIconBytes > EXBO_ARCHIVE_MAX_ICON_BYTES) {
+  if (
+    !Number.isSafeInteger(maxIconBytes) ||
+    maxIconBytes < 33 ||
+    maxIconBytes > EXBO_ARCHIVE_MAX_ICON_BYTES
+  ) {
     throw archiveError("invalid_scan_options", "maxIconBytes is outside its supported range.");
   }
-  if (!Number.isSafeInteger(maxIconTotalBytes) || maxIconTotalBytes < 1 || maxIconTotalBytes > EXBO_ARCHIVE_MAX_ICON_TOTAL_BYTES) {
+  if (
+    !Number.isSafeInteger(maxIconTotalBytes) ||
+    maxIconTotalBytes < 1 ||
+    maxIconTotalBytes > EXBO_ARCHIVE_MAX_ICON_TOTAL_BYTES
+  ) {
     throw archiveError("invalid_scan_options", "maxIconTotalBytes is outside its supported range.");
   }
 
@@ -446,13 +471,19 @@ export async function scanExboItemTarGz(
       } else if (isItemJsonPath(normalizedPath)) {
         itemFiles += 1;
         if (itemFiles > maxItemFiles) {
-          throw archiveError("archive_item_file_limit", "The archive contains too many item JSON files.");
+          throw archiveError(
+            "archive_item_file_limit",
+            "The archive contains too many item JSON files.",
+          );
         }
         if (!isRegularFile(typeFlag)) {
           throw archiveError("invalid_item_file_type", "An item JSON path is not a regular file.");
         }
         if (seenPaths.has(normalizedPath)) {
-          throw archiveError("duplicate_item_path", "The archive contains duplicate item JSON paths.");
+          throw archiveError(
+            "duplicate_item_path",
+            "The archive contains duplicate item JSON paths.",
+          );
         }
         seenPaths.add(normalizedPath);
         if (entrySize > EXBO_ITEM_MAX_JSON_BYTES) {
@@ -468,11 +499,17 @@ export async function scanExboItemTarGz(
         } else {
           itemBytes += entrySize;
           if (itemBytes > maxItemBytes) {
-            throw archiveError("archive_item_bytes_limit", "The archive exceeds the selected item JSON byte limit.");
+            throw archiveError(
+              "archive_item_bytes_limit",
+              "The archive exceeds the selected item JSON byte limit.",
+            );
           }
           const body = await reader.readExactly(entrySize);
           if (!body) {
-            throw archiveError("truncated_tar", "An item JSON file has an empty or truncated body.");
+            throw archiveError(
+              "truncated_tar",
+              "An item JSON file has an empty or truncated body.",
+            );
           }
           const parsed = parseExboItemFile(normalizedPath, body.toString("utf8"));
           if (parsed.kind === "item") {
@@ -482,7 +519,8 @@ export async function scanExboItemTarGz(
                 issues.push({
                   path: normalizedPath,
                   code: "duplicate_item_slug",
-                  message: "The archive contains multiple JSON files with the same realm and item ID.",
+                  message:
+                    "The archive contains multiple JSON files with the same realm and item ID.",
                 });
               }
             } else {
@@ -521,7 +559,10 @@ export async function scanExboItemTarGz(
       } else if (isIconPngPath(normalizedPath)) {
         iconFiles += 1;
         if (iconFiles > maxIconFiles) {
-          throw archiveError("archive_icon_file_limit", "The archive contains too many PNG icon files.");
+          throw archiveError(
+            "archive_icon_file_limit",
+            "The archive contains too many PNG icon files.",
+          );
         }
         if (!isRegularFile(typeFlag)) {
           throw archiveError("invalid_icon_file_type", "An icon PNG path is not a regular file.");
@@ -533,13 +574,20 @@ export async function scanExboItemTarGz(
         if (entrySize > maxIconBytes) {
           invalidIcons += 1;
           if (issues.length < sampleLimit) {
-            issues.push({ path: normalizedPath, code: "icon_too_large", message: "The PNG icon exceeds the configured per-file size limit." });
+            issues.push({
+              path: normalizedPath,
+              code: "icon_too_large",
+              message: "The PNG icon exceeds the configured per-file size limit.",
+            });
           }
           await reader.skip(entrySize);
         } else {
           iconBytes += entrySize;
           if (iconBytes > maxIconTotalBytes) {
-            throw archiveError("archive_icon_bytes_limit", "The archive exceeds the selected icon byte limit.");
+            throw archiveError(
+              "archive_icon_bytes_limit",
+              "The archive exceeds the selected icon byte limit.",
+            );
           }
           const body = await reader.readExactly(entrySize);
           if (!body) {
@@ -565,7 +613,13 @@ export async function scanExboItemTarGz(
       } else {
         await reader.skip(entrySize);
       }
-      if (!isItemJsonPath(normalizedPath) && !isVariantItemJson(normalizedPath) && !isIconPngPath(normalizedPath) && entrySize > 0 && normalizedPath.length > 0) {
+      if (
+        !isItemJsonPath(normalizedPath) &&
+        !isVariantItemJson(normalizedPath) &&
+        !isIconPngPath(normalizedPath) &&
+        entrySize > 0 &&
+        normalizedPath.length > 0
+      ) {
         const padding = (512 - (entrySize % 512)) % 512;
         if (padding > 0) {
           await reader.skip(padding);

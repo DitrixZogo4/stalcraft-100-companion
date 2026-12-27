@@ -37,7 +37,9 @@ function isRetryableApplyError(error: unknown): boolean {
     return error.transient;
   }
   if (error instanceof S3StorageError) {
-    return error.status === null || error.status === 408 || error.status === 429 || error.status >= 500;
+    return (
+      error.status === null || error.status === 408 || error.status === 429 || error.status >= 500
+    );
   }
   const code =
     typeof error === "object" && error !== null && "code" in error

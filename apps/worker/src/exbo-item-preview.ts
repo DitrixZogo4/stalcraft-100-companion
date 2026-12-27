@@ -51,7 +51,7 @@ function safeErrorCode(error: unknown): string {
     "code" in error &&
     typeof (error as { readonly code?: unknown }).code === "string"
   ) {
-    return ((error as { readonly code: string }).code).slice(0, 64);
+    return (error as { readonly code: string }).code.slice(0, 64);
   }
   return "preview_failed";
 }

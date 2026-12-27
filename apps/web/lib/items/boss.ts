@@ -11,7 +11,7 @@ export const EXBO_ITEM_PREVIEW_QUEUE_OPTIONS = {
   expireInSeconds: 1800,
   deleteAfterSeconds: 7 * 24 * 60 * 60,
 };
- 
+
 export const EXBO_ITEM_APPLY_QUEUE = "exbo_item_apply";
 export const EXBO_ITEM_APPLY_QUEUE_OPTIONS = {
   retryLimit: 2,
@@ -21,7 +21,6 @@ export const EXBO_ITEM_APPLY_QUEUE_OPTIONS = {
   expireInSeconds: 1800,
   deleteAfterSeconds: 7 * 24 * 60 * 60,
 };
-
 
 type ItemImportGlobal = typeof globalThis & {
   __stalcraftWebItemImportBoss?: Promise<PgBoss>;

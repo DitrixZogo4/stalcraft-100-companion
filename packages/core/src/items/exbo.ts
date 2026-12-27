@@ -96,9 +96,7 @@ function resolveItemType(category: string): ExboItemType {
     : "other";
 }
 
-function parseSourcePath(
-  sourcePath: string,
-):
+function parseSourcePath(sourcePath: string):
   | {
       readonly kind: "valid";
       readonly realm: ExboItemRealm;
@@ -148,11 +146,7 @@ function parseSourcePath(
 
   const fileName = segments.at(-1) ?? "";
   const id = fileName.slice(0, -".json".length);
-  if (
-    id.length === 0 ||
-    Buffer.byteLength(id, "utf8") > 128 ||
-    /[\u0000-\u001f\u007f]/.test(id)
-  ) {
+  if (id.length === 0 || Buffer.byteLength(id, "utf8") > 128 || /[\u0000-\u001f\u007f]/.test(id)) {
     return {
       kind: "error",
       result: fail("invalid_path", "The source path does not contain a valid opaque item ID."),

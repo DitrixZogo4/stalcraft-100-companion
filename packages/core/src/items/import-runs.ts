@@ -18,7 +18,6 @@ export interface ItemImportApplyRecord {
   readonly errorMessage: string | null;
 }
 
-
 export interface ItemImportRunRecord {
   readonly id: string;
   readonly sourceId: string;
@@ -72,13 +71,18 @@ function mapApplication(preview: Record<string, unknown> | null): ItemImportAppl
   }
   const value = raw as Record<string, unknown>;
   if (
-    (value.status !== "queued" && value.status !== "running" && value.status !== "succeeded" && value.status !== "failed") ||
+    (value.status !== "queued" &&
+      value.status !== "running" &&
+      value.status !== "succeeded" &&
+      value.status !== "failed") ||
     typeof value.queueJobId !== "string"
   ) {
     return null;
   }
   const asCount = (candidate: unknown): number =>
-    typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0 ? candidate : 0;
+    typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0
+      ? candidate
+      : 0;
   return {
     status: value.status,
     queueJobId: value.queueJobId,
@@ -212,7 +216,10 @@ export async function completeItemImportRun(
     [runId, JSON.stringify(preview)],
   );
   if (result.rowCount !== 1) {
-    throw new ItemImportRunError("invalid_transition", "The item import run could not be completed.");
+    throw new ItemImportRunError(
+      "invalid_transition",
+      "The item import run could not be completed.",
+    );
   }
 }
 
@@ -234,7 +241,10 @@ export async function requeueItemImportRun(
     [runId, attempt],
   );
   if (result.rowCount !== 1) {
-    throw new ItemImportRunError("invalid_transition", "The item import run could not be requeued.");
+    throw new ItemImportRunError(
+      "invalid_transition",
+      "The item import run could not be requeued.",
+    );
   }
 }
 
@@ -257,7 +267,10 @@ export async function failItemImportRun(
     [runId, attempt, errorCode.slice(0, 64), errorMessage.slice(0, 500)],
   );
   if (result.rowCount !== 1) {
-    throw new ItemImportRunError("invalid_transition", "The item import run could not be marked failed.");
+    throw new ItemImportRunError(
+      "invalid_transition",
+      "The item import run could not be marked failed.",
+    );
   }
 }
 
@@ -348,7 +361,10 @@ export async function markItemImportApplyRunning(
     [runId, queueJobId, JSON.stringify(application)],
   );
   if (result.rowCount !== 1) {
-    throw new ItemImportRunError("invalid_transition", "The item import Apply operation is not queued.");
+    throw new ItemImportRunError(
+      "invalid_transition",
+      "The item import Apply operation is not queued.",
+    );
   }
 }
 
@@ -385,7 +401,10 @@ export async function completeItemImportApply(
     [runId, queueJobId, JSON.stringify(application)],
   );
   if (result.rowCount !== 1) {
-    throw new ItemImportRunError("invalid_transition", "The item import Apply operation could not be completed.");
+    throw new ItemImportRunError(
+      "invalid_transition",
+      "The item import Apply operation could not be completed.",
+    );
   }
 }
 
@@ -419,6 +438,9 @@ export async function failItemImportApply(
     [runId, queueJobId, JSON.stringify(application)],
   );
   if (result.rowCount !== 1) {
-    throw new ItemImportRunError("invalid_transition", "The item import Apply operation could not be marked failed.");
+    throw new ItemImportRunError(
+      "invalid_transition",
+      "The item import Apply operation could not be marked failed.",
+    );
   }
 }

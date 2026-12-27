@@ -228,9 +228,9 @@ describe("EXBO item file parser (T-206)", () => {
   });
 
   it("rejects invalid JSON and oversized files without echoing file content", () => {
-    expect(
-      parseExboItemFile("global/items/weapon/assault_rifle/AbC90.json", "{secret").kind,
-    ).toBe("error");
+    expect(parseExboItemFile("global/items/weapon/assault_rifle/AbC90.json", "{secret").kind).toBe(
+      "error",
+    );
     const oversized = " ".repeat(EXBO_ITEM_MAX_JSON_BYTES + 1);
     expect(
       parseExboItemFile("global/items/weapon/assault_rifle/AbC90.json", oversized),

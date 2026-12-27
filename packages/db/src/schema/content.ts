@@ -111,10 +111,7 @@ export const itemRevisions = pgTable(
     sourcePayload: jsonb("source_payload"),
   },
   (t) => [
-    check(
-      "item_revisions_realm_chk",
-      sql`${t.realm} IS NULL OR ${t.realm} IN ('global', 'ru')`,
-    ),
+    check("item_revisions_realm_chk", sql`${t.realm} IS NULL OR ${t.realm} IN ('global', 'ru')`),
     check(
       "item_revisions_upstream_commit_sha_chk",
       sql`${t.upstreamCommitSha} IS NULL OR ${t.upstreamCommitSha} ~ '^[a-f0-9]{40}$'`,

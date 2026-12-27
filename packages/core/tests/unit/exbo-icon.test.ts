@@ -79,9 +79,10 @@ describe("EXBO item icon validation (T-206)", () => {
   });
 
   it("skips _variants paths and rejects traversal or unsupported paths", () => {
-    expect(
-      parseExboItemIcon("global/icons/weapon/_variants/AbC90.png", png()),
-    ).toMatchObject({ kind: "skip", reason: "variant_file" });
+    expect(parseExboItemIcon("global/icons/weapon/_variants/AbC90.png", png())).toMatchObject({
+      kind: "skip",
+      reason: "variant_file",
+    });
     expect(parseExboItemIcon("../global/icons/weapon/AbC90.png", png())).toMatchObject({
       kind: "error",
       code: "invalid_icon_path",
@@ -93,18 +94,21 @@ describe("EXBO item icon validation (T-206)", () => {
   });
 
   it("rejects fake PNG headers, invalid chunk CRCs and oversized dimensions", () => {
-    expect(
-      parseExboItemIcon("global/icons/weapon/AbC90.png", Buffer.alloc(64)),
-    ).toMatchObject({ kind: "error", code: "invalid_png_signature" });
+    expect(parseExboItemIcon("global/icons/weapon/AbC90.png", Buffer.alloc(64))).toMatchObject({
+      kind: "error",
+      code: "invalid_png_signature",
+    });
 
     const corrupt = png();
     corrupt[corrupt.length - 1] = (corrupt[corrupt.length - 1] ?? 0) ^ 1;
-    expect(
-      parseExboItemIcon("global/icons/weapon/AbC90.png", corrupt),
-    ).toMatchObject({ kind: "error", code: "invalid_png_crc" });
+    expect(parseExboItemIcon("global/icons/weapon/AbC90.png", corrupt)).toMatchObject({
+      kind: "error",
+      code: "invalid_png_crc",
+    });
 
-    expect(
-      parseExboItemIcon("global/icons/weapon/AbC90.png", png(2_049, 1)),
-    ).toMatchObject({ kind: "error", code: "invalid_png_dimensions" });
+    expect(parseExboItemIcon("global/icons/weapon/AbC90.png", png(2_049, 1))).toMatchObject({
+      kind: "error",
+      code: "invalid_png_dimensions",
+    });
   });
 });

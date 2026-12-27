@@ -910,10 +910,14 @@ describe("migrations against real PostgreSQL 18", () => {
       ),
     ).rejects.toMatchObject({ code: "23514" });
     await expect(
-      client.pool.query("update sources set is_active = true where code = 'stalzone_item_database_github'"),
+      client.pool.query(
+        "update sources set is_active = true where code = 'stalzone_item_database_github'",
+      ),
     ).rejects.toMatchObject({ code: "23514" });
     await expect(
-      client.pool.query("update sources set url = 'https://example.invalid/unreviewed' where code = 'stalzone_item_database_github'"),
+      client.pool.query(
+        "update sources set url = 'https://example.invalid/unreviewed' where code = 'stalzone_item_database_github'",
+      ),
     ).rejects.toMatchObject({ code: "23514" });
 
     const after = await client.pool.query<{
@@ -1088,7 +1092,9 @@ describe("migrations against real PostgreSQL 18", () => {
     const exboProtectionFunctionAfterReapply = await client.pool.query<{ proname: string }>(
       "select proname from pg_proc where proname = 'protect_exbo_item_source'",
     );
-    expect(exboProtectionFunctionAfterReapply.rows).toEqual([{ proname: "protect_exbo_item_source" }]);
+    expect(exboProtectionFunctionAfterReapply.rows).toEqual([
+      { proname: "protect_exbo_item_source" },
+    ]);
     const exboColumnsAfterReapply = await client.pool.query<{ column_name: string }>(
       `select column_name
          from information_schema.columns
@@ -1098,7 +1104,12 @@ describe("migrations against real PostgreSQL 18", () => {
         order by column_name`,
     );
     expect(exboColumnsAfterReapply.rows.map((row) => row.column_name)).toEqual([
-      "category", "external_id", "realm", "source_path", "source_payload", "upstream_commit_sha",
+      "category",
+      "external_id",
+      "realm",
+      "source_path",
+      "source_payload",
+      "upstream_commit_sha",
     ]);
     const functions0019AfterReapply = await client.pool.query<{ proname: string }>(
       "select proname from pg_proc where proname in ('prevent_source_delete', 'prevent_source_truncate', 'protect_manual_owner_source_config') order by proname",

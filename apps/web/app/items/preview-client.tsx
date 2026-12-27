@@ -2,7 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CSRF_HEADER_NAME } from "@stalcraft/shared";
-import type { ExboItemImportPreview, ItemImportApplyRecord, ItemImportRunStatus } from "@stalcraft/core";
+import type {
+  ExboItemImportPreview,
+  ItemImportApplyRecord,
+  ItemImportRunStatus,
+} from "@stalcraft/core";
 
 interface ImportRunResponse {
   readonly runId: string;
@@ -17,7 +21,10 @@ interface ImportRunResponse {
 }
 
 function formatBytes(bytes: number): string {
-  return new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(bytes / (1024 * 1024)) + " МБ";
+  return (
+    new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(bytes / (1024 * 1024)) +
+    " МБ"
+  );
 }
 
 function stateLabel(status: ItemImportRunStatus): string {
@@ -54,8 +61,10 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
   useEffect(() => {
     if (
       !run ||
-      (run.status !== "queued" && run.status !== "running" &&
-        run.application?.status !== "queued" && run.application?.status !== "running")
+      (run.status !== "queued" &&
+        run.status !== "running" &&
+        run.application?.status !== "queued" &&
+        run.application?.status !== "running")
     ) {
       return;
     }
@@ -75,14 +84,18 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
         }
         setRun(data);
         if (
-          data.status === "queued" || data.status === "running" ||
-          data.application?.status === "queued" || data.application?.status === "running"
+          data.status === "queued" ||
+          data.status === "running" ||
+          data.application?.status === "queued" ||
+          data.application?.status === "running"
         ) {
           timer.current = setTimeout(poll, 2500);
         }
       } catch {
         if (!stopped) {
-          setRequestError("Не удалось получить состояние фоновой задачи. Обновите страницу для повторной проверки.");
+          setRequestError(
+            "Не удалось получить состояние фоновой задачи. Обновите страницу для повторной проверки.",
+          );
         }
       }
     };
@@ -109,7 +122,11 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
         },
         body: JSON.stringify({}),
       });
-      const payload = (await response.json()) as { runId?: string; status?: ItemImportRunStatus; error?: string };
+      const payload = (await response.json()) as {
+        runId?: string;
+        status?: ItemImportRunStatus;
+        error?: string;
+      };
       if (!response.ok || !payload.runId) {
         setRequestError(
           payload.error === "worker_unavailable"
@@ -135,7 +152,6 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
       setStarting(false);
     }
   };
-
 
   const applyPreview = async () => {
     if (!run) return;
@@ -184,7 +200,8 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
 
   const preview = run?.preview ?? null;
   const previewTerminal = run?.status === "succeeded" || run?.status === "failed";
-  const applicationPending = run?.application?.status === "queued" || run?.application?.status === "running";
+  const applicationPending =
+    run?.application?.status === "queued" || run?.application?.status === "running";
   const canStartAnotherPreview = previewTerminal && !applicationPending;
 
   return (
@@ -193,19 +210,34 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
         <div>
           <h2>Проверка источника</h2>
           <p className="muted">
-            Получаем SHA последнего коммита EXBO, скачиваем архив этой версии и проверяем JSON карточек.
+            Получаем SHA последнего коммита EXBO, скачиваем архив этой версии и проверяем JSON
+            карточек.
           </p>
         </div>
-        <button type="button" className="button-primary" onClick={startPreview} disabled={starting || (run !== null && !canStartAnotherPreview)}>
-          {starting ? "Запуск…" : run && !canStartAnotherPreview ? "Операция выполняется…" : "Запустить preview"}
+        <button
+          type="button"
+          className="button-primary"
+          onClick={startPreview}
+          disabled={starting || (run !== null && !canStartAnotherPreview)}
+        >
+          {starting
+            ? "Запуск…"
+            : run && !canStartAnotherPreview
+              ? "Операция выполняется…"
+              : "Запустить preview"}
         </button>
       </div>
 
       <p className="notice">
-        Источник остаётся неактивным. Эта операция не создаёт карточки предметов, ревизии или claims и не включает регулярные запросы.
+        Источник остаётся неактивным. Эта операция не создаёт карточки предметов, ревизии или claims
+        и не включает регулярные запросы.
       </p>
 
-      {requestError ? <p className="error-text" role="alert">{requestError}</p> : null}
+      {requestError ? (
+        <p className="error-text" role="alert">
+          {requestError}
+        </p>
+      ) : null}
 
       {run ? (
         <div className="stack-md">
@@ -213,9 +245,13 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
             <strong>{stateLabel(run.status)}</strong>
             <span className="muted">Попытки: {run.attempts}</span>
           </div>
-          <p className="muted"><code>{run.runId}</code></p>
+          <p className="muted">
+            <code>{run.runId}</code>
+          </p>
           {run.status === "failed" ? (
-            <p className="error-text" role="alert">{errorLabel(run.error?.code ?? null)}</p>
+            <p className="error-text" role="alert">
+              {errorLabel(run.error?.code ?? null)}
+            </p>
           ) : null}
         </div>
       ) : null}
@@ -223,26 +259,57 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
       {preview ? (
         <div className="stack-lg">
           <div className="stats-grid">
-            <div className="stat-card"><span>Карточки</span><strong>{preview.itemsParsed.toLocaleString("ru-RU")}</strong></div>
-            <div className="stat-card"><span>Основные JSON</span><strong>{preview.itemFiles.toLocaleString("ru-RU")}</strong></div>
-            <div className="stat-card"><span>Пропущено вариантов</span><strong>{preview.variantFilesSkipped.toLocaleString("ru-RU")}</strong></div>
-            <div className="stat-card"><span>Ошибки JSON</span><strong>{preview.invalidFiles.toLocaleString("ru-RU")}</strong></div>
-            <div className="stat-card"><span>Иконки PNG</span><strong>{preview.iconsParsed.toLocaleString("ru-RU")}</strong></div>
-            <div className="stat-card"><span>Ошибки иконок</span><strong>{preview.invalidIcons.toLocaleString("ru-RU")}</strong></div>
+            <div className="stat-card">
+              <span>Карточки</span>
+              <strong>{preview.itemsParsed.toLocaleString("ru-RU")}</strong>
+            </div>
+            <div className="stat-card">
+              <span>Основные JSON</span>
+              <strong>{preview.itemFiles.toLocaleString("ru-RU")}</strong>
+            </div>
+            <div className="stat-card">
+              <span>Пропущено вариантов</span>
+              <strong>{preview.variantFilesSkipped.toLocaleString("ru-RU")}</strong>
+            </div>
+            <div className="stat-card">
+              <span>Ошибки JSON</span>
+              <strong>{preview.invalidFiles.toLocaleString("ru-RU")}</strong>
+            </div>
+            <div className="stat-card">
+              <span>Иконки PNG</span>
+              <strong>{preview.iconsParsed.toLocaleString("ru-RU")}</strong>
+            </div>
+            <div className="stat-card">
+              <span>Ошибки иконок</span>
+              <strong>{preview.invalidIcons.toLocaleString("ru-RU")}</strong>
+            </div>
           </div>
           <div className="stack-sm">
-            <p><strong>Upstream commit:</strong> <code>{preview.upstreamCommitSha}</code></p>
-            <p><strong>SHA-256 архива:</strong> <code>{preview.archiveSha256}</code></p>
-            <p><strong>Объём архива:</strong> {formatBytes(preview.compressedBytes)} сжатых, {formatBytes(preview.expandedBytes)} распакованных данных</p>
-            <p><strong>JSON карточек:</strong> {formatBytes(preview.itemBytes)}</p>
-            <p><strong>Объём PNG-иконок:</strong> {formatBytes(preview.iconBytes)}</p>
+            <p>
+              <strong>Upstream commit:</strong> <code>{preview.upstreamCommitSha}</code>
+            </p>
+            <p>
+              <strong>SHA-256 архива:</strong> <code>{preview.archiveSha256}</code>
+            </p>
+            <p>
+              <strong>Объём архива:</strong> {formatBytes(preview.compressedBytes)} сжатых,{" "}
+              {formatBytes(preview.expandedBytes)} распакованных данных
+            </p>
+            <p>
+              <strong>JSON карточек:</strong> {formatBytes(preview.itemBytes)}
+            </p>
+            <p>
+              <strong>Объём PNG-иконок:</strong> {formatBytes(preview.iconBytes)}
+            </p>
           </div>
           {preview.issues.length > 0 ? (
             <div className="stack-sm">
               <h3>Проблемные файлы</h3>
               <ul>
                 {preview.issues.map((issue) => (
-                  <li key={issue.path}><code>{issue.path}</code> — {issue.code}</li>
+                  <li key={issue.path}>
+                    <code>{issue.path}</code> — {issue.code}
+                  </li>
                 ))}
               </ul>
             </div>
@@ -251,15 +318,27 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
             <h3>Примеры карточек</h3>
             <div className="table-scroll">
               <table className="data-table">
-                <thead><tr><th>Название</th><th>ID</th><th>Тип</th><th>Realm</th><th>Категория</th></tr></thead>
+                <thead>
+                  <tr>
+                    <th>Название</th>
+                    <th>ID</th>
+                    <th>Тип</th>
+                    <th>Realm</th>
+                    <th>Категория</th>
+                  </tr>
+                </thead>
                 <tbody>
                   {preview.samples.map((item) => (
                     <tr key={item.slug}>
                       <td>{item.name}</td>
-                      <td><code>{item.id}</code></td>
+                      <td>
+                        <code>{item.id}</code>
+                      </td>
                       <td>{item.itemType}</td>
                       <td>{item.realm}</td>
-                      <td><code>{item.category}</code></td>
+                      <td>
+                        <code>{item.category}</code>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -269,27 +348,33 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
           {preview.canApply ? (
             <div className="stack-md">
               <p className="notice">
-                Проверенный архив готов к применению. Будут созданы или обновлены только карточки с источником EXBO;
-                ревизии получат уровень confidence «unconfirmed». Claims и мониторинг не запускаются.
+                Проверенный архив готов к применению. Будут созданы или обновлены только карточки с
+                источником EXBO; ревизии получат уровень confidence «unconfirmed». Claims и
+                мониторинг не запускаются.
               </p>
               {run?.application ? (
                 <div className="stack-sm">
                   <strong>
-                    {run.application.status === "queued" ? "Применение в очереди" :
-                      run.application.status === "running" ? "Применение выполняется" :
-                      run.application.status === "succeeded" ? "Применение завершено" : "Применение завершилось ошибкой"}
+                    {run.application.status === "queued"
+                      ? "Применение в очереди"
+                      : run.application.status === "running"
+                        ? "Применение выполняется"
+                        : run.application.status === "succeeded"
+                          ? "Применение завершено"
+                          : "Применение завершилось ошибкой"}
                   </strong>
                   {run.application.status === "failed" ? (
                     <p className="error-text" role="alert">
-                      Не удалось применить архив ({run.application.errorCode ?? "apply_failed"}). Preview сохранён; можно повторить Apply после устранения причины.
+                      Не удалось применить архив ({run.application.errorCode ?? "apply_failed"}).
+                      Preview сохранён; можно повторить Apply после устранения причины.
                     </p>
                   ) : null}
                   {run.application.status === "succeeded" ? (
                     <p className="muted">
                       Новых карточек: {run.application.itemsCreated.toLocaleString("ru-RU")};
-                      ревизий: {run.application.revisionsCreated.toLocaleString("ru-RU")};
-                      без изменений: {run.application.itemsUnchanged.toLocaleString("ru-RU")};
-                      иконок загружено: {run.application.iconsStored.toLocaleString("ru-RU")}.
+                      ревизий: {run.application.revisionsCreated.toLocaleString("ru-RU")}; без
+                      изменений: {run.application.itemsUnchanged.toLocaleString("ru-RU")}; иконок
+                      загружено: {run.application.iconsStored.toLocaleString("ru-RU")}.
                     </p>
                   ) : null}
                 </div>
@@ -301,14 +386,18 @@ export function ExboItemPreviewClient({ csrfToken }: { readonly csrfToken: strin
                   disabled={applying || applicationPending}
                   onClick={applyPreview}
                 >
-                  {applying || applicationPending ? "Применение выполняется…" :
-                    run?.application?.status === "failed" ? "Повторить Apply" : "Подтвердить и применить"}
+                  {applying || applicationPending
+                    ? "Применение выполняется…"
+                    : run?.application?.status === "failed"
+                      ? "Повторить Apply"
+                      : "Подтвердить и применить"}
                 </button>
               ) : null}
             </div>
           ) : (
             <p className="notice">
-              Автоматическое применение заблокировано: в архиве есть ошибки JSON/PNG или не найдено ни одной карточки.
+              Автоматическое применение заблокировано: в архиве есть ошибки JSON/PNG или не найдено
+              ни одной карточки.
             </p>
           )}
         </div>

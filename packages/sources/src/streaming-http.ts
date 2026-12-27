@@ -165,7 +165,9 @@ function openStreamOnce(
         stream.on("close", clearTimer);
         stream.on("error", clearTimer);
         incoming.on("aborted", () => {
-          stream?.destroy(transientError("network_error", `Connection to ${redacted} was aborted.`));
+          stream?.destroy(
+            transientError("network_error", `Connection to ${redacted} was aborted.`),
+          );
         });
         incoming.on("error", (error: unknown) => {
           stream?.destroy(
@@ -240,9 +242,7 @@ function openStreamOnce(
  * archives. The total deadline and byte cap remain active until consumption
  * ends; redirect destinations are independently validated and DNS-pinned.
  */
-export async function httpGetStream(
-  options: HttpGetStreamOptions,
-): Promise<HttpGetStreamResult> {
+export async function httpGetStream(options: HttpGetStreamOptions): Promise<HttpGetStreamResult> {
   const deadline = Date.now() + options.timeoutMs;
   let currentUrl = options.url;
   let redirects = 0;
@@ -252,10 +252,7 @@ export async function httpGetStream(
       allowPrivateNetwork: options.runtime.http.allowPrivateNetwork,
       ...(options.runtime.lookup ? { lookup: options.runtime.lookup } : {}),
     });
-    await options.runtime.rateLimiter.acquire(
-      destination.url.host,
-      options.rateLimitPerMinute,
-    );
+    await options.runtime.rateLimiter.acquire(destination.url.host, options.rateLimitPerMinute);
 
     const result = await openStreamOnce(
       destination.url,

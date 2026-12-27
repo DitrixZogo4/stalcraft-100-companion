@@ -44,7 +44,9 @@ export async function POST(request: NextRequest) {
     if (error instanceof ItemImportRunError && error.code === "source_unavailable") {
       return importsErrorResponse(409, "source_unavailable");
     }
-    console.error(JSON.stringify({ service: "stalcraft-web", event: "item_import_run_create_error" }));
+    console.error(
+      JSON.stringify({ service: "stalcraft-web", event: "item_import_run_create_error" }),
+    );
     return importsErrorResponse(500, "internal");
   }
 
