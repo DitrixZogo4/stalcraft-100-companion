@@ -9,6 +9,7 @@
 **Текущая задача:** T-303 — диалоговые деревья, варианты, последствия и рекомендации. Схема `dialogue_nodes`, `dialogue_node_revisions`, `dialogue_options`, `dialogue_option_revisions`, `choice_consequences`, `choice_consequence_revisions` уже есть; не создавать дублирующие таблицы. Рекомендации допускаются только при `confidence IN ('verified_official','verified_multi')` и наличии evidence в `claim_sources`; T-307 оставляет матрицу consequence type ↔ targets открытым решением владельца.
 **Ограничения:** новые игровые факты остаются `unconfirmed` и ссылаются на source; `manual_owner_observation` — единственный ручной источник и никогда не опрашивается; EXBO source protected/inactive; не включать автоматический polling, auto-publish или confidence elevation.
 **Команды:** `pnpm test:unit`, `pnpm test:integration`, `pnpm test:e2e`, `pnpm db:check`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm data-quality:check`.
+**Открытый PR документации:** PR #38 синхронизирует README, TASKS, PROJECT_STATUS, ROADMAP и AI_HANDOFF после T-302; приложения и база данных в нём не изменяются.
 
 ## 1. Состояние `main`
 
