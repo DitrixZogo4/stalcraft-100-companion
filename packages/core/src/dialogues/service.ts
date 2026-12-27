@@ -444,25 +444,28 @@ export async function getDialogue(client: DbClient, dialogueId: string): Promise
       [optionIds],
     )
   );
-  const claimRows: ClaimRow[] = optionIds.length === 0 ? [] : (
-    (await client.pool.query<ClaimRow>(
-         `select c.id, supporting.option_id, c.dialogue_option_revision_id,
-              supporting.text as supporting_text, supporting.position as supporting_position,
-              supporting.next_node_id as supporting_next_node_id,
-              supporting.requirement as supporting_requirement,
-              c.claim_key, c.confidence::text as confidence,
-              count(cs.id)::int as evidence_count
-         from claims c
-         join dialogue_option_revisions supporting
-           on supporting.id = c.dialogue_option_revision_id
-         left join claim_sources cs on cs.claim_id = c.id
-        where supporting.option_id = any($1::uuid[])
-        group by c.id, supporting.option_id, supporting.text, supporting.position,
-                 supporting.next_node_id, supporting.requirement
-        order by c.created_at desc, c.id desc`,
-      [optionIds],
-    )
-  ).rows;
+  const claimRows: ClaimRow[] =
+    optionIds.length === 0
+      ? []
+      : (
+          await client.pool.query<ClaimRow>(
+            `select c.id, supporting.option_id, c.dialogue_option_revision_id,
+                    supporting.text as supporting_text, supporting.position as supporting_position,
+                    supporting.next_node_id as supporting_next_node_id,
+                    supporting.requirement as supporting_requirement,
+                    c.claim_key, c.confidence::text as confidence,
+                    count(cs.id)::int as evidence_count
+               from claims c
+               join dialogue_option_revisions supporting
+                 on supporting.id = c.dialogue_option_revision_id
+               left join claim_sources cs on cs.claim_id = c.id
+              where supporting.option_id = any($1::uuid[])
+              group by c.id, supporting.option_id, supporting.text, supporting.position,
+                       supporting.next_node_id, supporting.requirement
+              order by c.created_at desc, c.id desc`,
+            [optionIds],
+          )
+        ).rows;
   const nodes = nodeResult.rows.map((row) => {
     const node = mapNode(row);
     return {
