@@ -422,7 +422,7 @@ export function DialogueEditor({ csrfToken, dialogue, sources, quests, steps, it
               "Последствие сохранено как unconfirmed. Матрица допустимых типов целей пока остаётся открытой (T-307); более одной цели запрещено.",
             )}>
               <div className="form-field"><label>Ключ последствия</label><input name="consequenceKey" required pattern="[a-z][a-z0-9_.-]{1,79}" maxLength={80} /></div>
-              <ConsequenceFields sources={sources} quests={quests} steps={steps} items={items} sourceSelect={selectSource} />
+              <ConsequenceFields quests={quests} steps={steps} items={items} sourceSelect={selectSource} />
               <div className="form-actions"><button type="submit" disabled={optionPending !== null || sources.length === 0}>Добавить последствие</button></div>
             </form>
           </details>
