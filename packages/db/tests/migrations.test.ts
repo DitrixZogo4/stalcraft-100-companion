@@ -1033,7 +1033,7 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tablesAfterPartial).toContain("impact_analyses");
     expect(tablesAfterPartial).toContain("impact_items");
     expect(tablesAfterPartial).toContain("impact_item_review_items");
-    // Migration 0017 is older than the six rolled-back migrations (0020–0025),
+    // Migration 0017 is older than the seven rolled-back migrations (0020–0026),
     // so the backup table and its enum types must remain installed.
     expect(tablesAfterPartial).toContain("backup_runs");
     const indexAfterPartial = await client.pool.query<{ indexname: string }>(
