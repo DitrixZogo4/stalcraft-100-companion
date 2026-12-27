@@ -23,6 +23,15 @@ describe("T-304 canonical guide snapshots", () => {
     expect(hashGuideContentSnapshot(first)).not.toBe(hashGuideContentSnapshot(second));
   });
 
+  it("rejects sparse arrays and object values with symbol keys", () => {
+    const sparse: unknown[] = [];
+    sparse.length = 1;
+    expect(() => canonicalizeGuideSnapshot({ items: sparse })).toThrow();
+    expect(() =>
+      canonicalizeGuideSnapshot({ value: Object.assign({}, { [Symbol("secret")]: true }) }),
+    ).toThrow();
+  });
+
   it("rejects values that are not safely representable as JSON", () => {
     expect(() => canonicalizeGuideSnapshot([])).toThrow();
     expect(() => canonicalizeGuideSnapshot({ date: new Date() })).toThrow();
