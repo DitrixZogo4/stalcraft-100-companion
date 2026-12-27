@@ -1398,6 +1398,14 @@ describe("database integrity on real PostgreSQL 18", () => {
           [guideId, seedSourceId],
         ),
       ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(
+        q(
+          `insert into guide_versions
+             (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
+           values ($1, 85, 'in_review', '{"items":[]}'::jsonb, 'hash-85', now(), $2)`,
+          [guideId, seedSourceId],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
 
       const directPublish = (
         await q1<{ id: string }>(
