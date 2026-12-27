@@ -39,12 +39,16 @@ jobs:
           node --input-type=module - "$BIN" <<'NODE'
           import fs from "node:fs";
           const source = fs.readFileSync(process.argv[2], "utf8");
-          const patterns = [/malformed\\.push/g, /safeParse\\(/g, /safeParse/g];
-          for (const pattern of patterns) {
-            const matches = [...source.matchAll(pattern)].slice(0, 20).map((m) => ({
-              index: m.index,
-              context: source.slice(Math.max(0, m.index - 900), Math.min(source.length, m.index + 700)),
-            }));
-            process.stdout.write(JSON.stringify({ pattern: String(pattern), matches }, null, 2) + "\\n");
+          for (const needle of ["malformed.push", "safeParse"]) {
+            const matches = [];
+            let index = 0;
+            while ((index = source.indexOf(needle, index)) >= 0 && matches.length < 20) {
+              matches.push({
+                index,
+                context: source.slice(Math.max(0, index - 900), Math.min(source.length, index + 700)),
+              });
+              index += needle.length;
+            }
+            process.stdout.write(JSON.stringify({ needle, matches }, null, 2) + "\\n");
           }
           NODE
