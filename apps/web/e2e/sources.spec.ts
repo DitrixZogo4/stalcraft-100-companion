@@ -84,11 +84,15 @@ test.describe("sources registry CRUD and snapshot history (E2E)", () => {
     await expect(page).toHaveURL(/\/sources$/);
     await expect(sourceRow(page, "e2e_test_error")).toBeVisible();
 
-    // Filter by inactive state returns an explicit empty state for the fixture set.
+    // The inactive filter includes the protected EXBO source seed.
     await page.getByLabel("Состояние").selectOption("inactive");
     await page.getByRole("button", { name: "Применить" }).click();
     await expect(page).toHaveURL(/status=inactive/);
-    await expect(page.getByText("Источники не найдены")).toBeVisible();
+    const inactiveExboRow = sourceRow(page, "stalzone_item_database_github");
+    await expect(inactiveExboRow).toBeVisible();
+    await expect(inactiveExboRow).toContainText("EXBO: база предметов STALZONE (GitHub)");
+    await expect(inactiveExboRow).toContainText("Защищённый источник");
+    await expect(inactiveExboRow).toContainText("Неактивен");
     await page.getByRole("link", { name: "Сбросить" }).first().click();
     await expect(page).toHaveURL(/\/sources$/);
 
