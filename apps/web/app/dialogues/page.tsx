@@ -18,12 +18,12 @@ export default async function DialoguesPage({ searchParams }: PageProps): Promis
   const [dialogues, sourceRows, questRows, stepRows] = await Promise.all([
     listDialogues(client, query),
     client.pool.query<{ id: string; code: string; title: string; tier: number }>(
-      \`select id::text as id, code, title, tier
+      `select id::text as id, code, title, tier
          from sources
-        order by case when code = 'manual_owner_observation' then 0 else 1 end, tier, code\`,
+        order by case when code = 'manual_owner_observation' then 0 else 1 end, tier, code`,
     ),
     client.pool.query<{ id: string; slug: string; title: string }>(
-      \`select q.id::text as id, q.slug, coalesce(qr.title, q.slug) as title
+      `select q.id::text as id, q.slug, coalesce(qr.title, q.slug) as title
          from quests q
          left join lateral (
            select title from quest_revisions
@@ -32,10 +32,10 @@ export default async function DialoguesPage({ searchParams }: PageProps): Promis
          ) qr on true
         where q.archived_at is null
         order by title, q.slug
-        limit 500\`,
+        limit 500`,
     ),
     client.pool.query<{ id: string; quest_id: string; quest_slug: string; step_key: string; title: string }>(
-      \`select qs.id::text as id, qs.quest_id::text as quest_id, q.slug as quest_slug,
+      `select qs.id::text as id, qs.quest_id::text as quest_id, q.slug as quest_slug,
               qs.step_key, coalesce(sr.title, qs.step_key) as title
          from quest_steps qs
          join quests q on q.id = qs.quest_id
@@ -46,7 +46,7 @@ export default async function DialoguesPage({ searchParams }: PageProps): Promis
          ) sr on true
         where qs.archived_at is null and q.archived_at is null
         order by q.slug, qs.position, qs.step_key
-        limit 1000\`,
+        limit 1000`,
     ),
   ]);
   const sources = sourceRows.rows.map((row) => ({ id: row.id, code: row.code, title: row.title, tier: Number(row.tier) }));
