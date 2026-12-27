@@ -63,6 +63,9 @@ function mapPgError(error: unknown): GuideErrorCode | null {
     return "slug_conflict";
   }
   if (info.code === "23503" && info.constraint?.includes("source")) return "source_not_found";
+  if (info.code === "23514" && info.constraint === "guide_version_snapshot_items_match_trg") {
+    return "snapshot_reference_mismatch";
+  }
   if (info.code === "23503" || info.code === "23514" || info.code === "23502") {
     return "invalid_reference";
   }
