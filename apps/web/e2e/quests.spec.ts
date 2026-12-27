@@ -9,11 +9,7 @@ async function loginThroughForm(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/$/);
 }
 
-async function createQuest(
-  page: Page,
-  slug: string,
-  title: string,
-): Promise<void> {
+async function createQuest(page: Page, slug: string, title: string): Promise<void> {
   await page.goto("/quests");
   const form = page.locator("form").filter({ has: page.locator('input[name="slug"]') });
   await form.locator('input[name="slug"]').fill(slug);
@@ -44,7 +40,9 @@ test.describe("quests and dependency editor (E2E)", () => {
     expect(create.status()).toBe(401);
   });
 
-  test("owner creates quests, steps, conditions, rewards, revisions and a cycle-free chain", async ({ page }) => {
+  test("owner creates quests, steps, conditions, rewards, revisions and a cycle-free chain", async ({
+    page,
+  }) => {
     await loginThroughForm(page);
 
     const slugA = "e2e-quest-alpha";
@@ -55,26 +53,34 @@ test.describe("quests and dependency editor (E2E)", () => {
     await createQuest(page, slugA, titleA);
     const questAUrl = page.url();
     const questAId = questAUrl.split("/").pop()!;
-    
+
     const stepForm = page.locator("form").filter({ has: page.locator('input[name="stepKey"]') });
     await stepForm.locator('input[name="stepKey"]').fill("talk-to-quartermaster");
     await stepForm.locator('input[name="title"]').fill("Talk to quartermaster");
-    await stepForm.locator('textarea[name="description"]').fill("Go to the quartermaster and ask about the route.");
+    await stepForm
+      .locator('textarea[name="description"]')
+      .fill("Go to the quartermaster and ask about the route.");
     await stepForm.locator('select[name="stepType"]').selectOption("talk");
     await stepForm.locator('select[name="sourceId"]').selectOption({ index: 0 });
     await stepForm.getByRole("button", { name: "Добавить шаг" }).click();
     await expect(page.getByRole("heading", { name: /1\. Talk to quartermaster/ })).toBeVisible();
 
-    const conditionForm = page.locator("form").filter({ has: page.locator('input[name="conditionKey"]') });
+    const conditionForm = page
+      .locator("form")
+      .filter({ has: page.locator('input[name="conditionKey"]') });
     await conditionForm.locator('input[name="conditionKey"]').fill("has-access-pass");
     await conditionForm.locator('select[name="conditionType"]').selectOption("has_item");
     await conditionForm.locator('textarea[name="params"]').fill('{"itemSlug":"access-pass"}');
-    await conditionForm.locator('input[name="description"]').fill("An access pass must be present.");
+    await conditionForm
+      .locator('input[name="description"]')
+      .fill("An access pass must be present.");
     await conditionForm.locator('select[name="sourceId"]').selectOption({ index: 0 });
     await conditionForm.getByRole("button", { name: "Добавить условие" }).click();
     await expect(page.getByText("has-access-pass", { exact: true })).toBeVisible();
 
-    const rewardForm = page.locator("form").filter({ has: page.locator('input[name="rewardKey"]') });
+    const rewardForm = page
+      .locator("form")
+      .filter({ has: page.locator('input[name="rewardKey"]') });
     await rewardForm.locator('input[name="rewardKey"]').fill("quest-currency");
     await rewardForm.locator('select[name="rewardType"]').selectOption("currency");
     await rewardForm.locator('input[name="amount"]').fill("250");
@@ -85,14 +91,23 @@ test.describe("quests and dependency editor (E2E)", () => {
     await expect(page.getByText("quest-currency", { exact: true })).toBeVisible();
     await expect(page.getByText(/currency.*250/i)).toBeVisible();
 
-    await page.locator("details").filter({ hasText: "Добавить новую ревизию шага" }).locator("summary").click();
-    const stepRevision = page.locator("details").filter({ hasText: "Добавить новую ревизию шага" }).locator("form");
+    await page
+      .locator("details")
+      .filter({ hasText: "Добавить новую ревизию шага" })
+      .locator("summary")
+      .click();
+    const stepRevision = page
+      .locator("details")
+      .filter({ hasText: "Добавить новую ревизию шага" })
+      .locator("form");
     await stepRevision.locator('input[name="title"]').fill("Talk to the revised quartermaster");
     await stepRevision.locator('textarea[name="description"]').fill("Updated step description.");
     await stepRevision.locator('input[name="changeSummary"]').fill("E2E correction");
     await stepRevision.getByRole("button", { name: "Сохранить новую ревизию" }).click();
     await expect(page.getByText(/Сохранена новая ревизия/)).toBeVisible();
-    await expect(page.getByRole("heading", { name: /Talk to the revised quartermaster/ })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: /Talk to the revised quartermaster/ }),
+    ).toBeVisible();
 
     await createQuest(page, slugB, titleB);
     const questBUrl = page.url();
@@ -108,7 +123,9 @@ test.describe("quests and dependency editor (E2E)", () => {
     await expect(page.getByRole("link", { name: slugB })).toBeVisible();
 
     await page.goto(questBUrl);
-    const reverseEdgeForm = page.locator("form").filter({ has: page.locator('select[name="toQuestId"]') });
+    const reverseEdgeForm = page
+      .locator("form")
+      .filter({ has: page.locator('select[name="toQuestId"]') });
     await reverseEdgeForm.locator('select[name="toQuestId"]').selectOption(questAId);
     await reverseEdgeForm.locator('select[name="relation"]').selectOption("unlocks");
     await reverseEdgeForm.locator('select[name="sourceId"]').selectOption({ index: 0 });

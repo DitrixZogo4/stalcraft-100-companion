@@ -270,30 +270,42 @@ export function defaultQuestListQuery(): QuestListQuery {
 export function parseQuestListQuery(
   params: URLSearchParams | Record<string, string | string[] | undefined>,
 ): QuestValidationResult<QuestListQuery> {
-  const values = params instanceof URLSearchParams
-    ? {
-        search: params.get("search") ?? "",
-        page: params.get("page") ?? "1",
-        pageSize: params.get("pageSize") ?? String(QUEST_LIST_DEFAULT_PAGE_SIZE),
-      }
-    : {
-        search: Array.isArray(params.search) ? params.search[0] ?? "" : params.search ?? "",
-        page: Array.isArray(params.page) ? params.page[0] ?? "" : params.page ?? "1",
-        pageSize: Array.isArray(params.pageSize)
-          ? params.pageSize[0] ?? ""
-          : params.pageSize ?? String(QUEST_LIST_DEFAULT_PAGE_SIZE),
-      };
+  const values =
+    params instanceof URLSearchParams
+      ? {
+          search: params.get("search") ?? "",
+          page: params.get("page") ?? "1",
+          pageSize: params.get("pageSize") ?? String(QUEST_LIST_DEFAULT_PAGE_SIZE),
+        }
+      : {
+          search: Array.isArray(params.search) ? (params.search[0] ?? "") : (params.search ?? ""),
+          page: Array.isArray(params.page) ? (params.page[0] ?? "") : (params.page ?? "1"),
+          pageSize: Array.isArray(params.pageSize)
+            ? (params.pageSize[0] ?? "")
+            : (params.pageSize ?? String(QUEST_LIST_DEFAULT_PAGE_SIZE)),
+        };
   const page = /^\d{1,5}$/.test(values.page) ? Number(values.page) : Number.NaN;
   const pageSize = /^\d{1,3}$/.test(values.pageSize) ? Number(values.pageSize) : Number.NaN;
   const issues: QuestValidationIssue[] = [];
   if (values.search.length > 100 || values.search !== values.search.trim()) {
-    issues.push({ path: "search", code: "invalid_search", message: "Search must be <= 100 trimmed characters." });
+    issues.push({
+      path: "search",
+      code: "invalid_search",
+      message: "Search must be <= 100 trimmed characters.",
+    });
   }
   if (!Number.isSafeInteger(page) || page < 1 || page > QUEST_LIST_MAX_PAGE) {
     issues.push({ path: "page", code: "invalid_page", message: "Page is out of range." });
   }
-  if (!(QUEST_LIST_PAGE_SIZES as readonly number[]).includes(pageSize) || pageSize > QUEST_LIST_MAX_PAGE_SIZE) {
-    issues.push({ path: "pageSize", code: "invalid_page_size", message: "Page size is not allowed." });
+  if (
+    !(QUEST_LIST_PAGE_SIZES as readonly number[]).includes(pageSize) ||
+    pageSize > QUEST_LIST_MAX_PAGE_SIZE
+  ) {
+    issues.push({
+      path: "pageSize",
+      code: "invalid_page_size",
+      message: "Page size is not allowed.",
+    });
   }
   if (issues.length > 0) {
     return { success: false, issues };

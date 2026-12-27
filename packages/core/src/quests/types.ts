@@ -266,8 +266,7 @@ export type QuestErrorCode =
   | "invalid_reference";
 
 export type QuestMutationResult<T> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly error: QuestErrorCode };
+  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: QuestErrorCode };
 
 export interface QuestCreatedRecord {
   readonly id: string;

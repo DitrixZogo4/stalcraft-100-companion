@@ -64,25 +64,37 @@ export default async function QuestDetailPage({ params }: PageProps): Promise<JS
 
   return (
     <main className="page monitoring-page sources-page quests-page quest-detail-page">
-      <p className="breadcrumb"><Link href="/quests">← Все задания</Link></p>
+      <p className="breadcrumb">
+        <Link href="/quests">← Все задания</Link>
+      </p>
       <header className="monitoring-header">
-        <p className="eyebrow">Карточка задания · {QUEST_TYPE_LABELS[quest.questType] ?? quest.questType}</p>
+        <p className="eyebrow">
+          Карточка задания · {QUEST_TYPE_LABELS[quest.questType] ?? quest.questType}
+        </p>
         <h1>{quest.revision?.title ?? quest.slug}</h1>
         <p className="lead">{quest.revision?.summary ?? "Описание пока не добавлено."}</p>
         <div className="badge-row quest-status-row">
           <span className="badge badge-neutral">{quest.slug}</span>
           <span className="badge badge-muted">{quest.sideScope}</span>
           <span className="badge badge-muted">Шагов: {quest.steps.length}</span>
-          {quest.revision ? <span className="badge badge-muted">rev {quest.revision.revisionNo} · {quest.revision.confidence}</span> : null}
+          {quest.revision ? (
+            <span className="badge badge-muted">
+              rev {quest.revision.revisionNo} · {quest.revision.confidence}
+            </span>
+          ) : null}
         </div>
-        {quest.revision?.levelHint ? <p className="form-hint quest-level-hint">Уровень: {quest.revision.levelHint}</p> : null}
+        {quest.revision?.levelHint ? (
+          <p className="form-hint quest-level-hint">Уровень: {quest.revision.levelHint}</p>
+        ) : null}
       </header>
 
       <section className="monitoring-section quest-links-section">
         <div className="quest-links-grid">
           <div className="source-card">
             <h2>Предшествующие задания</h2>
-            {incoming.length === 0 ? <p className="form-hint">Нет входящих связей.</p> : (
+            {incoming.length === 0 ? (
+              <p className="form-hint">Нет входящих связей.</p>
+            ) : (
               <ul className="quest-edge-list">
                 {incoming.map((edge) => (
                   <li key={edge.id}>
@@ -95,7 +107,9 @@ export default async function QuestDetailPage({ params }: PageProps): Promise<JS
           </div>
           <div className="source-card">
             <h2>Следующие задания и связи</h2>
-            {outgoing.length === 0 ? <p className="form-hint">Нет исходящих связей.</p> : (
+            {outgoing.length === 0 ? (
+              <p className="form-hint">Нет исходящих связей.</p>
+            ) : (
               <ul className="quest-edge-list">
                 {outgoing.map((edge) => (
                   <li key={edge.id}>
@@ -121,12 +135,34 @@ export default async function QuestDetailPage({ params }: PageProps): Promise<JS
         <h2>Происхождение текущей ревизии</h2>
         {quest.revision ? (
           <dl className="source-facts">
-            <div><dt>Revision ID</dt><dd><code>{quest.revision.id}</code></dd></div>
-            <div><dt>Source ID</dt><dd><code>{quest.revision.sourceId}</code></dd></div>
-            <div><dt>Создано</dt><dd><time dateTime={quest.revision.createdAt}>{new Date(quest.revision.createdAt).toLocaleString("ru-RU")}</time></dd></div>
-            <div><dt>Confidence</dt><dd>{quest.revision.confidence}</dd></div>
+            <div>
+              <dt>Revision ID</dt>
+              <dd>
+                <code>{quest.revision.id}</code>
+              </dd>
+            </div>
+            <div>
+              <dt>Source ID</dt>
+              <dd>
+                <code>{quest.revision.sourceId}</code>
+              </dd>
+            </div>
+            <div>
+              <dt>Создано</dt>
+              <dd>
+                <time dateTime={quest.revision.createdAt}>
+                  {new Date(quest.revision.createdAt).toLocaleString("ru-RU")}
+                </time>
+              </dd>
+            </div>
+            <div>
+              <dt>Confidence</dt>
+              <dd>{quest.revision.confidence}</dd>
+            </div>
           </dl>
-        ) : <p className="empty-state">Для этого задания ещё нет ревизии.</p>}
+        ) : (
+          <p className="empty-state">Для этого задания ещё нет ревизии.</p>
+        )}
       </section>
     </main>
   );

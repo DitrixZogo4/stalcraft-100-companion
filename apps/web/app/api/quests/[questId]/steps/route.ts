@@ -9,7 +9,11 @@ import {
   sourcesJsonResponse,
   withoutCsrfField,
 } from "@/lib/sources/api";
-import { isQuestUuid, questMutationErrorResponse, questValidationErrorResponse } from "@/lib/quests/api";
+import {
+  isQuestUuid,
+  questMutationErrorResponse,
+  questValidationErrorResponse,
+} from "@/lib/quests/api";
 
 export const dynamic = "force-dynamic";
 interface RouteContext {

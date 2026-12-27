@@ -60,14 +60,16 @@ export default async function QuestsPage(): Promise<JSX.Element> {
 
   return (
     <main className="page monitoring-page sources-page quests-page">
-      <p className="breadcrumb"><Link href="/">← Личный кабинет</Link></p>
+      <p className="breadcrumb">
+        <Link href="/">← Личный кабинет</Link>
+      </p>
       <header className="monitoring-header">
         <p className="eyebrow">STALCRAFT Companion · Этап 3 · T-302</p>
         <h1>Задания и цепочки прохождения</h1>
         <p className="lead">
-          Реестр заданий хранит отдельные неизменяемые ревизии, шаги прохождения,
-          условия, награды и направленные зависимости. Новые сведения создаются
-          со статусом «не подтверждено» и обязательной ссылкой на источник.
+          Реестр заданий хранит отдельные неизменяемые ревизии, шаги прохождения, условия, награды и
+          направленные зависимости. Новые сведения создаются со статусом «не подтверждено» и
+          обязательной ссылкой на источник.
         </p>
         <div className="badge-row quest-status-row">
           <span className="badge badge-info">Owner-only</span>
@@ -82,7 +84,9 @@ export default async function QuestsPage(): Promise<JSX.Element> {
           {sources.length > 0 ? (
             <QuestCreateForm csrfToken={csrfToken} sources={sources} factions={factionRows.rows} />
           ) : (
-            <p className="form-error">Нельзя создать задание без источника данных. Сначала добавьте источник в реестр.</p>
+            <p className="form-error">
+              Нельзя создать задание без источника данных. Сначала добавьте источник в реестр.
+            </p>
           )}
         </div>
       </section>
@@ -91,7 +95,9 @@ export default async function QuestsPage(): Promise<JSX.Element> {
         <div className="source-card-header quest-list-heading">
           <div>
             <h2>Существующие задания</h2>
-            <p className="source-code">Найдено: {page.total}. На странице: {page.items.length}.</p>
+            <p className="source-code">
+              Найдено: {page.total}. На странице: {page.items.length}.
+            </p>
           </div>
         </div>
         {page.items.length === 0 ? (
@@ -125,9 +131,15 @@ export default async function QuestsPage(): Promise<JSX.Element> {
                           <span className="badge badge-muted">{quest.revision.confidence}</span>
                           <div className="queue-id">rev {quest.revision.revisionNo}</div>
                         </>
-                      ) : "Нет ревизии"}
+                      ) : (
+                        "Нет ревизии"
+                      )}
                     </td>
-                    <td><Link className="button-secondary" href={"/quests/" + quest.id}>Карточка</Link></td>
+                    <td>
+                      <Link className="button-secondary" href={"/quests/" + quest.id}>
+                        Карточка
+                      </Link>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -138,10 +150,19 @@ export default async function QuestsPage(): Promise<JSX.Element> {
       <section className="info-card quest-rules-card">
         <h2>Правила целостности</h2>
         <ul>
-          <li>Изменения записываются новой ревизией; старые значения и происхождение не перезаписываются.</li>
+          <li>
+            Изменения записываются новой ревизией; старые значения и происхождение не
+            перезаписываются.
+          </li>
           <li>Новая ревизия всегда начинается с confidence = unconfirmed и source_id.</li>
-          <li>Циклы в активных prerequisite/unlocks запрещены; excludes и alternative не образуют зависимость.</li>
-          <li>Награда за завершение задания хранится у соответствующего шага; отдельной таблицы quest_rewards нет.</li>
+          <li>
+            Циклы в активных prerequisite/unlocks запрещены; excludes и alternative не образуют
+            зависимость.
+          </li>
+          <li>
+            Награда за завершение задания хранится у соответствующего шага; отдельной таблицы
+            quest_rewards нет.
+          </li>
         </ul>
       </section>
     </main>

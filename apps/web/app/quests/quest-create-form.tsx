@@ -94,7 +94,15 @@ export function QuestCreateForm({ csrfToken, sources, factions }: Props) {
       <div className="form-grid">
         <div className="form-field">
           <label htmlFor="quest-slug">Системный slug</label>
-          <input id="quest-slug" name="slug" required minLength={2} maxLength={80} pattern="[a-z0-9][a-z0-9-]{1,79}" placeholder="first-quest" />
+          <input
+            id="quest-slug"
+            name="slug"
+            required
+            minLength={2}
+            maxLength={80}
+            pattern="[a-z0-9][a-z0-9-]{1,79}"
+            placeholder="first-quest"
+          />
           <p className="form-hint">Уникальный идентификатор: латиница, цифры и дефисы.</p>
         </div>
         <div className="form-field">
@@ -104,20 +112,32 @@ export function QuestCreateForm({ csrfToken, sources, factions }: Props) {
         <div className="form-field">
           <label htmlFor="quest-type">Тип задания</label>
           <select id="quest-type" name="questType" defaultValue="side">
-            {QUEST_TYPE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {QUEST_TYPE_OPTIONS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
           </select>
         </div>
         <div className="form-field">
           <label htmlFor="quest-side">Сторона</label>
           <select id="quest-side" name="sideScope" defaultValue="any">
-            {SIDE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {SIDE_OPTIONS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
           </select>
         </div>
         <div className="form-field">
           <label htmlFor="quest-faction">Фракция</label>
           <select id="quest-faction" name="factionId" defaultValue="">
             <option value="">Не указана</option>
-            {factions.map((faction) => <option key={faction.id} value={faction.id}>{faction.label}</option>)}
+            {factions.map((faction) => (
+              <option key={faction.id} value={faction.id}>
+                {faction.label}
+              </option>
+            ))}
           </select>
         </div>
         <div className="form-field">
@@ -133,20 +153,38 @@ export function QuestCreateForm({ csrfToken, sources, factions }: Props) {
           <select id="quest-source" name="sourceId" required defaultValue={sources[0]?.id ?? ""}>
             {sources.map((source) => (
               <option key={source.id} value={source.id}>
-                {source.title} · {source.code} · S{source.tier}{source.isActive ? "" : " · неактивен"}
+                {source.title} · {source.code} · S{source.tier}
+                {source.isActive ? "" : " · неактивен"}
               </option>
             ))}
           </select>
-          <p className="form-hint">Каждая ревизия ссылается на источник. Неактивный источник не опрашивается автоматически.</p>
+          <p className="form-hint">
+            Каждая ревизия ссылается на источник. Неактивный источник не опрашивается автоматически.
+          </p>
         </div>
         <div className="form-field form-field-wide">
           <label htmlFor="quest-change-summary">Причина первичной записи</label>
-          <input id="quest-change-summary" name="changeSummary" maxLength={2000} defaultValue="Первичная запись задания" />
+          <input
+            id="quest-change-summary"
+            name="changeSummary"
+            maxLength={2000}
+            defaultValue="Первичная запись задания"
+          />
         </div>
       </div>
-      {sources.length === 0 ? <p className="form-error">Сначала добавьте хотя бы один источник данных.</p> : null}
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
-      {message ? <p className="form-success" role="status">{message}</p> : null}
+      {sources.length === 0 ? (
+        <p className="form-error">Сначала добавьте хотя бы один источник данных.</p>
+      ) : null}
+      {error ? (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {message ? (
+        <p className="form-success" role="status">
+          {message}
+        </p>
+      ) : null}
       <div className="form-actions">
         <button type="submit" disabled={pending || sources.length === 0}>
           {pending ? "Создание…" : "Создать задание"}

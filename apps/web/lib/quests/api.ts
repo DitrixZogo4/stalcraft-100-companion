@@ -1,6 +1,4 @@
-import {
-  sourcesErrorResponse,
-} from "@/lib/sources/api";
+import { sourcesErrorResponse } from "@/lib/sources/api";
 import type { QuestErrorCode, QuestValidationIssue } from "@stalcraft/core";
 
 export function questValidationErrorResponse(

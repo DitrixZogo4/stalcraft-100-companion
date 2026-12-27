@@ -93,10 +93,14 @@ function mapPgError(error: unknown): QuestErrorCode | null {
   if (info.code === "23503") {
     const constraint = info.constraint ?? "";
     if (constraint.includes("_source_id_sources_id_fk")) return "source_not_found";
-    if (constraint.includes("item_revision_id_item_revisions_id_fk")) return "item_revision_not_found";
+    if (constraint.includes("item_revision_id_item_revisions_id_fk"))
+      return "item_revision_not_found";
     if (constraint.includes("faction_id_factions_id_fk")) return "faction_not_found";
     if (constraint.includes("quest_id_quests_id_fk")) return "quest_not_found";
-    if (constraint.includes("quest_step_id_quest_steps_id_fk") || constraint.includes("step_id_quest_steps_id_fk")) {
+    if (
+      constraint.includes("quest_step_id_quest_steps_id_fk") ||
+      constraint.includes("step_id_quest_steps_id_fk")
+    ) {
       return "step_not_found";
     }
   }
@@ -104,7 +108,9 @@ function mapPgError(error: unknown): QuestErrorCode | null {
 }
 
 async function sourceExists(executor: Executor, sourceId: string): Promise<boolean> {
-  const result = await executor.query<{ id: string }>("select id from sources where id = $1", [sourceId]);
+  const result = await executor.query<{ id: string }>("select id from sources where id = $1", [
+    sourceId,
+  ]);
   return result.rows.length === 1;
 }
 
@@ -116,7 +122,9 @@ async function acquireRevisionLock(executor: Executor, identity: string): Promis
 }
 
 async function acquireDependencyGraphLock(executor: Executor): Promise<void> {
-  await executor.query("select pg_advisory_xact_lock(hashtext('stalcraft.quest_dependency_graph'), 0)");
+  await executor.query(
+    "select pg_advisory_xact_lock(hashtext('stalcraft.quest_dependency_graph'), 0)",
+  );
 }
 
 interface QuestRow {
@@ -170,24 +178,28 @@ function mapQuestRow(row: QuestRow): QuestSummary {
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
     stepCount: Number(row.step_count ?? 0),
-    revision: row.revision_id === null ? null : {
-      id: row.revision_id,
-      revisionNo: Number(row.revision_no),
-      title: row.title ?? "",
-      summary: row.summary,
-      levelHint: row.level_hint,
-      confidence: row.confidence ?? "unconfirmed",
-      sourceId: row.source_id ?? "",
-      createdAt: toIso(row.revision_created_at ?? row.created_at),
-    },
+    revision:
+      row.revision_id === null
+        ? null
+        : {
+            id: row.revision_id,
+            revisionNo: Number(row.revision_no),
+            title: row.title ?? "",
+            summary: row.summary,
+            levelHint: row.level_hint,
+            confidence: row.confidence ?? "unconfirmed",
+            sourceId: row.source_id ?? "",
+            createdAt: toIso(row.revision_created_at ?? row.created_at),
+          },
   };
 }
 
 /** Private owner list; archived quests are hidden but their revision history remains. */
 export async function listQuests(client: DbClient, query: QuestListQuery): Promise<QuestListPage> {
-  const where = query.search.length > 0
-    ? "where q.archived_at is null and (q.slug ilike $1 or coalesce(qr.title, '') ilike $1)"
-    : "where q.archived_at is null";
+  const where =
+    query.search.length > 0
+      ? "where q.archived_at is null and (q.slug ilike $1 or coalesce(qr.title, '') ilike $1)"
+      : "where q.archived_at is null";
   const params: unknown[] = query.search.length > 0 ? ["%" + query.search + "%"] : [];
   const countResult = await client.pool.query<{ total: number }>(
     "select count(*)::int as total from quests q " +
@@ -197,9 +209,13 @@ export async function listQuests(client: DbClient, query: QuestListQuery): Promi
   );
   const total = Number(countResult.rows[0]?.total ?? 0);
   const rows = await client.pool.query<QuestRow>(
-    QUEST_SELECT + " " + where +
-      " order by q.updated_at desc, q.id desc limit $" + String(params.length + 1) +
-      " offset $" + String(params.length + 2),
+    QUEST_SELECT +
+      " " +
+      where +
+      " order by q.updated_at desc, q.id desc limit $" +
+      String(params.length + 1) +
+      " offset $" +
+      String(params.length + 2),
     [...params, query.pageSize, (query.page - 1) * query.pageSize],
   );
   return {
@@ -275,16 +291,21 @@ function mapStepRow(row: StepRow): QuestStepSummary {
     stepKey: row.step_key,
     position: Number(row.position),
     createdAt: toIso(row.created_at),
-    revision: row.revision_id === null ? null : {
-      id: row.revision_id,
-      revisionNo: Number(row.revision_no),
-      title: row.title ?? "",
-      description: row.description ?? "",
-      stepType: (row.step_type ?? "other") as NonNullable<QuestStepSummary["revision"]>["stepType"],
-      confidence: row.confidence ?? "unconfirmed",
-      sourceId: row.source_id ?? "",
-      createdAt: toIso(row.revision_created_at ?? row.created_at),
-    },
+    revision:
+      row.revision_id === null
+        ? null
+        : {
+            id: row.revision_id,
+            revisionNo: Number(row.revision_no),
+            title: row.title ?? "",
+            description: row.description ?? "",
+            stepType: (row.step_type ?? "other") as NonNullable<
+              QuestStepSummary["revision"]
+            >["stepType"],
+            confidence: row.confidence ?? "unconfirmed",
+            sourceId: row.source_id ?? "",
+            createdAt: toIso(row.revision_created_at ?? row.created_at),
+          },
     conditions: [],
     rewards: [],
   };
@@ -294,16 +315,21 @@ function mapConditionRow(row: ConditionRow): StepConditionSummary {
   return {
     id: row.id,
     conditionKey: row.condition_key,
-    revision: row.revision_id === null ? null : {
-      id: row.revision_id,
-      revisionNo: Number(row.revision_no),
-      conditionType: (row.condition_type ?? "other") as NonNullable<StepConditionSummary["revision"]>["conditionType"],
-      params: asRecord(row.params) ?? {},
-      description: row.description,
-      confidence: row.confidence ?? "unconfirmed",
-      sourceId: row.source_id ?? "",
-      createdAt: toIso(row.revision_created_at ?? new Date()),
-    },
+    revision:
+      row.revision_id === null
+        ? null
+        : {
+            id: row.revision_id,
+            revisionNo: Number(row.revision_no),
+            conditionType: (row.condition_type ?? "other") as NonNullable<
+              StepConditionSummary["revision"]
+            >["conditionType"],
+            params: asRecord(row.params) ?? {},
+            description: row.description,
+            confidence: row.confidence ?? "unconfirmed",
+            sourceId: row.source_id ?? "",
+            createdAt: toIso(row.revision_created_at ?? new Date()),
+          },
   };
 }
 
@@ -311,19 +337,24 @@ function mapRewardRow(row: RewardRow): StepRewardSummary {
   return {
     id: row.id,
     rewardKey: row.reward_key,
-    revision: row.revision_id === null ? null : {
-      id: row.revision_id,
-      revisionNo: Number(row.revision_no),
-      rewardType: (row.reward_type ?? "other") as NonNullable<StepRewardSummary["revision"]>["rewardType"],
-      itemRevisionId: row.item_revision_id,
-      itemName: row.item_name,
-      amount: row.amount,
-      note: row.note,
-      isOptimal: row.is_optimal === true,
-      confidence: row.confidence ?? "unconfirmed",
-      sourceId: row.source_id ?? "",
-      createdAt: toIso(row.revision_created_at ?? new Date()),
-    },
+    revision:
+      row.revision_id === null
+        ? null
+        : {
+            id: row.revision_id,
+            revisionNo: Number(row.revision_no),
+            rewardType: (row.reward_type ?? "other") as NonNullable<
+              StepRewardSummary["revision"]
+            >["rewardType"],
+            itemRevisionId: row.item_revision_id,
+            itemName: row.item_name,
+            amount: row.amount,
+            note: row.note,
+            isOptimal: row.is_optimal === true,
+            confidence: row.confidence ?? "unconfirmed",
+            sourceId: row.source_id ?? "",
+            createdAt: toIso(row.revision_created_at ?? new Date()),
+          },
   };
 }
 
@@ -335,14 +366,17 @@ function mapEdgeRow(row: EdgeRow): QuestEdgeSummary {
     toQuestId: row.to_quest_id,
     toQuestSlug: row.to_quest_slug,
     relation: row.relation as QuestEdgeSummary["relation"],
-    revision: row.revision_id === null ? null : {
-      id: row.revision_id,
-      revisionNo: Number(row.revision_no),
-      condition: asRecord(row.condition),
-      confidence: row.confidence ?? "unconfirmed",
-      sourceId: row.source_id ?? "",
-      createdAt: toIso(row.revision_created_at ?? new Date()),
-    },
+    revision:
+      row.revision_id === null
+        ? null
+        : {
+            id: row.revision_id,
+            revisionNo: Number(row.revision_no),
+            condition: asRecord(row.condition),
+            confidence: row.confidence ?? "unconfirmed",
+            sourceId: row.source_id ?? "",
+            createdAt: toIso(row.revision_created_at ?? new Date()),
+          },
   };
 }
 
@@ -372,9 +406,12 @@ export async function getQuest(client: DbClient, questId: string): Promise<Quest
     [questId],
   );
   const stepIds = stepsResult.rows.map((row) => row.id);
-  const conditions = stepIds.length === 0 ? [] : (
-    await client.pool.query<ConditionRow>(
-      `select sc.id, sc.step_id, sc.condition_key,
+  const conditions =
+    stepIds.length === 0
+      ? []
+      : (
+          await client.pool.query<ConditionRow>(
+            `select sc.id, sc.step_id, sc.condition_key,
               cr.id as revision_id, cr.revision_no, cr.condition_type::text as condition_type,
               cr.params, cr.description, cr.confidence::text as confidence,
               cr.source_id, cr.created_at as revision_created_at
@@ -388,12 +425,15 @@ export async function getQuest(client: DbClient, questId: string): Promise<Quest
          ) cr on true
         where sc.step_id = any($1::uuid[]) and sc.archived_at is null
         order by sc.step_id, sc.condition_key`,
-      [stepIds],
-    )
-  ).rows;
-  const rewards = stepIds.length === 0 ? [] : (
-    await client.pool.query<RewardRow>(
-      `select sr.id, sr.step_id, sr.reward_key,
+            [stepIds],
+          )
+        ).rows;
+  const rewards =
+    stepIds.length === 0
+      ? []
+      : (
+          await client.pool.query<RewardRow>(
+            `select sr.id, sr.step_id, sr.reward_key,
               rr.id as revision_id, rr.revision_no, rr.reward_type::text as reward_type,
               rr.item_revision_id, ir.name as item_name, rr.amount::text as amount,
               rr.note, rr.is_optimal, rr.confidence::text as confidence,
@@ -410,9 +450,9 @@ export async function getQuest(client: DbClient, questId: string): Promise<Quest
          left join item_revisions ir on ir.id = rr.item_revision_id
         where sr.step_id = any($1::uuid[]) and sr.archived_at is null
         order by sr.step_id, sr.reward_key`,
-      [stepIds],
-    )
-  ).rows;
+            [stepIds],
+          )
+        ).rows;
   const edgeResult = await client.pool.query<EdgeRow>(
     `select qe.id, qe.from_quest_id, qf.slug as from_quest_slug,
             qe.to_quest_id, qt.slug as to_quest_slug, qe.relation::text as relation,
@@ -488,7 +528,15 @@ export async function createQuest(
             is_current, created_at, title, summary, level_hint)
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5, $6, $7)
          returning id, revision_no`,
-        [questId, input.sourceId, input.changeSummary, createdBy, input.title, input.summary, input.levelHint],
+        [
+          questId,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.title,
+          input.summary,
+          input.levelHint,
+        ],
       );
       return {
         ok: true,
@@ -519,14 +567,17 @@ export async function createQuestRevision(
         [questId],
       );
       if (identity.rows.length === 0) return { ok: false, error: "quest_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       const current = await connection.query<{ id: string; revision_no: number }>(
         "select id, revision_no from quest_revisions where quest_id = $1 and is_current = true for update",
         [questId],
       );
       const next = Number(current.rows[0]?.revision_no ?? 0) + 1;
       if (current.rows[0]) {
-        await connection.query("update quest_revisions set is_current = false where id = $1", [current.rows[0].id]);
+        await connection.query("update quest_revisions set is_current = false where id = $1", [
+          current.rows[0].id,
+        ]);
       }
       const inserted = await connection.query<{ id: string }>(
         `insert into quest_revisions
@@ -534,9 +585,21 @@ export async function createQuestRevision(
             is_current, created_at, title, summary, level_hint)
          values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6, $7, $8)
          returning id`,
-        [questId, next, input.sourceId, input.changeSummary, createdBy, input.title, input.summary, input.levelHint],
+        [
+          questId,
+          next,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.title,
+          input.summary,
+          input.levelHint,
+        ],
       );
-      return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next, title: input.title } };
+      return {
+        ok: true,
+        value: { id: inserted.rows[0]!.id, revisionNo: next, title: input.title },
+      };
     });
   } catch (error) {
     return { ok: false, error: mapPgError(error) ?? "invalid_reference" };
@@ -560,7 +623,8 @@ export async function createQuestStep(
         [questId],
       );
       if (quest.rows.length === 0) return { ok: false, error: "quest_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       const position = await connection.query<{ next_position: number }>(
         "select coalesce(max(position) + 1, 0)::int as next_position from quest_steps where quest_id = $1 and archived_at is null",
         [questId],
@@ -577,7 +641,15 @@ export async function createQuestStep(
             is_current, created_at, title, description, step_type)
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5, $6, $7)
          returning id`,
-        [inserted.rows[0]!.id, input.sourceId, input.changeSummary, createdBy, input.title, input.description, input.stepType],
+        [
+          inserted.rows[0]!.id,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.title,
+          input.description,
+          input.stepType,
+        ],
       );
       return {
         ok: true,
@@ -635,7 +707,8 @@ export async function createQuestEdge(
         [[fromQuestId, input.toQuestId]],
       );
       if (quests.rows.length !== 2) return { ok: false, error: "quest_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       if (
         (input.relation === "prerequisite" || input.relation === "unlocks") &&
         (await wouldCreateDependencyCycle(connection, fromQuestId, input.toQuestId))
@@ -654,7 +727,13 @@ export async function createQuestEdge(
             is_current, created_at, condition)
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5::jsonb)
          returning id`,
-        [edge.rows[0]!.id, input.sourceId, input.changeSummary, createdBy, input.condition === null ? null : JSON.stringify(input.condition)],
+        [
+          edge.rows[0]!.id,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.condition === null ? null : JSON.stringify(input.condition),
+        ],
       );
       return {
         ok: true,
@@ -689,7 +768,8 @@ export async function createStepCondition(
         [stepId],
       );
       if (step.rows.length === 0) return { ok: false, error: "step_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       const identity = await connection.query<{ id: string }>(
         `insert into step_conditions (step_id, condition_key, created_at)
          values ($1, $2, now())
@@ -702,11 +782,24 @@ export async function createStepCondition(
             is_current, created_at, condition_type, params, description)
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5::condition_type, $6::jsonb, $7)
          returning id`,
-        [identity.rows[0]!.id, input.sourceId, input.changeSummary, createdBy, input.conditionType, JSON.stringify(input.params), input.description],
+        [
+          identity.rows[0]!.id,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.conditionType,
+          JSON.stringify(input.params),
+          input.description,
+        ],
       );
       return {
         ok: true,
-        value: { id: identity.rows[0]!.id, stepId, conditionKey: input.conditionKey, revisionId: revision.rows[0]!.id },
+        value: {
+          id: identity.rows[0]!.id,
+          stepId,
+          conditionKey: input.conditionKey,
+          revisionId: revision.rows[0]!.id,
+        },
       };
     });
   } catch (error) {
@@ -738,7 +831,8 @@ export async function createStepReward(
         [stepId],
       );
       if (step.rows.length === 0) return { ok: false, error: "step_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       const identity = await connection.query<{ id: string }>(
         `insert into step_rewards (step_id, reward_key, created_at)
          values ($1, $2, now())
@@ -751,18 +845,32 @@ export async function createStepReward(
             is_current, created_at, item_revision_id, reward_type, amount, note, is_optimal)
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5, $6::reward_type, $7, $8, $9)
          returning id`,
-        [identity.rows[0]!.id, input.sourceId, input.changeSummary, createdBy, input.itemRevisionId, input.rewardType, input.amount, input.note, input.isOptimal],
+        [
+          identity.rows[0]!.id,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.itemRevisionId,
+          input.rewardType,
+          input.amount,
+          input.note,
+          input.isOptimal,
+        ],
       );
       return {
         ok: true,
-        value: { id: identity.rows[0]!.id, stepId, rewardKey: input.rewardKey, revisionId: revision.rows[0]!.id },
+        value: {
+          id: identity.rows[0]!.id,
+          stepId,
+          rewardKey: input.rewardKey,
+          revisionId: revision.rows[0]!.id,
+        },
       };
     });
   } catch (error) {
     return { ok: false, error: mapPgError(error) ?? "invalid_reference" };
   }
 }
- 
 
 /** Appends a quest-step revision while preserving the previous text and provenance. */
 export async function createQuestStepRevision(
@@ -779,14 +887,17 @@ export async function createQuestStepRevision(
         [stepId],
       );
       if (identity.rows.length === 0) return { ok: false, error: "step_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       const current = await connection.query<{ id: string; revision_no: number }>(
         "select id, revision_no from quest_step_revisions where quest_step_id = $1 and is_current = true for update",
         [stepId],
       );
       const next = Number(current.rows[0]?.revision_no ?? 0) + 1;
       if (current.rows[0]) {
-        await connection.query("update quest_step_revisions set is_current = false where id = $1", [current.rows[0].id]);
+        await connection.query("update quest_step_revisions set is_current = false where id = $1", [
+          current.rows[0].id,
+        ]);
       }
       const inserted = await connection.query<{ id: string }>(
         `insert into quest_step_revisions
@@ -794,9 +905,21 @@ export async function createQuestStepRevision(
             is_current, created_at, title, description, step_type)
          values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6, $7, $8)
          returning id`,
-        [stepId, next, input.sourceId, input.changeSummary, createdBy, input.title, input.description, input.stepType],
+        [
+          stepId,
+          next,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.title,
+          input.description,
+          input.stepType,
+        ],
       );
-      return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next, title: input.title } };
+      return {
+        ok: true,
+        value: { id: inserted.rows[0]!.id, revisionNo: next, title: input.title },
+      };
     });
   } catch (error) {
     return { ok: false, error: mapPgError(error) ?? "invalid_reference" };
@@ -818,14 +941,18 @@ export async function createStepConditionRevision(
         [conditionId],
       );
       if (identity.rows.length === 0) return { ok: false, error: "condition_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       const current = await connection.query<{ id: string; revision_no: number }>(
         "select id, revision_no from step_condition_revisions where step_condition_id = $1 and is_current = true for update",
         [conditionId],
       );
       const next = Number(current.rows[0]?.revision_no ?? 0) + 1;
       if (current.rows[0]) {
-        await connection.query("update step_condition_revisions set is_current = false where id = $1", [current.rows[0].id]);
+        await connection.query(
+          "update step_condition_revisions set is_current = false where id = $1",
+          [current.rows[0].id],
+        );
       }
       const inserted = await connection.query<{ id: string }>(
         `insert into step_condition_revisions
@@ -833,9 +960,21 @@ export async function createStepConditionRevision(
             is_current, created_at, condition_type, params, description)
          values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6::condition_type, $7::jsonb, $8)
          returning id`,
-        [conditionId, next, input.sourceId, input.changeSummary, createdBy, input.conditionType, JSON.stringify(input.params), input.description],
+        [
+          conditionId,
+          next,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.conditionType,
+          JSON.stringify(input.params),
+          input.description,
+        ],
       );
-      return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next, title: "Условие шага" } };
+      return {
+        ok: true,
+        value: { id: inserted.rows[0]!.id, revisionNo: next, title: "Условие шага" },
+      };
     });
   } catch (error) {
     return { ok: false, error: mapPgError(error) ?? "invalid_reference" };
@@ -864,14 +1003,18 @@ export async function createStepRewardRevision(
         [rewardId],
       );
       if (identity.rows.length === 0) return { ok: false, error: "reward_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       const current = await connection.query<{ id: string; revision_no: number }>(
         "select id, revision_no from step_reward_revisions where step_reward_id = $1 and is_current = true for update",
         [rewardId],
       );
       const next = Number(current.rows[0]?.revision_no ?? 0) + 1;
       if (current.rows[0]) {
-        await connection.query("update step_reward_revisions set is_current = false where id = $1", [current.rows[0].id]);
+        await connection.query(
+          "update step_reward_revisions set is_current = false where id = $1",
+          [current.rows[0].id],
+        );
       }
       const inserted = await connection.query<{ id: string }>(
         `insert into step_reward_revisions
@@ -879,9 +1022,23 @@ export async function createStepRewardRevision(
             is_current, created_at, item_revision_id, reward_type, amount, note, is_optimal)
          values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6, $7::reward_type, $8, $9, $10)
          returning id`,
-        [rewardId, next, input.sourceId, input.changeSummary, createdBy, input.itemRevisionId, input.rewardType, input.amount, input.note, input.isOptimal],
+        [
+          rewardId,
+          next,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.itemRevisionId,
+          input.rewardType,
+          input.amount,
+          input.note,
+          input.isOptimal,
+        ],
       );
-      return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next, title: "Награда шага" } };
+      return {
+        ok: true,
+        value: { id: inserted.rows[0]!.id, revisionNo: next, title: "Награда шага" },
+      };
     });
   } catch (error) {
     return { ok: false, error: mapPgError(error) ?? "invalid_reference" };
@@ -903,14 +1060,17 @@ export async function createQuestEdgeRevision(
         [edgeId],
       );
       if (identity.rows.length === 0) return { ok: false, error: "edge_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       const current = await connection.query<{ id: string; revision_no: number }>(
         "select id, revision_no from quest_edge_revisions where quest_edge_id = $1 and is_current = true for update",
         [edgeId],
       );
       const next = Number(current.rows[0]?.revision_no ?? 0) + 1;
       if (current.rows[0]) {
-        await connection.query("update quest_edge_revisions set is_current = false where id = $1", [current.rows[0].id]);
+        await connection.query("update quest_edge_revisions set is_current = false where id = $1", [
+          current.rows[0].id,
+        ]);
       }
       const inserted = await connection.query<{ id: string }>(
         `insert into quest_edge_revisions
@@ -918,9 +1078,19 @@ export async function createQuestEdgeRevision(
             is_current, created_at, condition)
          values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6::jsonb)
          returning id`,
-        [edgeId, next, input.sourceId, input.changeSummary, createdBy, input.condition === null ? null : JSON.stringify(input.condition)],
+        [
+          edgeId,
+          next,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.condition === null ? null : JSON.stringify(input.condition),
+        ],
       );
-      return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next, title: "Зависимость задания" } };
+      return {
+        ok: true,
+        value: { id: inserted.rows[0]!.id, revisionNo: next, title: "Зависимость задания" },
+      };
     });
   } catch (error) {
     return { ok: false, error: mapPgError(error) ?? "invalid_reference" };

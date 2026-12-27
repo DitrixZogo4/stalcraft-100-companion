@@ -2,10 +2,18 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createQuestEdgeRevision, parseQuestEdgeRevisionInput } from "@stalcraft/core";
 import { getDb } from "@/lib/auth";
 import {
-  isCsrfValid, readJsonObjectBody, requireOwnerSession,
-  sourcesErrorResponse, sourcesJsonResponse, withoutCsrfField,
+  isCsrfValid,
+  readJsonObjectBody,
+  requireOwnerSession,
+  sourcesErrorResponse,
+  sourcesJsonResponse,
+  withoutCsrfField,
 } from "@/lib/sources/api";
-import { isQuestUuid, questMutationErrorResponse, questValidationErrorResponse } from "@/lib/quests/api";
+import {
+  isQuestUuid,
+  questMutationErrorResponse,
+  questValidationErrorResponse,
+} from "@/lib/quests/api";
 
 export const dynamic = "force-dynamic";
 interface RouteContext {

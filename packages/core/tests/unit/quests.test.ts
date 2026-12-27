@@ -102,7 +102,10 @@ describe("T-302 quest validation", () => {
   });
 
   it("rejects self-targeting edges before they reach the database", () => {
-    expect(parseCreateQuestEdgeInput({ toQuestId: "bad", relation: "other", sourceId: SOURCE_ID }).success).toBe(false);
+    expect(
+      parseCreateQuestEdgeInput({ toQuestId: "bad", relation: "other", sourceId: SOURCE_ID })
+        .success,
+    ).toBe(false);
   });
 
   it("accepts bounded conditions and rejects oversized JSON", () => {

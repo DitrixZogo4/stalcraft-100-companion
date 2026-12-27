@@ -9,7 +9,11 @@ import {
   sourcesJsonResponse,
   withoutCsrfField,
 } from "@/lib/sources/api";
-import { isQuestUuid, questMutationErrorResponse, questValidationErrorResponse } from "@/lib/quests/api";
+import {
+  isQuestUuid,
+  questMutationErrorResponse,
+  questValidationErrorResponse,
+} from "@/lib/quests/api";
 
 export const dynamic = "force-dynamic";
 interface RouteContext {
@@ -36,7 +40,9 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
     if (!result.ok) return questMutationErrorResponse(result.error);
     return sourcesJsonResponse({ condition: result.value }, 201);
   } catch {
-    console.error(JSON.stringify({ service: "stalcraft-web", event: "quest_condition_create_error" }));
+    console.error(
+      JSON.stringify({ service: "stalcraft-web", event: "quest_condition_create_error" }),
+    );
     return sourcesErrorResponse(500, "internal");
   }
 }

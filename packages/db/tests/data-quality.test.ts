@@ -161,13 +161,13 @@ describe("data-quality SQL checks (PostgreSQL 18)", () => {
       // This fixture intentionally represents legacy/corrupt state so the
       // read-only quality report keeps detecting cycles even though the T-302
       // write trigger rejects all newly introduced active dependency cycles.
-      await connection.query('ALTER TABLE quest_edges DISABLE TRIGGER quest_edges_acyclic_trg');
+      await connection.query("ALTER TABLE quest_edges DISABLE TRIGGER quest_edges_acyclic_trg");
       await connection.query(
         "insert into quest_edges (from_quest_id, to_quest_id, relation, created_at) " +
           "values ($1, $2, 'prerequisite', now()), ($2, $1, 'unlocks', now())",
         [questAId, questBId],
       );
-      await connection.query('ALTER TABLE quest_edges ENABLE TRIGGER quest_edges_acyclic_trg');
+      await connection.query("ALTER TABLE quest_edges ENABLE TRIGGER quest_edges_acyclic_trg");
 
       const snapshot = await connection.query<{ id: string }>(
         "insert into source_snapshots " +
