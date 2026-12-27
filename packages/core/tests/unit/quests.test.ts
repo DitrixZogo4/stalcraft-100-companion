@@ -94,6 +94,27 @@ describe("T-302 quest validation", () => {
     expect(
       parseCreateQuestEdgeInput({
         toQuestId: QUEST_ID,
+        relation: "excludes",
+        sourceId: SOURCE_ID,
+      }).success,
+    ).toBe(true);
+    expect(
+      parseCreateQuestEdgeInput({
+        toQuestId: QUEST_ID,
+        relation: "alternative",
+        sourceId: SOURCE_ID,
+      }).success,
+    ).toBe(true);
+    expect(
+      parseCreateQuestEdgeInput({
+        toQuestId: QUEST_ID,
+        relation: "other",
+        sourceId: SOURCE_ID,
+      }).success,
+    ).toBe(false);
+    expect(
+      parseCreateQuestEdgeInput({
+        toQuestId: QUEST_ID,
         relation: "prerequisite",
         condition: "not-an-object",
         sourceId: SOURCE_ID,
