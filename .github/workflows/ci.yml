@@ -849,4 +849,3 @@ jobs:
           docker rm -f stalcraft-worker-fault >/dev/null 2>&1 || true
           docker compose down -v --remove-orphans || true
           rm -f /tmp/health.json /tmp/worker.log /tmp/minio-object.txt /tmp/job-run-before-restart.txt || true
-
