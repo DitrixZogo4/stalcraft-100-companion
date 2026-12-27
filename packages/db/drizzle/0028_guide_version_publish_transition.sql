@@ -118,11 +118,12 @@ BEGIN
   -- "items" array. Permit only their normal status-only retirement; the
   -- immutable-content trigger still protects the snapshot and pinned rows.
   IF v_snapshot_items IS NULL THEN
-    IF TG_OP = 'UPDATE'
-       AND OLD.status IN ('published', 'needs_review', 'outdated')
-       AND NEW.status IN ('needs_review', 'outdated', 'archived')
-       AND OLD.content_snapshot IS NOT DISTINCT FROM NEW.content_snapshot THEN
-      RETURN NULL;
+    IF TG_TABLE_NAME = 'guide_versions' AND TG_OP = 'UPDATE' THEN
+      IF OLD.status IN ('published', 'needs_review', 'outdated')
+         AND NEW.status IN ('needs_review', 'outdated', 'archived')
+         AND OLD.content_snapshot IS NOT DISTINCT FROM NEW.content_snapshot THEN
+        RETURN NULL;
+      END IF;
     END IF;
 
     -- New/reviewed versions must always carry a self-contained items array.
@@ -208,3 +209,17 @@ CREATE CONSTRAINT TRIGGER "guide_version_items_snapshot_item_refs_trg"
 AFTER INSERT OR UPDATE OR DELETE ON "guide_version_items"
 DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION "enforce_guide_snapshot_item_refs"();
+
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION "prevent_guide_version_item_mutation"() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'guide version items are immutable'
+    USING ERRCODE = 'check_violation',
+          CONSTRAINT = 'guide_version_items_immutable_trg';
+  RETURN NULL;
+END;
+$$;
+--> statement-breakpoint
+CREATE TRIGGER "guide_version_items_immutable_trg"
+BEFORE UPDATE OR DELETE ON "guide_version_items"
+FOR EACH ROW EXECUTE FUNCTION "prevent_guide_version_item_mutation"();
