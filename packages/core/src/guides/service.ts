@@ -1,8 +1,5 @@
 import type { DbClient, PgPoolClient } from "@stalcraft/db/client";
-import {
-  hashGuideContentSnapshot,
-  serializeGuideSnapshot,
-} from "./snapshot.ts";
+import { hashGuideContentSnapshot, serializeGuideSnapshot } from "./snapshot.ts";
 import type {
   GuideCreateInput,
   GuideCreatedRecord,
@@ -21,7 +18,11 @@ type Executor = Pick<PgPoolClient, "query">;
 type TimestampValue = Date | string;
 
 function toIso(value: TimestampValue | null): string | null {
-  return value === null ? null : value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+  return value === null
+    ? null
+    : value instanceof Date
+      ? value.toISOString()
+      : new Date(value).toISOString();
 }
 
 async function transaction<T>(
@@ -59,7 +60,10 @@ function pgErrorInfo(error: unknown): PgErrorInfo | null {
 function mapPgError(error: unknown): GuideErrorCode | null {
   const info = pgErrorInfo(error);
   if (!info) return null;
-  if (info.code === "23505" && (info.constraint === "guides_slug_unique" || info.constraint === "guides_slug_key")) {
+  if (
+    info.code === "23505" &&
+    (info.constraint === "guides_slug_unique" || info.constraint === "guides_slug_key")
+  ) {
     return "slug_conflict";
   }
   if (info.code === "23503" && info.constraint?.includes("source")) return "source_not_found";
@@ -81,11 +85,7 @@ function snapshotMatchesPinnedItems(
 
   return items.every((item, index) => {
     const snapshotItem = snapshotItems[index];
-    if (
-      snapshotItem === null ||
-      typeof snapshotItem !== "object" ||
-      Array.isArray(snapshotItem)
-    ) {
+    if (snapshotItem === null || typeof snapshotItem !== "object" || Array.isArray(snapshotItem)) {
       return false;
     }
     const record = snapshotItem as Record<string, unknown>;
@@ -289,10 +289,9 @@ export async function submitGuideVersionForReview(
       if (!version) return { ok: false, error: "version_not_found" };
       if (version.status !== "draft") return { ok: false, error: "version_state_conflict" };
       if (!hashIsValid(version)) return { ok: false, error: "content_hash_mismatch" };
-      await connection.query(
-        "update guide_versions set status = 'in_review' where id = $1",
-        [versionId],
-      );
+      await connection.query("update guide_versions set status = 'in_review' where id = $1", [
+        versionId,
+      ]);
       return { ok: true, value: { id: versionId, status: "in_review" } };
     });
   } catch (error) {
@@ -396,8 +395,7 @@ export async function listGuides(client: DbClient): Promise<readonly GuideSummar
     title: row.title,
     guideType: row.guide_type as GuideSummary["guideType"],
     sideScope: row.side_scope as GuideSummary["sideScope"],
-    latestPublishedVersionNo:
-      row.latest_version_no === null ? null : Number(row.latest_version_no),
+    latestPublishedVersionNo: row.latest_version_no === null ? null : Number(row.latest_version_no),
     latestPublishedAt: toIso(row.latest_published_at),
     versionCount: Number(row.version_count),
   }));
@@ -411,10 +409,7 @@ export async function listGuideVersions(
     id: string;
     slug: string;
     title: string;
-  }>(
-    "select id, slug, title from guides where slug = $1 and archived_at is null",
-    [guideSlug],
-  );
+  }>("select id, slug, title from guides where slug = $1 and archived_at is null", [guideSlug]);
   const guide = guideResult.rows[0];
   if (!guide) return null;
   const versions = await client.pool.query<VersionSummaryRow>(
