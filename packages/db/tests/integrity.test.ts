@@ -1366,11 +1366,12 @@ describe("database integrity on real PostgreSQL 18", () => {
         await q1<{ id: string }>(
           `insert into guide_versions
              (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
-           values ($1, 82, 'in_review', '{"items":[]}'::jsonb, 'hash-82', now(), $2)
+           values ($1, 82, 'draft', '{"items":[]}'::jsonb, 'hash-82', now(), $2)
            returning id`,
           [guideId, seedSourceId],
         )
       ).id;
+      await q("update guide_versions set status = 'in_review' where id = $1", [reviewVersion]);
 
       await q(
         "update guide_versions set status = 'published', published_at = now(), published_by = $1 where id = $2",
@@ -1436,10 +1437,11 @@ describe("database integrity on real PostgreSQL 18", () => {
         await q1<{ id: string }>(
           `insert into guide_versions
              (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
-           values ($1, 2, 'in_review', '{"items":[]}'::jsonb, 'hash-2', now(), $2) returning id`,
+           values ($1, 2, 'draft', '{"items":[]}'::jsonb, 'hash-2', now(), $2) returning id`,
           [guideId, seedSourceId],
         )
       ).id;
+      await q("update guide_versions set status = 'in_review' where id = $1", [publishedId]);
       await q(
         "update guide_versions set status = 'published', published_at = now() where id = $1",
         [publishedId],
@@ -1501,7 +1503,7 @@ describe("database integrity on real PostgreSQL 18", () => {
         await q1<{ id: string }>(
           `insert into guide_versions
              (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
-           values ($1, 81, 'in_review', '{"items":[]}'::jsonb, 'hash-81', now(), $2) returning id`,
+           values ($1, 81, 'draft', '{"items":[]}'::jsonb, 'hash-81', now(), $2) returning id`,
           [guideId, seedSourceId],
         )
       ).id;
