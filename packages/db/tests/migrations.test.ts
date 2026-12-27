@@ -1300,14 +1300,14 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(result.rolledBack).toEqual([latestTag]);
         expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
 
-        // 0023 adds only the item_import_runs table. Its rollback removes
-        // that table; the 0022 EXBO source seed and prior claim-import tables
-        // remain. `_rollback_probe` replaces the removed table in the count.
+        // 0025 only removes the EXBO source protection trigger/function.
+        // Earlier item-import tables and source seed remain; the probe is an
+        // additional public table while the down migration is still applied.
         const tablesAfterSingleRollback = await getPublicTableNames(client);
-        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT);
+        expect(tablesAfterSingleRollback).toHaveLength(EXPECTED_TABLE_COUNT + 1);
         expect(tablesAfterSingleRollback).toContain("claim_import_operations");
         expect(tablesAfterSingleRollback).toContain("claim_import_operation_rows");
-        expect(tablesAfterSingleRollback).not.toContain("item_import_runs");
+        expect(tablesAfterSingleRollback).toContain("item_import_runs");
         expect(tablesAfterSingleRollback).toContain("audit_log");
         expect(tablesAfterSingleRollback).toContain("backup_runs");
         expect(tablesAfterSingleRollback).toContain("impact_analyses");
@@ -1323,6 +1323,11 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
         expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);
         expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
+        expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(0);
+        const exboFunctionAfterSingleRollback = await client.pool.query<{ proname: string }>(
+          "select proname from pg_proc where proname = 'protect_exbo_item_source'",
+        );
+        expect(exboFunctionAfterSingleRollback.rows).toHaveLength(0);
         const functions0019AfterSingleRollback = await client.pool.query<{ proname: string }>(
           "select proname from pg_proc where proname in ('prevent_source_delete', 'prevent_source_truncate', 'protect_manual_owner_source_config') order by proname",
         );
@@ -1382,7 +1387,8 @@ describe("migrations against real PostgreSQL 18", () => {
             where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
         );
         expect(columnsAfterSingleRollback.rows).toEqual([{ column_name: "idempotency_key" }]);
-        expect(await countRows(client, "sources")).toBe(1);
+        // The two protected source seeds both remain after rolling back 0025.
+        expect(await countRows(client, "sources")).toBe(2);
         expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 1);
         const probeAfter = await client.pool.query<{ pid: number }>(
           "select pid from public._rollback_probe",
@@ -1417,6 +1423,11 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
         expect(await countTriggers(client, "source_snapshots_append_only_trg")).toBe(1);
         expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(1);
+        expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(1);
+        const exboFunctionAfterSingleReapply = await client.pool.query<{ proname: string }>(
+          "select proname from pg_proc where proname = 'protect_exbo_item_source'",
+        );
+        expect(exboFunctionAfterSingleReapply.rows).toHaveLength(1);
         const functions0019AfterSingleReapply = await client.pool.query<{ proname: string }>(
           "select proname from pg_proc where proname in ('prevent_source_delete', 'prevent_source_truncate', 'protect_manual_owner_source_config') order by proname",
         );
