@@ -1036,7 +1036,7 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tablesAfterPartial).toContain("impact_analyses");
     expect(tablesAfterPartial).toContain("impact_items");
     expect(tablesAfterPartial).toContain("impact_item_review_items");
-    // Migration 0017 is older than the eight rolled-back migrations (0020–0026),
+    // Migration 0017 is older than the eight rolled-back migrations (0020–0027),
     // so the backup table and its enum types must remain installed.
     expect(tablesAfterPartial).toContain("backup_runs");
     const indexAfterPartial = await client.pool.query<{ indexname: string }>(
@@ -1090,7 +1090,7 @@ describe("migrations against real PostgreSQL 18", () => {
         where n.nspname = 'public' and rel.relname = 'reward_items'
           and con.conname = 'reward_items_reward_type_non_item_chk'`,
     );
-    // 0016 is still applied after rolling back the last seven migrations, so
+    // 0016 is still applied after rolling back the last eight migrations, so
     // the bidirectional CHECK remains.
     expect(nonItemCheckAfterPartial.rows).toEqual([
       { conname: "reward_items_reward_type_non_item_chk" },
