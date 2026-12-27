@@ -29,4 +29,8 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$;
+$;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS "guide_versions_immutability_trg" ON "guide_versions";
+--> statement-breakpoint
+CREATE TRIGGER "guide_versions_immutability_trg" BEFORE UPDATE OR DELETE ON "guide_versions" FOR EACH ROW EXECUTE FUNCTION "enforce_guide_version_immutability"();
