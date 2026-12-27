@@ -23,7 +23,24 @@ function normalizeJson(value: unknown, seen: Set<object>): GuideJsonValue {
   if (Array.isArray(value)) {
     if (seen.has(value)) throw new TypeError("Snapshot cannot contain circular references.");
     seen.add(value);
-    const normalized = value.map((item) => normalizeJson(item, seen));
+    const ownKeys = Reflect.ownKeys(value);
+    for (const key of ownKeys) {
+      if (key === "length") continue;
+      if (
+        typeof key === "symbol" ||
+        !/^(0|[1-9]\\d*)$/.test(key) ||
+        Number(key) >= value.length
+      ) {
+        throw new TypeError("Snapshot arrays cannot contain symbol or custom properties.");
+      }
+    }
+    const normalized: GuideJsonValue[] = [];
+    for (let index = 0; index < value.length; index += 1) {
+      if (!Object.prototype.hasOwnProperty.call(value, index)) {
+        throw new TypeError("Snapshot arrays cannot contain sparse entries.");
+      }
+      normalized.push(normalizeJson(value[index], seen));
+    }
     seen.delete(value);
     return normalized;
   }
@@ -34,16 +51,27 @@ function normalizeJson(value: unknown, seen: Set<object>): GuideJsonValue {
       throw new TypeError("Snapshot values must be plain JSON objects.");
     }
     if (seen.has(record)) throw new TypeError("Snapshot cannot contain circular references.");
+    if (Object.getOwnPropertySymbols(record).length > 0) {
+      throw new TypeError("Snapshot objects cannot contain symbol keys.");
+    }
+    const enumerableKeys = Object.keys(record);
+    if (Object.getOwnPropertyNames(record).length !== enumerableKeys.length) {
+      throw new TypeError("Snapshot objects cannot contain non-enumerable properties.");
+    }
     seen.add(record);
     const normalized: Record<string, GuideJsonValue> = Object.create(null) as Record<
       string,
       GuideJsonValue
     >;
-    for (const key of Object.keys(record).sort()) {
-      if (record[key] === undefined) {
+    for (const key of enumerableKeys.sort()) {
+      const descriptor = Object.getOwnPropertyDescriptor(record, key);
+      if (!descriptor || !("value" in descriptor)) {
+        throw new TypeError("Snapshot objects cannot contain accessor properties.");
+      }
+      if (descriptor.value === undefined) {
         throw new TypeError("Snapshot cannot contain undefined values.");
       }
-      normalized[key] = normalizeJson(record[key], seen);
+      normalized[key] = normalizeJson(descriptor.value, seen);
     }
     seen.delete(record);
     return normalized;
