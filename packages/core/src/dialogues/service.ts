@@ -55,9 +55,7 @@ async function transaction<T>(
   }
 }
 
-function pgInfo(
-  error: unknown,
-): {
+function pgInfo(error: unknown): {
   code: string | undefined;
   constraint: string | undefined;
   message: string | undefined;
