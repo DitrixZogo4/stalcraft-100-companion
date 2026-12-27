@@ -61,10 +61,11 @@ test.describe("dialogue editor (E2E)", () => {
     // Nodes are displayed in saved position order; intro is the first node.
     // Node order follows the saved position field in the dialogue tree.
     const introNode = page.locator(".dialogue-node-card").first();
-    const optionForm = introNode
+    const optionDetails = introNode
       .locator("details")
-      .filter({ hasText: "Добавить вариант ответа" })
-      .locator("form");
+      .filter({ hasText: "Добавить вариант ответа" });
+    await optionDetails.locator("summary").click();
+    const optionForm = optionDetails.locator("form");
     await optionForm.locator('input[name="optionKey"]').fill("e2e-ask-about-task");
     await optionForm.locator('textarea[name="text"]').fill("Do you have any work?");
     await optionForm.locator('input[name="position"]').fill("0");
@@ -78,9 +79,14 @@ test.describe("dialogue editor (E2E)", () => {
     await expect(page.getByText("Do you have any work?", { exact: true })).toBeVisible();
     await expect(page.getByText(/Не рекомендован/)).toBeVisible();
 
-    const consequenceForm = page
-      .locator("form")
-      .filter({ has: page.locator('input[name="consequenceKey"]') });
+    const optionCard = page
+      .locator(".dialogue-option-card")
+      .filter({ hasText: "e2e-ask-about-task" });
+    const consequenceDetails = optionCard
+      .locator("details")
+      .filter({ hasText: "Добавить последствие" });
+    await consequenceDetails.locator("summary").click();
+    const consequenceForm = consequenceDetails.locator("form");
     await consequenceForm.locator('input[name="consequenceKey"]').fill("e2e-reputation");
     await consequenceForm.locator('select[name="consequenceType"]').selectOption("reputation");
     await consequenceForm
