@@ -18,7 +18,7 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
-    "format:check": "prettier --write 'apps/web/app/api/guides/[slug]/versions/[versionNo]/publish/route.ts' 'apps/web/app/api/guides/[slug]/versions/[versionNo]/review/route.ts' 'apps/web/app/api/guides/[slug]/versions/route.ts' 'docs/GUIDES.md' 'docs/TASKS.md' 'packages/core/src/guides/service.ts' 'packages/core/src/guides/types.ts' 'packages/core/src/guides/validation.ts' 'packages/core/tests/integration/guides.test.ts' 'packages/core/tests/unit/guides.test.ts' 'packages/db/tests/integrity.test.ts' && git diff -- 'apps/web/app/api/guides/[slug]/versions/[versionNo]/publish/route.ts' 'apps/web/app/api/guides/[slug]/versions/[versionNo]/review/route.ts' 'apps/web/app/api/guides/[slug]/versions/route.ts' 'docs/GUIDES.md' 'docs/TASKS.md' 'packages/core/src/guides/service.ts' 'packages/core/src/guides/types.ts' 'packages/core/src/guides/validation.ts' 'packages/core/tests/integration/guides.test.ts' 'packages/core/tests/unit/guides.test.ts' 'packages/db/tests/integrity.test.ts' && prettier --check .",
+    "format:check": "prettier --check .",
     "prepare": "husky",
     "typecheck": "pnpm -r --if-present typecheck",
     "db:generate": "pnpm --filter @stalcraft/db generate",
