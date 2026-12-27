@@ -18,7 +18,7 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
-    "format:check": "prettier --write packages/core/tests/integration/dialogues.test.ts && git diff -- packages/core/tests/integration/dialogues.test.ts && prettier --check .",
+    "format:check": "prettier --check .",
     "prepare": "husky",
     "typecheck": "pnpm -r --if-present typecheck",
     "db:generate": "pnpm --filter @stalcraft/db generate",
