@@ -41,6 +41,15 @@ jobs:
           git restore --source=HEAD -- .github/workflows/ci.yml
           pnpm format:check --ignore-path .prettierignore --ignore-pattern '!**/.github/workflows/ci.yml' || true
           pnpm exec prettier --check .github/workflows/ci.yml || true
+      - name: Publish formatted CI workflow on helper branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          encoded="$(base64 -w0 /tmp/ci-formatted.yml)"
+          jq -n --arg message "chore: retain Prettier-formatted CI workflow" --arg content "$encoded" --arg branch "chore/t206-one-time-format-runner" '{message: $message, content: $content, branch: $branch}' \
+            | gh api -X PUT "repos/${GITHUB_REPOSITORY}/contents/ci-formatted.yml" --input -
+
       - name: Commit all non-workflow formatting updates
         env:
           GH_TOKEN: ${{ github.token }}
