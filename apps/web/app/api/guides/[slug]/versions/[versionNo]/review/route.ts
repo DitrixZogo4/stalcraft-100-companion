@@ -34,7 +34,9 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
     if (!result.ok) return guideMutationErrorResponse(result.error);
     return sourcesJsonResponse({ version: result.value }, 200);
   } catch {
-    console.error(JSON.stringify({ service: "stalcraft-web", event: "guide_version_review_error" }));
+    console.error(
+      JSON.stringify({ service: "stalcraft-web", event: "guide_version_review_error" }),
+    );
     return sourcesErrorResponse(500, "internal");
   }
 }
