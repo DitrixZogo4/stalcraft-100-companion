@@ -1030,7 +1030,9 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tablesAfterPartial).toContain("impact_analyses");
     expect(tablesAfterPartial).toContain("impact_items");
     expect(tablesAfterPartial).toContain("impact_item_review_items");
-    expect(tablesAfterPartial).not.toContain("backup_runs");
+    // Migration 0017 is older than the six rolled-back migrations (0020–0025),
+    // so the backup table and its enum types must remain installed.
+    expect(tablesAfterPartial).toContain("backup_runs");
     const indexAfterPartial = await client.pool.query<{ indexname: string }>(
       "select indexname from pg_indexes where schemaname = 'public' and indexname = 'job_runs_started_at_id_idx'",
     );
@@ -1063,9 +1065,12 @@ describe("migrations against real PostgreSQL 18", () => {
     );
     expect(enumAfterPartial.rows).toEqual([{ typname: "review_item_status" }]);
     const backupEnumsAfterPartial = await client.pool.query<{ typname: string }>(
-      "select typname from pg_type where typname in ('backup_type', 'backup_run_status')",
+      "select typname from pg_type where typname in ('backup_type', 'backup_run_status') order by typname",
     );
-    expect(backupEnumsAfterPartial.rows).toHaveLength(0);
+    expect(backupEnumsAfterPartial.rows).toEqual([
+      { typname: "backup_run_status" },
+      { typname: "backup_type" },
+    ]);
     const impactEnumsAfterPartial = await client.pool.query<{ typname: string }>(
       "select typname from pg_type where typname in ('impact_subject_type', 'impact_outcome', 'revision_kind')",
     );
@@ -1190,10 +1195,10 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(full.rolledBack[3]).toBe("0022_seed_stalzone_item_database");
     expect(full.rolledBack[4]).toBe("0021_claim_import_operations");
     expect(full.rolledBack[5]).toBe("0020_audit_log");
-    expect(full.rolledBack[8]).toBe("0019_sources_no_physical_delete");
-    expect(full.rolledBack[9]).toBe("0018_job_runs_started_at_id_index");
-    expect(full.rolledBack[6]).toBe("0017_backup_runs");
-    expect(full.rolledBack[7]).toBe("0016_reward_items_type_revision_check");
+    expect(full.rolledBack[6]).toBe("0019_sources_no_physical_delete");
+    expect(full.rolledBack[7]).toBe("0018_job_runs_started_at_id_index");
+    expect(full.rolledBack[8]).toBe("0017_backup_runs");
+    expect(full.rolledBack[9]).toBe("0016_reward_items_type_revision_check");
     expect(full.rolledBack[10]).toBe("0015_impact_analysis");
     expect(full.rolledBack[11]).toBe("0014_review_items");
     expect(full.rolledBack[12]).toBe("0013_source_snapshot_idempotency");
