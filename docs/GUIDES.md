@@ -6,14 +6,14 @@
 
 Каждый гайд имеет стабильный `guides.id` и `slug`. Его версии нумеруются отдельно и монотонно по `guide_id`.
 
-| Переход | Разрешено | Условие |
-| --- | --- | --- |
-| создание → `draft` | Да | Только через owner-only API; новый номер назначается под транзакционной advisory-блокировкой |
-| `draft` → `in_review` | Да | Сохранённый SHA-256 совпадает с каноническим snapshot |
-| `in_review` → `published` | Да, один раз | SHA-256 повторно проверен; `published_at` и `published_by` устанавливаются в этом же переходе |
-| `published` → `needs_review` / `outdated` / `archived` | Да | Содержимое snapshot и его hash остаются неизменными |
-| любой другой переход | Нет | PostgreSQL trigger отклоняет изменение |
-| прямая вставка со статусом `published` | Нет | PostgreSQL trigger требует сначала создать `draft` |
+| Переход                                                | Разрешено    | Условие                                                                                       |
+| ------------------------------------------------------ | ------------ | --------------------------------------------------------------------------------------------- |
+| создание → `draft`                                     | Да           | Только через owner-only API; новый номер назначается под транзакционной advisory-блокировкой  |
+| `draft` → `in_review`                                  | Да           | Сохранённый SHA-256 совпадает с каноническим snapshot                                         |
+| `in_review` → `published`                              | Да, один раз | SHA-256 повторно проверен; `published_at` и `published_by` устанавливаются в этом же переходе |
+| `published` → `needs_review` / `outdated` / `archived` | Да           | Содержимое snapshot и его hash остаются неизменными                                           |
+| любой другой переход                                   | Нет          | PostgreSQL trigger отклоняет изменение                                                        |
+| прямая вставка со статусом `published`                 | Нет          | PostgreSQL trigger требует сначала создать `draft`                                            |
 
 Ни сервис, ни SQL не могут заменить уже сохранённые `content_snapshot`, `content_hash`, номер версии, происхождение или идентификатор гайда. Версия, которая когда-либо была опубликована, не удаляется.
 
@@ -39,15 +39,15 @@
 
 Все endpoints требуют owner session, используют CSRF для POST и отвечают с `Cache-Control: no-store`.
 
-| Метод и путь | Назначение |
-| --- | --- |
-| `GET /api/guides` | Список гайдов и краткие сведения о последней опубликованной версии |
-| `POST /api/guides` | Создать стабильную запись гайда |
-| `GET /api/guides/{slug}/versions` | История версий и статусы |
-| `POST /api/guides/{slug}/versions` | Создать `draft` с source, optional game version/change event и snapshot items |
-| `GET /api/guides/{slug}/versions/{versionNo}` | Просмотреть точную версию, включая неопубликованный draft (только владелец) |
-| `POST /api/guides/{slug}/versions/{versionNo}/review` | Перевести `draft` в `in_review` |
-| `POST /api/guides/{slug}/versions/{versionNo}/publish` | Опубликовать проверенную версию |
+| Метод и путь                                           | Назначение                                                                    |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `GET /api/guides`                                      | Список гайдов и краткие сведения о последней опубликованной версии            |
+| `POST /api/guides`                                     | Создать стабильную запись гайда                                               |
+| `GET /api/guides/{slug}/versions`                      | История версий и статусы                                                      |
+| `POST /api/guides/{slug}/versions`                     | Создать `draft` с source, optional game version/change event и snapshot items |
+| `GET /api/guides/{slug}/versions/{versionNo}`          | Просмотреть точную версию, включая неопубликованный draft (только владелец)   |
+| `POST /api/guides/{slug}/versions/{versionNo}/review`  | Перевести `draft` в `in_review`                                               |
+| `POST /api/guides/{slug}/versions/{versionNo}/publish` | Опубликовать проверенную версию                                               |
 
 Создание версии атомарно: вставка строки `guide_versions` и всех `guide_version_items` выполняется в одной транзакции. При неверной ссылке, хеше или snapshot вся транзакция откатывается. Повторный запрос не создаёт вторую запись с тем же номером версии.
 
