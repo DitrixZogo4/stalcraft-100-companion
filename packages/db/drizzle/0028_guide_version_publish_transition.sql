@@ -198,15 +198,3 @@ CREATE CONSTRAINT TRIGGER "guide_version_items_snapshot_item_refs_trg"
 AFTER INSERT OR UPDATE OR DELETE ON "guide_version_items"
 DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION "enforce_guide_snapshot_item_refs"();
---> statement-breakpoint
-CREATE OR REPLACE FUNCTION "prevent_guide_version_item_mutation"() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  RAISE EXCEPTION 'guide version items are immutable'
-    USING ERRCODE = 'check_violation',
-          CONSTRAINT = 'guide_version_items_immutable_trg';
-END;
-$$;
---> statement-breakpoint
-CREATE TRIGGER "guide_version_items_immutable_trg"
-BEFORE UPDATE OR DELETE ON "guide_version_items"
-FOR EACH ROW EXECUTE FUNCTION "prevent_guide_version_item_mutation"();
