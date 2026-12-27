@@ -74,7 +74,7 @@ const sourceFields = {
 };
 
 const jsonObjectSchema = (maxBytes: number) =>
-  z.unknown().refine(
+  z.custom<Record<string, unknown> | null>(
     (value) => value === null || isBoundedJsonObject(value, maxBytes),
     "Expected a bounded JSON object or null.",
   );
