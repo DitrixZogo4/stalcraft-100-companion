@@ -66,7 +66,7 @@ test.describe("dialogue editor (E2E)", () => {
     await optionForm.locator('input[name="position"]').fill("0");
     await optionForm
       .locator('select[name="nextNodeId"]')
-      .selectOption({ label: /e2e-dialogue-next/ });
+      .selectOption({ label: "e2e-dialogue-next · I have a task for you." });
     await optionForm.locator('textarea[name="requirement"]').fill('{"faction":"stalker"}');
     await optionForm.locator('select[name="sourceId"]').selectOption({ index: 0 });
     await optionForm.getByRole("button", { name: "Добавить вариант" }).click();
