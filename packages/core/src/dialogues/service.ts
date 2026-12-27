@@ -387,7 +387,7 @@ export async function listDialogues(
        from dialogue_nodes dn
        left join quests q on q.id = dn.quest_id
        left join lateral (
-         select text, position, created_at
+         select text, npc_name, position, created_at
            from dialogue_node_revisions
           where node_id = dn.id and is_current = true
           order by revision_no desc limit 1
