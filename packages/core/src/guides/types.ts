@@ -124,6 +124,7 @@ export type GuideErrorCode =
   | "invalid_input"
   | "invalid_snapshot"
   | "content_hash_mismatch"
+  | "snapshot_reference_mismatch"
   | "guide_not_found"
   | "source_not_found"
   | "slug_conflict"
