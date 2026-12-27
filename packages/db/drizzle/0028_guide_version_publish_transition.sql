@@ -2,6 +2,14 @@
 -- making the snapshot, checksum, revision references or provenance mutable.
 CREATE OR REPLACE FUNCTION "enforce_guide_version_immutability"() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status = 'published' OR NEW.published_at IS NOT NULL OR NEW.published_by IS NOT NULL THEN
+      RAISE EXCEPTION 'guide versions must be inserted as drafts without publication metadata'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+
   IF TG_OP = 'DELETE' THEN
     IF OLD.published_at IS NOT NULL OR OLD.status = 'published' THEN
       RAISE EXCEPTION 'published guide version cannot be deleted' USING ERRCODE = 'check_violation';
@@ -64,4 +72,8 @@ BEGIN
 
   RETURN NEW;
 END;
-$$;
+$;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS "guide_versions_immutability_trg" ON "guide_versions";
+--> statement-breakpoint
+CREATE TRIGGER "guide_versions_immutability_trg" BEFORE INSERT OR UPDATE OR DELETE ON "guide_versions" FOR EACH ROW EXECUTE FUNCTION "enforce_guide_version_immutability"();
