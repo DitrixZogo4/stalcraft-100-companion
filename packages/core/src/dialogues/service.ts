@@ -3,7 +3,9 @@ import type {
   ChoiceConsequenceCreateInput,
   ChoiceConsequenceCreatedRecord,
   ChoiceConsequenceRevisionInput,
+  ChoiceConsequenceRevisionSummary,
   ChoiceConsequenceSummary,
+  DialogueSpeaker,
   DialogueCreateInput,
   DialogueCreatedRecord,
   DialogueDetail,
@@ -232,9 +234,7 @@ function mapNode(row: NodeRow): DialogueNodeSummary {
     revision: row.revision_id === null ? null : {
       id: row.revision_id,
       revisionNo: Number(row.revision_no),
-      speaker: (row.speaker ?? "other") as DialogueNodeSummary["revision"] extends infer R
-        ? R extends { speaker: infer S } ? S : never
-        : never,
+      speaker: (row.speaker ?? "other") as DialogueSpeaker,
       npcName: row.npc_name,
       text: row.text ?? "",
       position: Number(row.position ?? 0),
@@ -451,12 +451,15 @@ export async function getDialogue(client: DbClient, dialogueId: string): Promise
       [optionRevisionIds],
     )
   );
-  const nodes = nodeResult.rows.map(mapNode);
-  for (const node of nodes) {
-    node.options = optionRows
-      .filter((option) => option.node_id === node.id)
-      .map((option) => mapOption(option, claimRows, consequenceRows));
-  }
+  const nodes = nodeResult.rows.map((row) => {
+    const node = mapNode(row);
+    return {
+      ...node,
+      options: optionRows
+        .filter((option) => option.node_id === node.id)
+        .map((option) => mapOption(option, claimRows, consequenceRows)),
+    };
+  });
   const quest = nodeResult.rows.find((row) => row.quest_id !== null);
   return {
     dialogueId,
