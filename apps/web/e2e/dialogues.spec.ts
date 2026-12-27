@@ -99,8 +99,11 @@ test.describe("dialogue editor (E2E)", () => {
     await consequenceForm.getByRole("button", { name: "Добавить последствие" }).click();
     await expect(page.getByText("e2e-reputation", { exact: true })).toBeVisible();
     await expect(
-      page.getByText("Reputation increases by 25 points.", { exact: true }),
-    ).toBeVisible();
+      optionCard
+        .locator(".dialogue-consequence-row")
+        .filter({ hasText: "e2e-reputation" })
+        .locator("span"),
+    ).toContainText("Reputation increases by 25 points.");
 
     const response = await page.request.get(dialogueUrl.replace("/dialogues/", "/api/dialogues/"));
     expect(response.status()).toBe(200);
