@@ -987,11 +987,11 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 7);
     expect(await countRows(client, "sources")).toBe(1);
     // 0009/0010 (manual seed), 0013 (idempotency_key), 0015 (impact tables)
-    // and 0016 (reward_items CHECK) remain applied. T-206 migrations 0022–0025,
+    // and 0016 (reward_items CHECK) remain applied. T-206 migrations 0022–0025 and T-302 migration 0026,
     // claim-import migration 0021 and audit-log migration 0020 were rolled back.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
     expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(0);
-    // Migration 0019 is not part of this seven-step rollback (0020–0025),
+    // Migration 0019 is not part of this seven-step rollback (0020–0026),
     // so its source immutability triggers and functions must remain installed.
     expect(await countTriggers(client, "sources_no_delete_trg")).toBe(1);
     expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
