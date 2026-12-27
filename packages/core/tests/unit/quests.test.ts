@@ -7,7 +7,6 @@ import {
   parseCreateStepRewardInput,
   parseQuestListQuery,
   parseQuestRevisionInput,
-  parseQuestStepRevisionInput,
   parseStepConditionRevisionInput,
   parseStepRewardRevisionInput,
 } from "../../src/quests/validation.ts";
