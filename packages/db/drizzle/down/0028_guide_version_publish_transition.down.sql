@@ -29,7 +29,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$;
+$$;
 --> statement-breakpoint
 DROP TRIGGER IF EXISTS "guide_versions_immutability_trg" ON "guide_versions";
 --> statement-breakpoint
