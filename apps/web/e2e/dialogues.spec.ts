@@ -126,6 +126,14 @@ test.describe("dialogue editor (E2E)", () => {
 
     await page.goto("/dialogues");
     await expect(page.getByRole("heading", { name: "Диалоговые деревья" })).toBeVisible();
-    await expect(page.getByText("e2e-dialogue-intro", { exact: true })).toBeVisible();
+    const dialogueRow = page
+      .locator(".dialogue-table tbody tr")
+      .filter({ hasText: "Welcome. Do you need anything?" });
+    await expect(dialogueRow).toBeVisible();
+    await expect(dialogueRow.locator("td").nth(1)).toContainText(
+      "Welcome. Do you need anything?",
+    );
+    await expect(dialogueRow.locator("td").nth(2)).toHaveText("2");
+    await expect(dialogueRow.locator("td").nth(3)).toHaveText("1");
   });
 });
