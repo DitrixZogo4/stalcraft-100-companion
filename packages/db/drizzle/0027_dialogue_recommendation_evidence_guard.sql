@@ -9,6 +9,13 @@ DECLARE
   v_option_id uuid;
 BEGIN
   IF TG_TABLE_NAME = 'dialogue_option_revisions' THEN
+    -- Serialize recommendation writes with claim confidence/link changes. Match
+    -- the application service's revisionLock key so direct SQL cannot race it.
+    PERFORM pg_advisory_xact_lock(
+      hashtext('stalcraft.revision'),
+      hashtext('dialogue-option:' || NEW.option_id::text)
+    );
+
     IF NEW.is_current = true AND NEW.is_recommended = true THEN
       IF NOT EXISTS (
         SELECT 1
@@ -40,7 +47,16 @@ BEGIN
         FROM dialogue_option_revisions r
        WHERE r.id IN (OLD.dialogue_option_revision_id, NEW.dialogue_option_revision_id)
          AND r.option_id IS NOT NULL
+       ORDER BY r.option_id
     LOOP
+      -- Lock every affected option in stable order. This prevents a concurrent
+      -- claim downgrade from committing between a recommendation's evidence
+      -- check and its INSERT/UPDATE commit (including direct SQL writers).
+      PERFORM pg_advisory_xact_lock(
+        hashtext('stalcraft.revision'),
+        hashtext('dialogue-option:' || v_option_id::text)
+      );
+
       IF EXISTS (
         SELECT 1
           FROM dialogue_option_revisions recommended
