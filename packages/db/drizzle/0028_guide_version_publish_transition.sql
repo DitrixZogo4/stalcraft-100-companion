@@ -77,3 +77,111 @@ $;
 DROP TRIGGER IF EXISTS "guide_versions_immutability_trg" ON "guide_versions";
 --> statement-breakpoint
 CREATE TRIGGER "guide_versions_immutability_trg" BEFORE INSERT OR UPDATE OR DELETE ON "guide_versions" FOR EACH ROW EXECUTE FUNCTION "enforce_guide_version_immutability"();
+
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION "enforce_guide_snapshot_item_refs"() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  v_version_id uuid;
+  v_snapshot jsonb;
+  v_snapshot_items jsonb;
+  v_snapshot_item jsonb;
+  v_item record;
+  v_expected_revision_id uuid;
+  v_item_count integer;
+  v_position_count integer;
+BEGIN
+  IF TG_TABLE_NAME = 'guide_versions' THEN
+    v_version_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END;
+  ELSE
+    v_version_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.guide_version_id ELSE NEW.guide_version_id END;
+  END IF;
+
+  SELECT content_snapshot
+    INTO v_snapshot
+    FROM guide_versions
+   WHERE id = v_version_id;
+
+  -- Draft deletion cascades to guide_version_items. There is no snapshot left
+  -- to compare, so the deferred child trigger becomes a no-op.
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  v_snapshot_items := v_snapshot -> 'items';
+  IF jsonb_typeof(v_snapshot_items) IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'guide snapshot items must be a JSON array'
+      USING ERRCODE = 'check_violation',
+            CONSTRAINT = 'guide_version_snapshot_items_match_trg';
+  END IF;
+
+  v_item_count := jsonb_array_length(v_snapshot_items);
+  SELECT count(*)::integer
+    INTO v_position_count
+    FROM guide_version_items
+   WHERE guide_version_id = v_version_id;
+
+  IF v_item_count <> v_position_count THEN
+    RAISE EXCEPTION 'guide snapshot item count does not match pinned revision rows'
+      USING ERRCODE = 'check_violation',
+            CONSTRAINT = 'guide_version_snapshot_items_match_trg';
+  END IF;
+
+  FOR v_item IN
+    SELECT position, item_type, quest_revision_id, quest_step_revision_id,
+           dialogue_option_revision_id, map_marker_revision_id,
+           collectible_revision_id, reward_campaign_revision_id, note
+      FROM guide_version_items
+     WHERE guide_version_id = v_version_id
+     ORDER BY position
+  LOOP
+    IF v_item.position >= v_item_count THEN
+      RAISE EXCEPTION 'guide snapshot item positions must be contiguous and zero-based'
+        USING ERRCODE = 'check_violation',
+              CONSTRAINT = 'guide_version_snapshot_items_match_trg';
+    END IF;
+
+    v_snapshot_item := v_snapshot_items -> v_item.position;
+    IF jsonb_typeof(v_snapshot_item) IS DISTINCT FROM 'object'
+       OR v_snapshot_item ->> 'position' IS DISTINCT FROM v_item.position::text
+       OR v_snapshot_item ->> 'itemType' IS DISTINCT FROM v_item.item_type::text THEN
+      RAISE EXCEPTION 'guide snapshot item type or position does not match pinned revision row'
+        USING ERRCODE = 'check_violation',
+              CONSTRAINT = 'guide_version_snapshot_items_match_trg';
+    END IF;
+
+    v_expected_revision_id := CASE v_item.item_type
+      WHEN 'quest' THEN v_item.quest_revision_id
+      WHEN 'quest_step' THEN v_item.quest_step_revision_id
+      WHEN 'dialogue_option' THEN v_item.dialogue_option_revision_id
+      WHEN 'map_marker' THEN v_item.map_marker_revision_id
+      WHEN 'collectible' THEN v_item.collectible_revision_id
+      WHEN 'reward_campaign' THEN v_item.reward_campaign_revision_id
+      ELSE NULL
+    END;
+
+    IF v_item.item_type = 'note' THEN
+      IF v_snapshot_item ->> 'note' IS DISTINCT FROM v_item.note THEN
+        RAISE EXCEPTION 'guide snapshot note does not match pinned note row'
+          USING ERRCODE = 'check_violation',
+                CONSTRAINT = 'guide_version_snapshot_items_match_trg';
+      END IF;
+    ELSIF v_snapshot_item ->> 'revisionId' IS DISTINCT FROM v_expected_revision_id::text THEN
+      RAISE EXCEPTION 'guide snapshot revision ID does not match pinned revision row'
+        USING ERRCODE = 'check_violation',
+              CONSTRAINT = 'guide_version_snapshot_items_match_trg';
+    END IF;
+  END LOOP;
+
+  RETURN NULL;
+END;
+$$;
+--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER "guide_versions_snapshot_item_refs_trg"
+AFTER INSERT OR UPDATE OR DELETE ON "guide_versions"
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION "enforce_guide_snapshot_item_refs"();
+--> statement-breakpoint
+CREATE CONSTRAINT TRIGGER "guide_version_items_snapshot_item_refs_trg"
+AFTER INSERT OR UPDATE OR DELETE ON "guide_version_items"
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION "enforce_guide_snapshot_item_refs"();
