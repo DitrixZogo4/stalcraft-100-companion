@@ -373,7 +373,7 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
     expect(dialogue.ok).toBe(true);
     if (!dialogue.ok) return;
     const duplicate = await createDialogueNode(client, dialogue.value.dialogueId, {
-      nodeKey: "intro",
+      nodeKey: "duplicate-check",
       stepId: null,
       speaker: "npc",
       npcName: "Quartermaster",
