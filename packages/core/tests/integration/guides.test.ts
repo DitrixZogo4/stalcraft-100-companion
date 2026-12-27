@@ -95,6 +95,34 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
       mismatchedSnapshotConnection.release();
     }
 
+    // The deferred database guard also binds note text, not just revision IDs.
+    const mismatchedNoteConnection = await client.pool.connect();
+    try {
+      await mismatchedNoteConnection.query("begin");
+      const directVersion = await mismatchedNoteConnection.query<{ id: string }>(
+        `insert into guide_versions
+           (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
+         values ($1, 91, 'draft',
+           '{"items":[{"position":0,"itemType":"note","note":"JSON note"}]}'::jsonb,
+           'direct-sql-note-mismatch', now(), $2)
+         returning id`,
+        [guide.value.id, sourceId],
+      );
+      await mismatchedNoteConnection.query(
+        `insert into guide_version_items
+           (guide_version_id, position, item_type, note)
+         values ($1, 0, 'note', 'Database note')`,
+        [directVersion.rows[0]!.id],
+      );
+      await expect(mismatchedNoteConnection.query("commit")).rejects.toMatchObject({
+        code: "23514",
+        constraint: "guide_version_snapshot_items_match_trg",
+      });
+      await mismatchedNoteConnection.query("rollback").catch(() => undefined);
+    } finally {
+      mismatchedNoteConnection.release();
+    }
+
     const snapshotV1 = {
       schemaVersion: 1,
       title: "Тестовый неизменяемый гайд",
