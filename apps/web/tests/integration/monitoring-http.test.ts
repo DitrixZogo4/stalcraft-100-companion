@@ -637,9 +637,9 @@ describe("monitoring dashboard over HTTP (Next.js 16 + PostgreSQL 18)", () => {
     expect(body.summary.totalSources).toBe(row?.total_sources);
     expect(body.summary.activeSources).toBe(row?.active_sources);
     expect(body.summary.enabledMonitorJobs).toBe(row?.enabled_jobs);
-    // 7 sources (seeded manual + 6 fixtures), 6 active (http_test_no_jobs is inactive),
+    // 8 sources (manual seed + inactive EXBO seed + 6 fixtures), 6 active (http_test_no_jobs is inactive),
     // 4 enabled monitor jobs, 1 error inside 24h, 1 running.
-    expect(body.summary.totalSources).toBe(7);
+    expect(body.summary.totalSources).toBe(8);
     expect(body.summary.activeSources).toBe(6);
     expect(body.summary.enabledMonitorJobs).toBe(4);
     expect(body.summary.errorsLast24h).toBe(1);
@@ -648,7 +648,7 @@ describe("monitoring dashboard over HTTP (Next.js 16 + PostgreSQL 18)", () => {
     const windowEnd = new Date(body.summary.windowEnd).getTime();
     expect(windowEnd - windowStart).toBe(24 * 60 * 60 * 1000);
 
-    expect(body.sources).toHaveLength(7);
+    expect(body.sources).toHaveLength(8);
     const byCode = new Map(body.sources.map((source) => [source.code, source]));
     const manual = byCode.get("http_test_manual");
     expect(manual?.isManual).toBe(true);
