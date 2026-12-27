@@ -7,7 +7,6 @@ import {
   pgTable,
   text,
   timestamp,
-  unique,
   uuid,
 } from "drizzle-orm/pg-core";
 import { accounts, changeEvents, gameVersions, sourceSnapshots, sources } from "./core.ts";
@@ -143,37 +142,6 @@ export const claimSources = pgTable(
       columns: [t.snapshotId, t.sourceId],
       foreignColumns: [sourceSnapshots.id, sourceSnapshots.sourceId],
     }).onDelete("restrict"),
-  ],
-);
-
-/**
- * Immutable proof that a dialogue option revision is recommended because a
- * verified claim about the same option content has sufficient source evidence.
- * Claim confidence is checked again by the database when this row is inserted
- * and is checked at read time so later review downgrades deactivate the display.
- */
-export const dialogueOptionRecommendations = pgTable(
-  "dialogue_option_recommendations",
-  {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`uuidv7()`),
-    optionRevisionId: uuid("option_revision_id")
-      .notNull()
-      .references(() => dialogueOptionRevisions.id, { onDelete: "restrict" }),
-    claimId: uuid("claim_id")
-      .notNull()
-      .references(() => claims.id, { onDelete: "restrict" }),
-    evidenceSourceId: uuid("evidence_source_id")
-      .notNull()
-      .references(() => sources.id, { onDelete: "restrict" }),
-    createdBy: uuid("created_by").references(() => accounts.id, { onDelete: "set null" }),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
-  },
-  (t) => [
-    unique("dialogue_option_recommendations_option_revision_uq").on(t.optionRevisionId),
-    index("dialogue_option_recommendations_claim_idx").on(t.claimId),
-    index("dialogue_option_recommendations_evidence_source_idx").on(t.evidenceSourceId),
   ],
 );
 
