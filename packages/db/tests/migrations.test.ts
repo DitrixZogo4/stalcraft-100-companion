@@ -984,7 +984,6 @@ describe("migrations against real PostgreSQL 18", () => {
       "0023_item_import_runs",
       "0022_seed_stalzone_item_database",
       "0021_claim_import_operations",
-      "0020_audit_log",
     ]);
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 8);
     expect(await countRows(client, "sources")).toBe(1);
@@ -1206,7 +1205,7 @@ describe("migrations against real PostgreSQL 18", () => {
   it("fully rolls back all migrations, removes all objects, and re-applies cleanly", async () => {
     const full = await rollbackMigrations(client);
     expect(full.rolledBack).toHaveLength(EXPECTED_MIGRATION_COUNT);
-    expect(full.rolledBack[1]).toBe("0028_guide_version_publish_transition");
+    expect(full.rolledBack[0]).toBe("0028_guide_version_publish_transition");
     expect(full.rolledBack[1]).toBe("0027_dialogue_recommendation_evidence_guard");
     expect(full.rolledBack[2]).toBe("0026_quest_dependency_cycle_guard");
     expect(full.rolledBack[3]).toBe("0025_protect_exbo_item_source");
