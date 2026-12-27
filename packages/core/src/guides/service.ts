@@ -91,7 +91,7 @@ function snapshotMatchesPinnedItems(
     const record = snapshotItem as Record<string, unknown>;
     if (record.itemType !== item.itemType || record.position !== index) return false;
     if (item.itemType === "note") {
-      return record.note === item.note;
+      return record.note === item.note && !("revisionId" in record);
     }
     const expectedRevisionId =
       item.questRevisionId ??
@@ -100,7 +100,11 @@ function snapshotMatchesPinnedItems(
       item.mapMarkerRevisionId ??
       item.collectibleRevisionId ??
       item.rewardCampaignRevisionId;
-    return typeof expectedRevisionId === "string" && record.revisionId === expectedRevisionId;
+    return (
+      typeof expectedRevisionId === "string" &&
+      record.revisionId === expectedRevisionId &&
+      !("note" in record)
+    );
   });
 }
 
