@@ -1,10 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { SESSION_COOKIE_NAME } from "@stalcraft/shared";
 import {
   createGuideDraftVersion,
   listGuideVersions,
   parseGuideDraftVersionInput,
 } from "@stalcraft/core";
-import { getDb } from "@/lib/auth";
+import { getDb, validateOwnerSessionToken } from "@/lib/auth";
 import {
   isCsrfValid,
   readJsonObjectBody,
@@ -49,7 +50,15 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
     if (!parsed.success) return guideValidationErrorResponse("invalid_body", parsed.issues);
     const history = await listGuideVersions(getDb(), slug);
     if (!history) return sourcesErrorResponse(404, "guide_not_found");
-    const result = await createGuideDraftVersion(getDb(), history.guideId, parsed.data);
+    const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+    const session = await validateOwnerSessionToken(token);
+    if (!session) return sourcesErrorResponse(401, "unauthorized");
+    const result = await createGuideDraftVersion(
+      getDb(),
+      history.guideId,
+      parsed.data,
+      session.account.id,
+    );
     if (!result.ok) return guideMutationErrorResponse(result.error);
     return sourcesJsonResponse({ version: result.value }, 201, {
       Location: "/api/guides/" + slug + "/versions",
