@@ -116,6 +116,20 @@ GitHub's current [Actions limits documentation](https://docs.github.com/en/actio
 
 ## PNG integrity and Apache attribution review (2026-12-27)
 
-Static review found that checking PNG signatures, chunk boundaries and CRCs alone did not prove that the IDAT zlib stream or decoded scanline layout was valid. Commit `8cfe7c07bb91e53514184ca1a7bd05bffc15dd31` adds bounded inflation (`maxOutputLength` derived from declared dimensions), exact decompressed byte-count checks, zlib input-consumption checks, valid row-filter checks, Adam7 scanline sizing and consecutive-IDAT/PLTE ordering checks. Unit regression cases cover malformed zlib data, short scanlines, invalid filter byte and trailing compressed bytes. These tests are added but have not run because the Actions jobs on this SHA received no runner (`runner_id=0`, zero steps).
+Static review found that checking PNG signatures, chunk boundaries and CRCs alone did not prove that the IDAT zlib stream or decoded scanline layout was valid. Commit `8cfe7c07bb91e53514184ca1a7bd05bffc15dd31` adds bounded inflation (`maxOutputLength` derived from declared dimensions), exact decompressed byte-count checks, zlib input-consumption checks, valid row-filter checks, Adam7 scanline sizing and consecutive-IDAT/PLTE ordering checks. Unit regression cases cover malformed zlib data, short scanlines, invalid filter byte and trailing compressed bytes. The tests ran on a GitHub-hosted runner in PR CI run `52093986795`: `packages/core/tests/unit/exbo-icon.test.ts` passed all 4 tests. The overall run was cancelled after follow-up commits, and the complete CI suite has not yet passed.
 
 The upstream repository root exposes `LICENSE` (Apache-2.0) and no `NOTICE` file. The Companion branch now retains the complete upstream Apache-2.0 license text at `third_party/licenses/EXBO-Stalzone-Apache-2.0.txt` and attributes the imported item JSON/icons in `THIRD_PARTY_NOTICES.md`. This is a third-party notice only; it does not apply Apache-2.0 to the Companion's own source code.
+
+## Проверка после публикации репозитория (2026-12-27)
+
+После перевода репозитория в Public GitHub начал назначать стандартные hosted runners. Это подтвердило, что предыдущие ошибки с `runner_id=0` были связаны с доступностью Actions для приватного репозитория, а не с выполнением тестовых шагов.
+
+Реальные CI-прогоны выявили и привели к исправлениям:
+- незакрытое SQL-выражение ограничения `item_revisions_upstream_commit_sha_chk` в Drizzle-схеме; схема восстановлена от `main` с сохранением только шести T-206 provenance-полей и двух CHECK constraints;
+- отсутствующий импорт `EXBO_ITEM_MAX_JSON_BYTES` в архивном scanner;
+- два тестовых payload, у которых категория не совпадала с путём исходного JSON;
+- устаревшая строковая метка SQL в unit assertion для Apply-транзакции.
+
+Форматирование выполнено штатной командой `pnpm format`; последующая `pnpm format:check` завершилась успешно в formatter run `52094378067`. Форматирующий commit — `ec2c764b67208fecc1f9d12435d76ebded0fee74`.
+
+Это подтверждает только проверку форматирования. Полный PR CI на конечном SHA после форматирования ещё должен завершить все стандартные jobs успешно; до этого T-206 не готов к merge.
