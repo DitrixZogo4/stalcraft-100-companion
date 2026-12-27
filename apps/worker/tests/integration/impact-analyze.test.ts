@@ -1095,6 +1095,8 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
         "change_detect",
         "impact_analyze",
         "backup",
+        "exbo_item_preview",
+        "exbo_item_apply",
       ]);
       const queueRow = await q1<{ name: string; retry_limit: number }>(
         "select name, retry_limit from pgboss.queue where name = $1",
