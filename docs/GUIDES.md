@@ -20,6 +20,7 @@
 ## Snapshot и контроль целостности
 
 `content_snapshot` — самодостаточный JSONB-документ. Его сериализация:
+
 - рекурсивно сортирует ключи объектов;
 - сохраняет порядок массивов (порядок пунктов гайда значим);
 - отклоняет Date, undefined, циклические ссылки, NaN/Infinity и не-JSON объекты;
@@ -28,6 +29,7 @@
 `content_hash` — lowercase SHA-256 hex от UTF-8 канонической JSON-строки. Хеш вычисляется при создании и перепроверяется при переходе на ревью, публикации и чтении. Переданный клиентом хеш никогда не принимается на веру.
 
 В snapshot должен быть массив `items`. Для каждого элемента с индексом `n`:
+
 - `position` равен `n`;
 - `itemType` совпадает с `guide_version_items.item_type`;
 - для ссылочного типа `revisionId` точно совпадает с единственным соответствующим FK (`quest_revision_id`, `quest_step_revision_id`, `dialogue_option_revision_id`, `map_marker_revision_id`, `collectible_revision_id` или `reward_campaign_revision_id`);
