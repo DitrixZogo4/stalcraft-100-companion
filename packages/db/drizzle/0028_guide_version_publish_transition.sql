@@ -114,11 +114,19 @@ BEGIN
     FROM guide_version_items
    WHERE guide_version_id = v_version_id;
 
-  -- Legacy drafts may have no "items" key. Keep them readable and allow the
-  -- established P1-P7 item_type/FK checks to run independently. A new version
-  -- cannot enter review or become published without an explicit JSON array.
+  -- Pre-T-304 published versions may have a legacy snapshot without an
+  -- "items" array. Permit only their normal status-only retirement; the
+  -- immutable-content trigger still protects the snapshot and pinned rows.
   IF v_snapshot_items IS NULL THEN
-    IF v_version_status IN ('in_review', 'published') THEN
+    IF TG_OP = 'UPDATE'
+       AND OLD.status IN ('published', 'needs_review', 'outdated')
+       AND NEW.status IN ('needs_review', 'outdated', 'archived')
+       AND OLD.content_snapshot IS NOT DISTINCT FROM NEW.content_snapshot THEN
+      RETURN NULL;
+    END IF;
+
+    -- New/reviewed versions must always carry a self-contained items array.
+    IF v_version_status IN ('in_review', 'published') OR v_position_count > 0 THEN
       RAISE EXCEPTION 'a guide version must have an explicit snapshot items array before review or publication'
         USING ERRCODE = 'check_violation',
               CONSTRAINT = 'guide_version_snapshot_items_match_trg';
