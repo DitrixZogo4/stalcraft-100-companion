@@ -77,7 +77,7 @@ test.describe("dialogue editor (E2E)", () => {
     await optionForm.locator('select[name="sourceId"]').selectOption({ index: 0 });
     await optionForm.getByRole("button", { name: "Добавить вариант" }).click();
     await expect(page.getByText("e2e-ask-about-task", { exact: true })).toBeVisible();
-    await expect(page.getByText("Do you have any work?", { exact: true })).toBeVisible();
+    await expect(page.locator(".dialogue-option-text")).toHaveText("Do you have any work?");
     await expect(page.getByText(/Не рекомендован/)).toBeVisible();
 
     const optionCard = page
