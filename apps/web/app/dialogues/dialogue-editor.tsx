@@ -28,6 +28,7 @@ interface ItemOption {
 interface Props {
   readonly csrfToken: string;
   readonly dialogue: DialogueDetail;
+  readonly sources: readonly SourceOption[];
   readonly quests: readonly QuestOption[];
   readonly steps: readonly StepOption[];
   readonly items: readonly ItemOption[];
