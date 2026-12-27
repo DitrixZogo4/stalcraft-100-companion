@@ -2443,7 +2443,8 @@ describe("database integrity on real PostgreSQL 18", () => {
         [archiveB.id, archiveA.id],
       ),
     ).resolves.toBeDefined();
-    expect(await countRows(client, "quest_edges")).toBeGreaterThanOrEqual(7);
+    const edgeCount = await q<{ count: string }>("select count(*)::text as count from quest_edges");
+    expect(Number(edgeCount[0]?.count ?? 0)).toBeGreaterThanOrEqual(7);
   });
 
   });
