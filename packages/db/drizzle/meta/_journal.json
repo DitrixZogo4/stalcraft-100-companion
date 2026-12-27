@@ -183,6 +183,13 @@
       "when": 1798305600000,
       "tag": "0025_protect_exbo_item_source",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798306200000,
+      "tag": "0026_quest_dependency_cycle_guard",
+      "breakpoints": true
     }
   ]
 }

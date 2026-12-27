@@ -2355,5 +2355,98 @@ describe("database integrity on real PostgreSQL 18", () => {
       expect(await q("select id from collectibles where id = $1", [collectibleId])).toHaveLength(1);
       expect(await q("select id from factions where id = $1", [faction1])).toHaveLength(1);
     });
+    it("T-302 blocks active prerequisite/unlocks cycles on INSERT and UPDATE", async () => {
+      const questA = await q1<{ id: string }>(
+        `insert into quests (slug, quest_type, side_scope, created_at, updated_at)
+       values ('t302-cycle-a', 'main', 'any', now(), now()) returning id`,
+      );
+      const questB = await q1<{ id: string }>(
+        `insert into quests (slug, quest_type, side_scope, created_at, updated_at)
+       values ('t302-cycle-b', 'main', 'any', now(), now()) returning id`,
+      );
+      const questC = await q1<{ id: string }>(
+        `insert into quests (slug, quest_type, side_scope, created_at, updated_at)
+       values ('t302-cycle-c', 'main', 'any', now(), now()) returning id`,
+      );
+
+      await q(
+        `insert into quest_edges (from_quest_id, to_quest_id, relation, created_at)
+       values ($1, $2, 'prerequisite', now()), ($2, $3, 'unlocks', now())`,
+        [questA.id, questB.id, questC.id],
+      );
+      await expect(
+        q(
+          `insert into quest_edges (from_quest_id, to_quest_id, relation, created_at)
+         values ($1, $2, 'prerequisite', now())`,
+          [questC.id, questA.id],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+
+      // Non-dependency relations are intentionally excluded from cycle detection.
+      await expect(
+        q(
+          `insert into quest_edges (from_quest_id, to_quest_id, relation, created_at)
+         values ($1, $2, 'excludes', now()), ($1, $2, 'alternative', now())`,
+          [questC.id, questA.id],
+        ),
+      ).resolves.toBeDefined();
+
+      const updateA = await q1<{ id: string }>(
+        `insert into quests (slug, quest_type, side_scope, created_at, updated_at)
+       values ('t302-update-a', 'side', 'any', now(), now()) returning id`,
+      );
+      const updateB = await q1<{ id: string }>(
+        `insert into quests (slug, quest_type, side_scope, created_at, updated_at)
+       values ('t302-update-b', 'side', 'any', now(), now()) returning id`,
+      );
+      const updateC = await q1<{ id: string }>(
+        `insert into quests (slug, quest_type, side_scope, created_at, updated_at)
+       values ('t302-update-c', 'side', 'any', now(), now()) returning id`,
+      );
+      const edgeToUpdate = await q1<{ id: string }>(
+        `insert into quest_edges (from_quest_id, to_quest_id, relation, created_at)
+       values ($1, $2, 'prerequisite', now()) returning id`,
+        [updateA.id, updateB.id],
+      );
+      await q(
+        `insert into quest_edges (from_quest_id, to_quest_id, relation, created_at)
+       values ($1, $2, 'unlocks', now())`,
+        [updateB.id, updateC.id],
+      );
+      await expect(
+        q("update quest_edges set from_quest_id = $1 where id = $2", [updateC.id, edgeToUpdate.id]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      const unchanged = await q1<{ from_quest_id: string }>(
+        "select from_quest_id from quest_edges where id = $1",
+        [edgeToUpdate.id],
+      );
+      expect(unchanged.from_quest_id).toBe(updateA.id);
+
+      const archiveA = await q1<{ id: string }>(
+        `insert into quests (slug, quest_type, side_scope, created_at, updated_at)
+       values ('t302-archive-a', 'side', 'any', now(), now()) returning id`,
+      );
+      const archiveB = await q1<{ id: string }>(
+        `insert into quests (slug, quest_type, side_scope, created_at, updated_at)
+       values ('t302-archive-b', 'side', 'any', now(), now()) returning id`,
+      );
+      const archivedEdge = await q1<{ id: string }>(
+        `insert into quest_edges (from_quest_id, to_quest_id, relation, created_at)
+       values ($1, $2, 'prerequisite', now()) returning id`,
+        [archiveA.id, archiveB.id],
+      );
+      await q("update quest_edges set archived_at = now() where id = $1", [archivedEdge.id]);
+      await expect(
+        q(
+          `insert into quest_edges (from_quest_id, to_quest_id, relation, created_at)
+         values ($1, $2, 'unlocks', now())`,
+          [archiveB.id, archiveA.id],
+        ),
+      ).resolves.toBeDefined();
+      const edgeCount = await q<{ count: string }>(
+        "select count(*)::text as count from quest_edges",
+      );
+      expect(Number(edgeCount[0]?.count ?? 0)).toBeGreaterThanOrEqual(7);
+    });
   });
 });

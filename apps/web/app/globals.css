@@ -1276,3 +1276,180 @@ body {
     min-width: 52rem;
   }
 }
+
+/* Quests registry and revision editor (T-302). */
+.quests-page {
+  max-width: 82rem;
+}
+.quest-status-row {
+  margin-top: 0.9rem;
+}
+.quest-list-heading {
+  margin-bottom: 0.85rem;
+  align-items: center;
+}
+.quest-list-heading h2 {
+  margin: 0;
+  font-size: 1.35rem;
+}
+.quest-table {
+  min-width: 58rem;
+}
+.quest-rules-card ul {
+  margin: 0.65rem 0 0;
+  padding-left: 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  color: #b6c4d3;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+.quest-detail-page .quest-level-hint {
+  margin-top: 0.65rem !important;
+}
+.quest-links-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: 0.85rem;
+}
+.quest-links-grid h2 {
+  margin: 0 0 0.6rem;
+  font-size: 1.05rem;
+}
+.quest-edge-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+.quest-edge-list li {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid #1a2430;
+  font-size: 0.88rem;
+}
+.quest-edge-list a {
+  color: #93c5fd;
+  overflow-wrap: anywhere;
+}
+.quest-edge-list span {
+  color: #8a9bab;
+  font-size: 0.78rem;
+}
+.quest-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-top: 1.5rem;
+}
+.quest-edit-card {
+  margin: 0;
+}
+.quest-edit-card > h2 {
+  margin: 0 0 0.8rem;
+  font-size: 1.15rem;
+}
+.quest-edit-card > .form-hint {
+  margin: -0.3rem 0 0.8rem !important;
+}
+.quest-steps-section {
+  margin-top: 2rem;
+}
+.quest-steps-section > h2 {
+  margin: 0 0 0.9rem;
+}
+.quest-step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.quest-step-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.quest-step-card > p {
+  margin: 0 !important;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.quest-nested-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr));
+  gap: 0.85rem;
+}
+.quest-nested-section {
+  min-width: 0;
+  padding: 0.85rem;
+  border: 1px solid #1f2a37;
+  border-radius: 0.65rem;
+  background: #0d141c;
+}
+.quest-nested-section h4 {
+  margin: 0 0 0.65rem;
+  font-size: 0.92rem;
+}
+.quest-fact-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid #1a2430;
+  font-size: 0.85rem;
+}
+.quest-fact-row strong {
+  color: #d7e0ea;
+}
+.quest-fact-row span,
+.quest-fact-row p {
+  color: #9fb0c0 !important;
+  overflow-wrap: anywhere;
+}
+.quest-fact-row p {
+  margin: 0 !important;
+}
+.quest-fact-row .snapshot-preview {
+  margin-top: 0.25rem;
+  max-height: 10rem;
+}
+.quest-inline-form {
+  margin-top: 0.8rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid #263241;
+  gap: 0.65rem;
+}
+.quest-inline-form .form-field label {
+  font-size: 0.76rem;
+}
+.quest-inline-form .form-field input,
+.quest-inline-form .form-field select,
+.quest-inline-form .form-field textarea {
+  font-size: 0.84rem;
+}
+.quest-inline-form .form-actions button {
+  font-size: 0.82rem;
+  padding: 0.45rem 0.7rem;
+}
+.quest-inline-form .checkbox-field {
+  margin: 0.1rem 0;
+}
+.quest-status-row .badge {
+  white-space: normal;
+}
+@media (max-width: 640px) {
+  .quest-inline-form .form-field-wide {
+    grid-column: auto;
+  }
+  .quest-table {
+    min-width: 46rem;
+  }
+  .quest-step-card {
+    padding: 0.85rem;
+  }
+}

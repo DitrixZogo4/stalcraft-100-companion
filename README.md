@@ -2,7 +2,7 @@
 
 Веб-приложение — компаньон для полного (100%) прохождения **STALCRAFT: X**: пошаговые гайды по сюжетным и побочным заданиям, ветвления диалогов и последствия выборов, тайники и коллекционные предметы с привязкой к интерактивной карте, центр бесплатных наград и промокодов, мониторинг изменений игры и персональный чек-лист прохождения для каждого персонажа.
 
-> **Текущее состояние (2026-12-27):** `main` — `46154dce431ff0ec07008a1d67aa5af5011ce7b3`. Этап 2 завершён: T-201…T-207 — `done`; PR [#34](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/34) по T-206 объединён. PR CI [52099779474](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/52099779474) — 11/11 jobs success; post-merge CI [52100389777](https://github.com/DitrixZogo4/stalcraft-100-companion/actions/runs/52100389777) — 10 применимых jobs success (Commitlint skipped штатно). EXBO item source S0 зарегистрирован как protected/inactive; owner-only Preview/Apply создаёт только `unconfirmed` revisions. Автоматический polling, `monitor_jobs` и `source_snapshots` для EXBO не включены; `manual_owner_observation` никогда не опрашивается. **Следующая задача — T-301:** единая система append-only ревизий с привязкой к источнику и защитой исторической неизменяемости.
+> **Текущее состояние (2026-12-27):** `main` — `cd27dd6e4df4bd88068842596c83780864a8fd1d`. Этап 2 (T-201…T-207) завершён; T-301 объединена (PR #36, CI и post-merge CI зелёные). **Выполняется T-302:** owner-only редактор заданий, цепочек, шагов, условий и наград; все новые факты остаются `unconfirmed` и ссылаются на источник. Миграция 0026 запрещает циклы активных prerequisite/unlocks. EXBO item source остаётся protected/inactive; автоматический polling и публикация не включены.
 
 ## Документация
 
