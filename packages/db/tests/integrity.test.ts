@@ -1507,6 +1507,7 @@ describe("database integrity on real PostgreSQL 18", () => {
           [guideId, seedSourceId],
         )
       ).id;
+      await q("update guide_versions set status = 'in_review' where id = $1", [publishedId]);
       await q(
         "update guide_versions set status = 'published', published_at = now() where id = $1",
         [publishedId],
