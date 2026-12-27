@@ -1959,108 +1959,108 @@ describe("database integrity on real PostgreSQL 18", () => {
     it(
       "requires provenance, timestamps, RESTRICT source FKs and a partial current index on all 13 revision tables",
       async () => {
-      const revisionTables = [
-        "faction_revisions",
-        "item_revisions",
-        "quest_revisions",
-        "quest_step_revisions",
-        "quest_edge_revisions",
-        "step_condition_revisions",
-        "step_reward_revisions",
-        "dialogue_node_revisions",
-        "dialogue_option_revisions",
-        "choice_consequence_revisions",
-        "map_marker_revisions",
-        "collectible_revisions",
-        "reward_campaign_revisions",
-      ];
-      const requiredColumns = ["source_id", "created_at", "revision_no", "is_current"];
-      const columns = await q<{
-        table_name: string;
-        column_name: string;
-        is_nullable: string;
-      }>(
-        `select table_name, column_name, is_nullable
-           from information_schema.columns
-          where table_schema = 'public'
-            and table_name = any($1::text[])
-            and column_name = any($2::text[])`,
-        [revisionTables, requiredColumns],
-      );
-      const nullability = new Map(
-        columns.map((column) => [`${column.table_name}:${column.column_name}`, column.is_nullable]),
-      );
-      for (const table of revisionTables) {
-        for (const column of requiredColumns) {
-          expect(
-            nullability.get(`${table}:${column}`),
-            `${table}.${column} must be NOT NULL`,
-          ).toBe("NO");
+        const revisionTables = [
+          "faction_revisions",
+          "item_revisions",
+          "quest_revisions",
+          "quest_step_revisions",
+          "quest_edge_revisions",
+          "step_condition_revisions",
+          "step_reward_revisions",
+          "dialogue_node_revisions",
+          "dialogue_option_revisions",
+          "choice_consequence_revisions",
+          "map_marker_revisions",
+          "collectible_revisions",
+          "reward_campaign_revisions",
+        ];
+        const requiredColumns = ["source_id", "created_at", "revision_no", "is_current"];
+        const columns = await q<{
+          table_name: string;
+          column_name: string;
+          is_nullable: string;
+        }>(
+          `select table_name, column_name, is_nullable
+             from information_schema.columns
+            where table_schema = 'public'
+              and table_name = any($1::text[])
+              and column_name = any($2::text[])`,
+          [revisionTables, requiredColumns],
+        );
+        const nullability = new Map(
+          columns.map((column) => [`${column.table_name}:${column.column_name}`, column.is_nullable]),
+        );
+        for (const table of revisionTables) {
+          for (const column of requiredColumns) {
+            expect(
+              nullability.get(`${table}:${column}`),
+              `${table}.${column} must be NOT NULL`,
+            ).toBe("NO");
+          }
         }
-      }
 
-      const sourceForeignKeys = await q<{
-        table_name: string;
-        on_delete: string;
-      }>(
-        `select rel.relname as table_name, con.confdeltype::text as on_delete
-           from pg_constraint con
-           join pg_class rel on rel.oid = con.conrelid
-           join pg_class referenced on referenced.oid = con.confrelid
-           join pg_namespace n on n.oid = rel.relnamespace
-          where n.nspname = 'public'
-            and con.contype = 'f'
-            and referenced.relname = 'sources'
-            and rel.relname = any($1::text[])
-          order by rel.relname`,
-        [revisionTables],
-      );
-      expect(
-        [...sourceForeignKeys].sort((left, right) =>
-          left.table_name.localeCompare(right.table_name),
-        ),
-      ).toEqual(
-        revisionTables
-          .map((table_name) => ({ table_name, on_delete: "r" }))
-          .sort((left, right) => left.table_name.localeCompare(right.table_name)),
-      );
-
-      const currentIndexes = await q<{
-        table_name: string;
-        index_name: string;
-        predicate: string | null;
-        index_definition: string;
-      }>(
-        `select tab.relname as table_name,
-                idx.relname as index_name,
-                pg_get_expr(ind.indpred, ind.indrelid) as predicate,
-                pg_get_indexdef(ind.indexrelid) as index_definition
-           from pg_index ind
-           join pg_class tab on tab.oid = ind.indrelid
-           join pg_class idx on idx.oid = ind.indexrelid
-           join pg_namespace n on n.oid = tab.relnamespace
-          where n.nspname = 'public'
-            and tab.relname = any($1::text[])
-            and ind.indisunique
-            and ind.indpred is not null
-          order by tab.relname, idx.relname`,
-        [revisionTables],
-      );
-      for (const table of revisionTables) {
-        const matches = currentIndexes.filter(
-          (index) =>
-            index.table_name === table &&
-            index.predicate !== null &&
-            /is_current/i.test(index.predicate) &&
-            /true/i.test(index.predicate),
+        const sourceForeignKeys = await q<{
+          table_name: string;
+          on_delete: string;
+        }>(
+          `select rel.relname as table_name, con.confdeltype::text as on_delete
+             from pg_constraint con
+             join pg_class rel on rel.oid = con.conrelid
+             join pg_class referenced on referenced.oid = con.confrelid
+             join pg_namespace n on n.oid = rel.relnamespace
+            where n.nspname = 'public'
+              and con.contype = 'f'
+              and referenced.relname = 'sources'
+              and rel.relname = any($1::text[])
+            order by rel.relname`,
+          [revisionTables],
         );
         expect(
-          matches,
-          `${table} must have one partial unique current-revision index`,
-        ).toHaveLength(1);
-        expect(matches[0]?.index_definition).toMatch(/^CREATE UNIQUE INDEX/i);
-        expect(matches[0]?.index_definition).toMatch(/WHERE.*is_current.*true/i);
-      }
+          [...sourceForeignKeys].sort((left, right) =>
+            left.table_name.localeCompare(right.table_name),
+          ),
+        ).toEqual(
+          revisionTables
+            .map((table_name) => ({ table_name, on_delete: "r" }))
+            .sort((left, right) => left.table_name.localeCompare(right.table_name)),
+        );
+
+        const currentIndexes = await q<{
+          table_name: string;
+          index_name: string;
+          predicate: string | null;
+          index_definition: string;
+        }>(
+          `select tab.relname as table_name,
+                  idx.relname as index_name,
+                  pg_get_expr(ind.indpred, ind.indrelid) as predicate,
+                  pg_get_indexdef(ind.indexrelid) as index_definition
+             from pg_index ind
+             join pg_class tab on tab.oid = ind.indrelid
+             join pg_class idx on idx.oid = ind.indexrelid
+             join pg_namespace n on n.oid = tab.relnamespace
+            where n.nspname = 'public'
+              and tab.relname = any($1::text[])
+              and ind.indisunique
+              and ind.indpred is not null
+            order by tab.relname, idx.relname`,
+          [revisionTables],
+        );
+        for (const table of revisionTables) {
+          const matches = currentIndexes.filter(
+            (index) =>
+              index.table_name === table &&
+              index.predicate !== null &&
+              /is_current/i.test(index.predicate) &&
+              /true/i.test(index.predicate),
+          );
+          expect(
+            matches,
+            `${table} must have one partial unique current-revision index`,
+          ).toHaveLength(1);
+          expect(matches[0]?.index_definition).toMatch(/^CREATE UNIQUE INDEX/i);
+          expect(matches[0]?.index_definition).toMatch(/WHERE.*is_current.*true/i);
+        }
       },
     );
   });
