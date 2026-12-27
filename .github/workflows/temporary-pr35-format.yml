@@ -1,0 +1,44 @@
+name: Temporary PR #35 documentation formatter
+
+on:
+  push:
+    branches:
+      - docs/post-merge-t206-status
+
+permissions:
+  contents: write
+
+jobs:
+  format-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout documentation branch
+        uses: actions/checkout@v4
+        with:
+          ref: docs/post-merge-t206-status
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
+          run_install: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Format the two failing Markdown files
+        run: pnpm exec prettier --write docs/PROJECT_STATUS.md docs/TASKS.md
+      - name: Commit formatting and remove this temporary workflow
+        run: |
+          rm .github/workflows/temporary-pr35-format.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/PROJECT_STATUS.md docs/TASKS.md .github/workflows/temporary-pr35-format.yml
+          if git diff --cached --quiet; then
+            echo "No formatting changes were needed."
+            exit 0
+          fi
+          git commit -m "style: format project status documentation"
+          git push origin HEAD:docs/post-merge-t206-status
