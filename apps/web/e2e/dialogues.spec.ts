@@ -58,10 +58,14 @@ test.describe("dialogue editor (E2E)", () => {
     await nextNodeForm.getByRole("button", { name: "Добавить узел" }).click();
     await expect(page.getByText("Узел · e2e-dialogue-next", { exact: true })).toBeVisible();
 
-    const optionForm = page
+    const introNode = page
+      .locator(".dialogue-node-card")
+      .filter({ hasText: "e2e-dialogue-intro" });
+    const optionForm = introNode
       .locator("details")
       .filter({ hasText: "Добавить вариант ответа" })
       .locator("form");
+    // Scope the form to the first node because each node owns its own option list.
     await optionForm.locator('input[name="optionKey"]').fill("e2e-ask-about-task");
     await optionForm.locator('textarea[name="text"]').fill("Do you have any work?");
     await optionForm.locator('input[name="position"]').fill("0");
