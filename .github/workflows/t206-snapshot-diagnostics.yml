@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   diagnose:
-    name: Print Drizzle snapshot validation issues
+    name: Inspect Drizzle Kit validator bundle
     runs-on: ubuntu-latest
     steps:
       - name: Checkout T-206 branch without persisting credentials
@@ -31,30 +31,20 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Instrument Drizzle Kit validation and print Zod issues
+      - name: Print validator context from Drizzle Kit bundle
         run: |
           set -euo pipefail
           BIN="$(find node_modules/.pnpm -path '*drizzle-kit@0.31.11*/node_modules/drizzle-kit/bin.cjs' -print -quit)"
-          if [ -z "$BIN" ]; then
-            echo "Could not locate drizzle-kit 0.31.11 bundle"
-            find node_modules/.pnpm -path '*drizzle-kit*' -type f -name '*.cjs' | head -30
-            exit 1
-          fi
-          echo "Instrumenting $BIN"
+          test -n "$BIN"
           node --input-type=module - "$BIN" <<'NODE'
           import fs from "node:fs";
-          const file = process.argv[2];
-          let source = fs.readFileSync(file, "utf8");
-          const needle = "accum.malformed.push(it)";
-          const index = source.indexOf(needle);
-          if (index < 0) {
-            const matches = [...source.matchAll(/.{0,160}malformed\\.push.{0,160}/gs)].slice(0, 10).map((m) => m[0]);
-            process.stderr.write("Unable to find validator insertion point. Matches: " + JSON.stringify(matches) + "\\n");
-            process.exit(2);
+          const source = fs.readFileSync(process.argv[2], "utf8");
+          const patterns = [/malformed\\.push/g, /safeParse\\(/g, /safeParse/g];
+          for (const pattern of patterns) {
+            const matches = [...source.matchAll(pattern)].slice(0, 20).map((m) => ({
+              index: m.index,
+              context: source.slice(Math.max(0, m.index - 900), Math.min(source.length, m.index + 700)),
+            }));
+            process.stdout.write(JSON.stringify({ pattern: String(pattern), matches }, null, 2) + "\\n");
           }
-          const injected = 'console.error("[DRIZZLE_ZOD_ISSUES]", JSON.stringify(result.error.issues, null, 2)); ' + needle;
-          source = source.slice(0, index) + source.slice(index).replace(needle, injected);
-          fs.writeFileSync(file, source);
-          process.stdout.write("Injected Zod diagnostics at byte " + index + "\\n");
           NODE
-          pnpm --filter @stalcraft/db check
