@@ -79,6 +79,12 @@ const jsonObjectSchema = (maxBytes: number) =>
     "Expected a bounded JSON object or null.",
   );
 
+const requiredJsonObjectSchema = (maxBytes: number) =>
+  z.custom<Record<string, unknown>>(
+    (value) => isBoundedJsonObject(value, maxBytes),
+    "Expected a bounded JSON object.",
+  );
+
 const questRevisionSchema = z
   .object({
     title: z.string().trim().min(1).max(200),
@@ -132,7 +138,7 @@ const questEdgeCreateSchema = z
 const stepConditionRevisionSchema = z
   .object({
     conditionType: z.enum(STEP_CONDITION_TYPES),
-    params: jsonObjectSchema(8_192).optional().default({}),
+    params: requiredJsonObjectSchema(8_192).optional().default({}),
     description: nullableText(2_000).optional().default(null),
     ...sourceFields,
   })
