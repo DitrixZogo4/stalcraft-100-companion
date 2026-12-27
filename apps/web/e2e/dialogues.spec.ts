@@ -59,8 +59,9 @@ test.describe("dialogue editor (E2E)", () => {
     await expect(page.getByText("Узел · e2e-dialogue-next", { exact: true })).toBeVisible();
 
     const optionForm = page
-      .locator("form")
-      .filter({ has: page.locator('input[name="optionKey"]') });
+      .locator("details")
+      .filter({ hasText: "Добавить вариант ответа" })
+      .locator("form");
     await optionForm.locator('input[name="optionKey"]').fill("e2e-ask-about-task");
     await optionForm.locator('textarea[name="text"]').fill("Do you have any work?");
     await optionForm.locator('input[name="position"]').fill("0");
