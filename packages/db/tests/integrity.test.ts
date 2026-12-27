@@ -1956,7 +1956,9 @@ describe("database integrity on real PostgreSQL 18", () => {
       }
     });
 
-    it("requires provenance, timestamps, RESTRICT source FKs and a partial current index on all 13 revision tables", async () => {
+    it(
+      "requires provenance, timestamps, RESTRICT source FKs and a partial current index on all 13 revision tables",
+      async () => {
       const revisionTables = [
         "faction_revisions",
         "item_revisions",
@@ -2014,7 +2016,9 @@ describe("database integrity on real PostgreSQL 18", () => {
         [revisionTables],
       );
       expect(
-        [...sourceForeignKeys].sort((left, right) => left.table_name.localeCompare(right.table_name)),
+        [...sourceForeignKeys].sort((left, right) =>
+          left.table_name.localeCompare(right.table_name),
+        ),
       ).toEqual(
         revisionTables
           .map((table_name) => ({ table_name, on_delete: "r" }))
@@ -2050,11 +2054,15 @@ describe("database integrity on real PostgreSQL 18", () => {
             /is_current/i.test(index.predicate) &&
             /true/i.test(index.predicate),
         );
-        expect(matches, `${table} must have one partial unique current-revision index`).toHaveLength(1);
+        expect(
+          matches,
+          `${table} must have one partial unique current-revision index`,
+        ).toHaveLength(1);
         expect(matches[0]?.index_definition).toMatch(/^CREATE UNIQUE INDEX/i);
         expect(matches[0]?.index_definition).toMatch(/WHERE.*is_current.*true/i);
       }
-    });
+      },
+    );
   });
 
   describe("claim_history append-only", () => {
