@@ -1036,7 +1036,8 @@ describe("migrations against real PostgreSQL 18", () => {
     const indexAfterPartial = await client.pool.query<{ indexname: string }>(
       "select indexname from pg_indexes where schemaname = 'public' and indexname = 'job_runs_started_at_id_idx'",
     );
-    expect(indexAfterPartial.rows).toHaveLength(0);
+    // Migration 0018 is older than the rolled-back range, so its index remains.
+    expect(indexAfterPartial.rows).toEqual([{ indexname: "job_runs_started_at_id_idx" }]);
     const columnsAfterPartial = await client.pool.query<{ column_name: string }>(
       `select column_name from information_schema.columns
         where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
