@@ -998,7 +998,10 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
     expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);
     expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(0);
-    expect(await countTriggers(client, "quest_edges_acyclic_trg")).toBe(0);
+    expect(await countTriggers(client, "dialogue_option_recommendations_validate_trg")).toBe(0);
+    expect(await countTriggers(client, "dialogue_option_recommendations_append_only_trg")).toBe(0);
+    expect(await countTriggers(client, "dialogue_option_revision_requires_recommendation_evidence_trg")).toBe(0);
+    expect(await countTriggers(client, "quest_edges_acyclic_trg")).toBe(1);
     expect(await countTriggers(client, "dialogue_option_recommendation_evidence_trg")).toBe(0);
     expect(await countTriggers(client, "claims_dialogue_recommendation_evidence_trg")).toBe(0);
     expect(await countTriggers(client, "source_snapshots_append_only_trg")).toBe(1);
