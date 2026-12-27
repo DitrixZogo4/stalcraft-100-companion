@@ -34,9 +34,7 @@ describe("T-304 canonical guide snapshots", () => {
   });
 
   it("rejects snapshots larger than 2 MiB", () => {
-    expect(() => serializeGuideSnapshot({ text: "x".repeat(2 * 1024 * 1024) })).toThrow(
-      /2 MiB/,
-    );
+    expect(() => serializeGuideSnapshot({ text: "x".repeat(2 * 1024 * 1024) })).toThrow(/2 MiB/);
   });
 });
 
@@ -59,9 +57,7 @@ describe("T-304 guide item validation", () => {
     });
     expect(result.success).toBe(true);
     if (result.success) {
-      expect(result.data.items[0]?.questRevisionId).toBe(
-        "0199f0a0-0000-7000-8000-000000000002",
-      );
+      expect(result.data.items[0]?.questRevisionId).toBe("0199f0a0-0000-7000-8000-000000000002");
       expect(result.data.items[1]?.note).toBe("Не забудь проверить тайник.");
     }
   });
