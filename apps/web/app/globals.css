@@ -1453,3 +1453,184 @@ body {
     padding: 0.85rem;
   }
 }
+
+
+/* Dialogue trees and evidence-gated choice editor (T-303). */
+.dialogues-page {
+  max-width: 84rem;
+}
+.dialogue-table {
+  min-width: 54rem;
+}
+.dialogue-line-preview {
+  display: block;
+  max-width: 32rem;
+  overflow-wrap: anywhere;
+  color: #b7c5d3;
+  font-size: 0.85rem;
+}
+.dialogue-detail-page .monitoring-header code {
+  overflow-wrap: anywhere;
+}
+.dialogue-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-top: 1.2rem;
+}
+.dialogue-edit-card {
+  margin: 0;
+}
+.dialogue-nodes-section > h2 {
+  margin: 0 0 0.9rem;
+}
+.dialogue-node-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.dialogue-node-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  border-left: 3px solid #334155;
+}
+.dialogue-node-card > .source-card-header h2 {
+  margin: 0.2rem 0 0;
+  font-size: 1.15rem;
+}
+.dialogue-line-text {
+  margin: 0 !important;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #e4edf5;
+  line-height: 1.6;
+}
+.dialogue-options-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding-left: 1rem;
+  border-left: 2px solid #263648;
+}
+.dialogue-options-section > h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.dialogue-option-card {
+  min-width: 0;
+  padding: 0.85rem;
+  border: 1px solid #243246;
+  border-radius: 0.65rem;
+  background: #0c141e;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+.dialogue-option-card h4 {
+  margin: 0;
+  font-size: 0.96rem;
+}
+.dialogue-option-text {
+  margin: 0.3rem 0 0 !important;
+  white-space: pre-wrap;
+  color: #d3dfeb;
+  overflow-wrap: anywhere;
+}
+.dialogue-recommendation-reason {
+  margin: 0 !important;
+  padding: 0.6rem 0.75rem;
+  border-left: 2px solid #6688a8;
+  background: #101e2a;
+  color: #bed0df;
+  font-size: 0.85rem;
+}
+.dialogue-supporting-claims {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid #263648;
+  border-radius: 0.55rem;
+  color: #9eb0c1;
+  font-size: 0.82rem;
+}
+.dialogue-supporting-claims strong {
+  color: #d5e0ea;
+}
+.dialogue-supporting-claims a {
+  color: #9dc9f4;
+}
+.dialogue-consequences-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid #263648;
+}
+.dialogue-consequences-section > h5 {
+  margin: 0;
+  font-size: 0.86rem;
+  color: #bdc9d4;
+}
+.dialogue-consequence-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid #1f2c3b;
+  border-radius: 0.5rem;
+  font-size: 0.84rem;
+}
+.dialogue-consequence-row strong {
+  color: #d8e2eb;
+}
+.dialogue-consequence-row span {
+  color: #aab8c6;
+}
+.dialogue-consequence-row p {
+  margin: 0 !important;
+}
+.dialogue-details {
+  border-top: 1px solid #233143;
+  padding-top: 0.55rem;
+}
+.dialogue-details summary {
+  cursor: pointer;
+  color: #a7c7e4;
+  font-size: 0.86rem;
+  font-weight: 600;
+  user-select: none;
+}
+.dialogue-details[open] > summary {
+  margin-bottom: 0.55rem;
+}
+.dialogue-details .quest-inline-form {
+  margin-top: 0.4rem;
+}
+.dialogue-details > form > .form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+  gap: 0.7rem;
+}
+.dialogue-details .checkbox-field {
+  margin: 0.2rem 0;
+}
+.dialogue-revision-note {
+  font-size: 0.82rem;
+  color: #a8b8c8;
+}
+@media (max-width: 640px) {
+  .dialogue-table {
+    min-width: 44rem;
+  }
+  .dialogue-options-section {
+    padding-left: 0.55rem;
+  }
+  .dialogue-node-card {
+    padding: 0.85rem;
+  }
+  .dialogue-option-card {
+    padding: 0.65rem;
+  }
+}
