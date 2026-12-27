@@ -11,6 +11,7 @@ import type {
   GuideMutationResult,
   GuideVersionCreatedRecord,
   GuideVersionHistory,
+  GuideSummary,
   GuideVersionSnapshot,
   GuideVersionStatus,
   GuideVersionSummary,
@@ -322,6 +323,48 @@ function mapVersionSummary(row: VersionSummaryRow): GuideVersionSummary {
   };
 }
 
+export async function listGuides(client: DbClient): Promise<readonly GuideSummary[]> {
+  const result = await client.pool.query<{
+    id: string;
+    slug: string;
+    title: string;
+    guide_type: string;
+    side_scope: string;
+    latest_version_no: number | null;
+    latest_published_at: TimestampValue | null;
+    version_count: number;
+  }>(
+    `select g.id, g.slug, g.title, g.guide_type::text as guide_type,
+            g.side_scope::text as side_scope,
+            latest.version_no as latest_version_no,
+            latest.published_at as latest_published_at,
+            count(all_versions.id)::int as version_count
+       from guides g
+       left join guide_versions all_versions on all_versions.guide_id = g.id
+       left join lateral (
+         select version_no, published_at
+           from guide_versions
+          where guide_id = g.id and status = 'published'
+          order by published_at desc, version_no desc
+          limit 1
+       ) latest on true
+      where g.archived_at is null
+      group by g.id, latest.version_no, latest.published_at
+      order by g.title, g.slug`,
+  );
+  return result.rows.map((row) => ({
+    id: row.id,
+    slug: row.slug,
+    title: row.title,
+    guideType: row.guide_type as GuideSummary["guideType"],
+    sideScope: row.side_scope as GuideSummary["sideScope"],
+    latestPublishedVersionNo:
+      row.latest_version_no === null ? null : Number(row.latest_version_no),
+    latestPublishedAt: toIso(row.latest_published_at),
+    versionCount: Number(row.version_count),
+  }));
+}
+
 export async function listGuideVersions(
   client: DbClient,
   guideSlug: string,
@@ -407,6 +450,7 @@ export async function getGuideVersionSnapshot(
     // The only content source for rendering is this stored JSON value. This
     // query intentionally does not join guide_version_items or live revisions.
     const normalized = serializeGuideSnapshot(row.content_snapshot);
+    if (hashGuideContentSnapshot(row.content_snapshot) !== row.content_hash) return null;
     contentSnapshot = JSON.parse(normalized) as Readonly<Record<string, unknown>>;
   } catch {
     return null;
