@@ -138,7 +138,16 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
 
     const invalidReference = await createGuideDraftVersion(client, guide.value.id, {
       ...draftInput.data,
-      contentSnapshot: { schemaVersion: 1, items: [] },
+      contentSnapshot: {
+        schemaVersion: 1,
+        items: [
+          {
+            position: 0,
+            itemType: "quest",
+            revisionId: "00000000-0000-7000-8000-0000000000ff",
+          },
+        ],
+      },
       items: [
         {
           itemType: "quest",
