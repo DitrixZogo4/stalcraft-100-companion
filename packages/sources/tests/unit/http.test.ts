@@ -1,6 +1,7 @@
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createFeedAdapter, createHttpAdapter } from "../../src/adapter.ts";
+import { httpGetStream } from "../../src/streaming-http.ts";
 import { parseFetchConfig } from "../../src/config.ts";
 import { SourceAdapterError, type SourceErrorCode } from "../../src/errors.ts";
 import { createAdapterRuntime, type AdapterRuntimeOverrides } from "../../src/runtime.ts";
@@ -154,6 +155,53 @@ describe("HTTP source adapter on a local fixture server", () => {
 
   afterAll(async () => {
     await server.close();
+  });
+
+  it("streams a bounded response without buffering it in the HTTP client", async () => {
+    const runtime = makeRuntime();
+    const response = await httpGetStream({
+      url: `${server.url}/ok`,
+      headers: {},
+      timeoutMs: 2_000,
+      maxResponseBytes: 4_096,
+      maxRedirects: 3,
+      rateLimitPerMinute: 600,
+      userAgent: "STALCRAFT-test",
+      runtime,
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.finalUrl).toBe(`${server.url}/ok`);
+    const chunks: Buffer[] = [];
+    for await (const chunk of response.body) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    expect(Buffer.concat(chunks).toString("utf8")).toContain("Hello");
+  });
+
+  it("fails a streamed response when the body exceeds its configured byte cap", async () => {
+    const runtime = makeRuntime();
+    const response = await httpGetStream({
+      url: `${server.url}/large`,
+      headers: {},
+      timeoutMs: 2_000,
+      maxResponseBytes: 128,
+      maxRedirects: 3,
+      rateLimitPerMinute: 600,
+      userAgent: "STALCRAFT-test",
+      runtime,
+    });
+
+    let failure: unknown;
+    try {
+      for await (const _chunk of response.body) {
+        // Consume until the streaming byte guard terminates the response.
+      }
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(SourceAdapterError);
+    expect((failure as SourceAdapterError).code).toBe("response_too_large");
   });
 
   it("fetches 200, normalizes content, hashes it and exposes response metadata", async () => {

@@ -7,7 +7,9 @@ import {
   getJobRunsByQueueJobId,
   startJobRun,
 } from "../../src/job-runs.ts";
-import { createWorker } from "../../src/worker.ts";
+import { createPgBoss, createWorker } from "../../src/worker.ts";
+import { EXBO_ITEM_APPLY_QUEUE } from "../../src/queues.ts";
+import type { TrackedJobDefinition } from "../../src/run-job.ts";
 import { createWorkerSmokeDefinition } from "../../src/worker-smoke.ts";
 import {
   createCapturingLogger,
@@ -173,6 +175,80 @@ describe("worker job_runs and pg-boss on real PostgreSQL 18", () => {
     expect(logs.filter((entry) => entry.record.event === "shutdown")).toHaveLength(1);
     expect(logs.some((entry) => entry.record.event === "shutdown_completed")).toBe(true);
     await expect(worker.enqueueSmokeJob("after_stop")).rejects.toThrow(/not running/);
+  });
+
+  it("consumes the explicit EXBO item Apply queue and records item_import job_runs", async () => {
+    const config = loadWorkerConfig({
+      DATABASE_URL: testDatabaseUrl,
+      WORKER_SHUTDOWN_TIMEOUT_MS: "5000",
+    });
+    const boss = createPgBoss(config);
+    let observedExecution: { runId: string; attempt: number } | null = null;
+    const applyDefinition: TrackedJobDefinition<{ runId: string }> = {
+      queueName: EXBO_ITEM_APPLY_QUEUE,
+      jobType: "item_import",
+      parse(raw) {
+        if (
+          typeof raw !== "object" ||
+          raw === null ||
+          !("runId" in raw) ||
+          typeof raw.runId !== "string"
+        ) {
+          throw new Error("invalid test Apply payload");
+        }
+        return { runId: raw.runId };
+      },
+      async execute(data, context) {
+        observedExecution = { runId: data.runId, attempt: context.attempt };
+        return { stats: { action: "exbo_item_apply_test", runId: data.runId } };
+      },
+    };
+    const { logger } = createCapturingLogger();
+    const worker = createWorker({
+      config,
+      client,
+      boss,
+      logger,
+      exboItemApplyDefinition: applyDefinition,
+      workOptions: { batchSize: 1, localConcurrency: 1, pollingIntervalSeconds: 0.5 },
+    });
+
+    await worker.start();
+    try {
+      const requestedRunId = "0199f0a0-0000-7000-8000-000000009901";
+      const queueJobId = await boss.send(EXBO_ITEM_APPLY_QUEUE, { runId: requestedRunId });
+      expect(queueJobId).toBeTruthy();
+      if (!queueJobId) {
+        throw new Error("pg-boss did not return an EXBO Apply job id.");
+      }
+
+      const result = await waitFor(async () => observedExecution, 10_000);
+      expect(result).toEqual({ runId: requestedRunId, attempt: 1 });
+
+      const row = await waitFor(async () => {
+        const query = await client.pool.query<RawJobRunRow>(
+          "select * from job_runs where queue_job_id = $1",
+          [queueJobId],
+        );
+        return query.rows[0] ?? null;
+      }, 5_000);
+      expect(row).toMatchObject({
+        job_type: "item_import",
+        queue_job_id: queueJobId,
+        status: "ok",
+        error: null,
+        stats: { action: "exbo_item_apply_test", runId: requestedRunId, attempt: 1 },
+      });
+      expect(row.finished_at).not.toBeNull();
+
+      const bossJob = await client.pool.query<{ name: string; state: string }>(
+        "select name, state from pgboss.job where id::text = $1",
+        [queueJobId],
+      );
+      expect(bossJob.rows[0]).toEqual({ name: EXBO_ITEM_APPLY_QUEUE, state: "completed" });
+    } finally {
+      await worker.stop("test_shutdown");
+    }
   });
 
   it("records failed attempts with sanitized errors and lets pg-boss retry", async () => {

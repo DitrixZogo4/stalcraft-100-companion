@@ -155,6 +155,34 @@
       "when": 1797850423188,
       "tag": "0021_claim_import_operations",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798301758816,
+      "tag": "0022_seed_stalzone_item_database",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798303939516,
+      "tag": "0023_item_import_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798304700000,
+      "tag": "0024_exbo_item_revision_source_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798305600000,
+      "tag": "0025_protect_exbo_item_source",
+      "breakpoints": true
     }
   ]
 }

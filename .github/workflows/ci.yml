@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-v2
   cancel-in-progress: true
 
 env:
@@ -632,6 +632,9 @@ jobs:
           downloaded="$(curl -fsS --aws-sigv4 "aws:amz:us-east-1:s3" --user "${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}" "$S3/stalcraft-smoke/smoke/persist.txt")"
           echo "downloaded MinIO object: $downloaded"
           test "$downloaded" = "minio-smoke-persisted"
+          snapshot_bucket_code="$(curl -sS --aws-sigv4 "aws:amz:us-east-1:s3" --user "${MINIO_ROOT_USER}:${MINIO_ROOT_PASSWORD}" -I -o /dev/null -w '%{http_code}' "$S3/stalcraft-snapshots")"
+          echo "HEAD default snapshot bucket -> $snapshot_bucket_code"
+          test "$snapshot_bucket_code" = "200"
       - name: Restart stack without removing volumes
         run: |
           set -euo pipefail

@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { CSRF_FIELD_NAME, CSRF_HEADER_NAME, SESSION_COOKIE_NAME } from "@stalcraft/shared";
 import { CLAIM_IMPORT_MAX_FILE_BYTES, type ClaimImportIssue } from "@stalcraft/core";
-import { validateSessionToken } from "../auth";
+import { validateOwnerSessionToken } from "../auth";
 
 /** Private owner imports API responses must never be cached. */
 export const IMPORTS_NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
@@ -42,7 +42,7 @@ export type ImportsOwnerSessionResult =
 
 /**
  * Validates the owner session cookie against the database (not only the proxy
- * cookie presence check). Both import endpoints are owner-only.
+ * cookie presence check). Import endpoints are owner-only. The single-owner account invariant is checked server-side.
  */
 export async function requireImportsOwnerSession(
   request: NextRequest,
@@ -52,7 +52,7 @@ export async function requireImportsOwnerSession(
     return { ok: false, response: importsErrorResponse(401, "unauthorized") };
   }
   try {
-    const session = await validateSessionToken(token);
+    const session = await validateOwnerSessionToken(token);
     if (!session) {
       return { ok: false, response: importsErrorResponse(401, "unauthorized") };
     }

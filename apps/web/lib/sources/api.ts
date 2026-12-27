@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { CSRF_FIELD_NAME, CSRF_HEADER_NAME, SESSION_COOKIE_NAME } from "@stalcraft/shared";
 import type { SourceValidationIssue } from "@stalcraft/core";
-import { isCsrfTokenValid, isSameOrigin, validateSessionToken } from "@/lib/auth";
+import { isCsrfTokenValid, isSameOrigin, validateOwnerSessionToken } from "@/lib/auth";
 
 /** Private owner registry API responses must never be cached. */
 export const SOURCES_NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
@@ -38,7 +38,7 @@ export async function requireOwnerSession(request: NextRequest): Promise<NextRes
     return sourcesErrorResponse(401, "unauthorized");
   }
   try {
-    const session = await validateSessionToken(token);
+    const session = await validateOwnerSessionToken(token);
     if (!session) {
       return sourcesErrorResponse(401, "unauthorized");
     }

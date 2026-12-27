@@ -915,7 +915,8 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
     expect(html).toContain("Базовая инфраструктура и мониторинг уже работают");
     expect(html).toContain("Сейчас идёт этап 2 — источники, достоверность и импорт");
     expect(html).toContain("Игровой контент и гайды пока не реализованы");
-    expect(html).toContain("задача T-206 не выполнена");
+    expect(html).toContain("В рамках T-206 проверена официальная база предметов EXBO");
+    expect(html).toContain('href="/items"');
     expect(html).not.toContain("Идёт этап 1");
     expect(html).toContain(OWNER_EMAIL);
     expect(html).toContain(OWNER_DISPLAY_NAME);

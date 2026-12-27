@@ -4,6 +4,7 @@ import {
   FETCH_CONFIG_ADAPTERS,
   FETCH_CONFIG_LIMITS,
   MANUAL_OWNER_OBSERVATION_CODE,
+  EXBO_ITEM_DATABASE_SOURCE_CODE,
   SOURCES_DEFAULT_PAGE_SIZE,
   SOURCES_MAX_PAGE,
   SOURCES_MAX_PAGE_SIZE,
@@ -123,7 +124,7 @@ export function isValidSnapshotId(value: unknown): value is string {
 }
 
 export function isProtectedSourceCode(code: string): boolean {
-  return code === MANUAL_OWNER_OBSERVATION_CODE;
+  return code === MANUAL_OWNER_OBSERVATION_CODE || code === EXBO_ITEM_DATABASE_SOURCE_CODE;
 }
 
 const sourceCodeSchema = z

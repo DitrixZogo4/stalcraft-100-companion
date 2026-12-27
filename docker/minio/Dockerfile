@@ -26,6 +26,7 @@ RUN mkdir -p /out && go build -tags kqueue -trimpath -ldflags "-s -w" -o /out/mi
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates curl
 COPY --from=build /out/minio /usr/bin/minio
+COPY --chmod=755 ensure-bucket.sh /usr/local/bin/ensure-bucket.sh
 RUN mkdir -p /data
 EXPOSE 9000 9001
 VOLUME ["/data"]

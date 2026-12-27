@@ -17,7 +17,8 @@
     "@stalcraft/shared": "workspace:*",
     "@stalcraft/sources": "workspace:*",
     "drizzle-orm": "0.45.4",
-    "pg-boss": "12.42.2"
+    "pg-boss": "12.42.2",
+    "@stalcraft/core": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

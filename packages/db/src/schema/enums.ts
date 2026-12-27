@@ -218,6 +218,7 @@ export const jobTypeEnum = pgEnum("job_type", [
   "export",
   "link_check",
   "promo_expiry",
+  "item_import",
   "other",
 ]);
 

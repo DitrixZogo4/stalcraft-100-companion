@@ -199,9 +199,10 @@ export async function createSource(
 }
 
 /**
- * Updates editable fields of an ordinary source. The protected seed source
- * `manual_owner_observation` is rejected by the service (in addition to the
- * PostgreSQL trigger from 0009). System fields are rejected during validation
+ * Updates editable fields of an ordinary source. Both protected seeds
+ * (`manual_owner_observation` and `stalzone_item_database_github`) are rejected
+ * by the service. PostgreSQL triggers provide an additional database-level
+ * guard for the seed invariants. System fields are rejected during validation
  * before this function is called.
  */
 export async function updateSource(
@@ -246,7 +247,8 @@ export async function updateSource(
   const result = await client.pool.query<{ id: string }>(
     `update sources
         set ${sets.join(", ")}
-      where id = ${idPlaceholder} and code <> 'manual_owner_observation'
+      where id = ${idPlaceholder}
+        and code not in ('manual_owner_observation', 'stalzone_item_database_github')
       returning id`,
     params,
   );

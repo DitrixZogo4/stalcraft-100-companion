@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   MANUAL_OWNER_OBSERVATION_CODE,
   MANUAL_OWNER_OBSERVATION_URL,
+  EXBO_ITEM_DATABASE_SOURCE_CODE,
   SOURCES_DEFAULT_PAGE_SIZE,
   defaultSourcesListQuery,
   isProtectedSourceCode,
@@ -43,7 +44,9 @@ describe("source constants (unit)", () => {
   it("exposes the protected manual seed constants and helpers", () => {
     expect(MANUAL_OWNER_OBSERVATION_CODE).toBe("manual_owner_observation");
     expect(MANUAL_OWNER_OBSERVATION_URL).toBe("manual://owner-observation");
+    expect(EXBO_ITEM_DATABASE_SOURCE_CODE).toBe("stalzone_item_database_github");
     expect(isProtectedSourceCode("manual_owner_observation")).toBe(true);
+    expect(isProtectedSourceCode(EXBO_ITEM_DATABASE_SOURCE_CODE)).toBe(true);
     expect(isProtectedSourceCode("test_source")).toBe(false);
     expect(isProtectedSourceCode("MANUAL_OWNER_OBSERVATION")).toBe(false);
   });

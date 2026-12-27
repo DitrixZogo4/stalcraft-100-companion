@@ -174,6 +174,23 @@
 - Утверждение, подтверждённое только `manual_owner_observation`, не может получить статус выше `community` (не `verified_official`/`verified_multi`).
 - Seed-источник не удаляется и не деактивируется (защищено триггером/проверкой сервиса).
 
+### Seed-кандидат официальной базы предметов EXBO (T-206)
+
+Миграция `0022_seed_stalzone_item_database` добавляет второй источник в статусе **неактивен**. Это только регистрационная запись; она не создаёт снимки, расписания или задания опроса.
+
+| Поле           | Значение                                                                                                                                    |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code`         | `stalzone_item_database_github`                                                                                                             |
+| `title`        | «EXBO: база предметов STALZONE (GitHub)»                                                                                                    |
+| `url`          | `https://api.github.com/repos/EXBO-Studio/stalzone-database/commits/main`                                                                   |
+| `source_type`  | `official_site` (официальный first-party ресурс в рамках существующего ENUM)                                                                |
+| `tier`         | `0` (официальный источник EXBO)                                                                                                             |
+| `license_note` | Apache-2.0; GitHub API retrieval и embedding item icons разрешены документацией EXBO; сохранять LICENSE/атрибуцию и pin upstream commit SHA |
+| `fetch_config` | `{"adapter":"http","timeoutMs":15000,"maxResponseBytes":1048576,"maxRedirects":2,"rateLimitPerMinute":1}`                                   |
+| `is_active`    | `false`                                                                                                                                     |
+
+Endpoint возвращает только GitHub commit metadata для ветки `main`; это позволит в дальнейшем обнаруживать новую upstream-ревизию. Сам каталог предметов, изображения и JSON импортируются отдельным контролируемым importer после проверки размера/схемы и фиксации upstream SHA. OAuth API EXBO не требуется для чтения публичного GitHub API. Запись не подтверждает квесты/диалоги и не создаёт утверждений о них.
+
 ### `claims` (утверждения с типизированной привязкой к ревизиям)
 
 | Поле                           | Тип                                                                                                                       | Примечание                                                                 |
@@ -799,3 +816,15 @@ ADD CONSTRAINT checklist_items_type_ref_chk CHECK (
 18. **`backup_runs` (T-802, миграция `0017_backup_runs`):** ENUM `backup_type` (5 значений) и `backup_run_status` (`running`/`ok`/`error`), таблица `backup_runs` с `job_run_id → job_runs ON DELETE SET NULL`, `size_bytes bigint`, `checksum` (SHA-256 артефакта) и индексами `(backup_type, started_at DESC)`, `(status)`; каждый запуск бэкапа/проверки пишет строку `backup_runs`, запуск через очередь дополнительно — `job_runs` (`job_type = 'backup'`). `backup-verify` (`verify_restore`) ищет последний успешный `db_full` и `storage_manifest`, сверяет размер и SHA-256 артефактов, восстанавливает дамп в новую временную БД `stalcraft_restore_<12 hex>` (с проверкой строк/контрольных сумм всех таблиц и счётчиков объектов схемы и обязательным удалением временной БД) и проверяет все копии S3-манифеста. Down-SQL удаляет индексы, таблицу и оба ENUM; `0000–0016` не изменялись.
 19. **Индекс списка `job_runs` (T-804, миграция `0018_job_runs_started_at_id_index`):** `job_runs_started_at_id_idx` на `(started_at DESC, id DESC)` — только аддитивный индекс без изменения таблиц/данных/бизнес-логики; обоснован `EXPLAIN (ANALYZE, BUFFERS)` нагрузочного теста (см. `docs/PERFORMANCE.md`). Карта (`map_*`) в T-804 не индексировалась: schema-level бенчмарк эталонного SQL уложился в бюджет без новых индексов. Down-SQL: `DROP INDEX IF EXISTS "job_runs_started_at_id_idx"`; `0000–0017` не изменялись.
 20. **`audit_log` (T-203, миграция `0020_audit_log`):** таблица `audit_log` (`id uuid PK DEFAULT uuidv7()`, `actor_account_id uuid NULL FK → accounts ON DELETE SET NULL`, `action`, `entity_type`, `entity_id uuid NULL`, `before jsonb NULL`, `after jsonb NULL`, `request_id text NULL`, `created_at timestamptz NOT NULL`), индекс `audit_log_entity_created_idx (entity_type, entity_id, created_at DESC NULLS LAST)`, append-only триггер `audit_log_append_only_trg` (переиспользует `prevent_mutation_append_only()` из `0009`; UPDATE/DELETE → `23514`). Down-SQL `drizzle/down/0020_audit_log.down.sql` удаляет триггер и таблицу, функция `0009` сохраняется; `0000–0019` не изменялись. `EXPECTED_TABLE_COUNT` = 68, `EXPECTED_MIGRATION_COUNT` = 21.
+
+### T-206 — EXBO item source provenance (migration 0024)
+
+Таблица `item_revisions` дополнена nullable-полями `external_id`, `realm`, `category`, `source_path`, `upstream_commit_sha` и `source_payload` (JSONB). Они сохраняют opaque ID и realm источника, исходную категорию/путь GitHub, commit SHA и полный проверенный JSON карточки. Поля допускают NULL для исторических и вручную созданных ревизий. CHECK ограничивает realm значениями `global`/`ru`, а commit SHA — lowercase hex из 40 символов. Down-SQL удаляет только новые поля и CHECK-ограничения; существующие ревизии не переписываются.
+
+### T-206 — EXBO item source provenance and protected seed (migrations 0022–0025)
+
+- `0022_seed_stalzone_item_database`: inserts `stalzone_item_database_github` as `official_site`, tier 0, with the reviewed GitHub metadata endpoint and bounded HTTP fetch config. The seed starts with `is_active=false`; no `source_snapshots` or `monitor_jobs` rows are created.
+- `0023_item_import_runs`: adds durable owner-scoped import preview runs and the `item_import` job type. The enum value remains after down migration because PostgreSQL does not safely remove committed enum labels.
+- `0024_exbo_item_revision_source_metadata`: adds nullable `external_id`, `realm`, `category`, `source_path`, `upstream_commit_sha`, and `source_payload` JSONB fields to `item_revisions`, with realm and commit SHA CHECK constraints. Existing/human-authored rows remain valid.
+- `0025_protect_exbo_item_source`: installs `sources_protect_exbo_item_source_trg` and `protect_exbo_item_source()`. An UPDATE to the EXBO seed is rejected with SQLSTATE `23514` if it attempts to activate the source, change the fixed commit API URL, source type, tier, or reviewed fetch config. The source service and UI also mark it protected. Physical deletion is covered by the existing source no-delete trigger.
+- Rollback order is `0025` → `0024` → `0023` → `0022`. Migration test expectations: **71 public tables, 26 migrations**. No new public table is added by migrations 0024–0025.

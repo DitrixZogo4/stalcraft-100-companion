@@ -1,8 +1,11 @@
 import type { SourceType } from "../monitoring/types.ts";
 
-/** Seed source that must never be deleted, deactivated or converted. */
+/** Manual owner-observation seed: it must never be deleted, deactivated or converted. */
 export const MANUAL_OWNER_OBSERVATION_CODE = "manual_owner_observation" as const;
 export const MANUAL_OWNER_OBSERVATION_URL = "manual://owner-observation" as const;
+
+/** Verified EXBO item source; disabled until a separately reviewed activation migration. */
+export const EXBO_ITEM_DATABASE_SOURCE_CODE = "stalzone_item_database_github" as const;
 
 export const SOURCE_TIER_MIN = 0;
 export const SOURCE_TIER_MAX = 4;

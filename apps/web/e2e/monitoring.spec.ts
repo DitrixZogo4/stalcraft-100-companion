@@ -46,7 +46,7 @@ test.describe("source monitoring dashboard (E2E)", () => {
 
     const metric = (label: string) =>
       page.locator(".metric-card", { hasText: label }).locator(".metric-value");
-    await expect(metric("Всего источников")).toHaveText("6");
+    await expect(metric("Всего источников")).toHaveText("7");
     await expect(metric("Активные источники")).toHaveText("6");
     await expect(metric("Включённые задания мониторинга")).toHaveText("3");
     await expect(metric("Ошибки за последние 24 часа")).toHaveText("1");

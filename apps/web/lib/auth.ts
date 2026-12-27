@@ -72,6 +72,27 @@ export async function validateSessionToken(
 }
 
 /**
+ * The application has a single-owner account model: accounts can only be
+ * created by the one-time CLI bootstrap, and there is no public registration
+ * endpoint. Fail closed if that invariant is ever broken by manual DB writes
+ * or a future account-creation path.
+ */
+export async function validateOwnerSessionToken(
+  token: string | null | undefined,
+): Promise<SessionInfo | null> {
+  const session = await validateSessionToken(token);
+  if (!session) {
+    return null;
+  }
+
+  const accounts = await getDb().pool.query<{ id: string }>("select id from accounts limit 2");
+  if (accounts.rows.length !== 1 || accounts.rows[0]?.id !== session.account.id) {
+    return null;
+  }
+  return session;
+}
+
+/**
  * Origin/Host check as CSRF defense in depth for state-changing requests.
  * Requests without an Origin header (curl, server-to-server, tests) are
  * allowed only if they also present a valid CSRF token.
