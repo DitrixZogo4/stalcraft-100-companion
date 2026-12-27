@@ -2012,6 +2012,7 @@ describe("database integrity on real PostgreSQL 18", () => {
             order by rel.relname`,
         [revisionTables],
       );
+      // PostgreSQL uses confdeltype 'r' for ON DELETE RESTRICT.
       expect(
         [...sourceForeignKeys].sort((left, right) =>
           left.table_name.localeCompare(right.table_name),
