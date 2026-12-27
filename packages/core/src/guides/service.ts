@@ -69,6 +69,38 @@ function mapPgError(error: unknown): GuideErrorCode | null {
   return null;
 }
 
+function snapshotMatchesPinnedItems(
+  snapshot: Readonly<Record<string, unknown>>,
+  items: GuideDraftVersionInput["items"],
+): boolean {
+  const snapshotItems = snapshot.items;
+  if (!Array.isArray(snapshotItems) || snapshotItems.length !== items.length) return false;
+
+  return items.every((item, index) => {
+    const snapshotItem = snapshotItems[index];
+    if (
+      snapshotItem === null ||
+      typeof snapshotItem !== "object" ||
+      Array.isArray(snapshotItem)
+    ) {
+      return false;
+    }
+    const record = snapshotItem as Record<string, unknown>;
+    if (record.itemType !== item.itemType || record.position !== index) return false;
+    if (item.itemType === "note") {
+      return record.note === item.note;
+    }
+    const expectedRevisionId =
+      item.questRevisionId ??
+      item.questStepRevisionId ??
+      item.dialogueOptionRevisionId ??
+      item.mapMarkerRevisionId ??
+      item.collectibleRevisionId ??
+      item.rewardCampaignRevisionId;
+    return typeof expectedRevisionId === "string" && record.revisionId === expectedRevisionId;
+  });
+}
+
 async function sourceExists(connection: Executor, sourceId: string): Promise<boolean> {
   const result = await connection.query<{ id: string }>(
     "select id from sources where id = $1 and is_active = true",
@@ -133,6 +165,9 @@ export async function createGuideDraftVersion(
   }
   if (input.contentHash !== undefined && input.contentHash !== contentHash) {
     return { ok: false, error: "content_hash_mismatch" };
+  }
+  if (!snapshotMatchesPinnedItems(input.contentSnapshot, input.items)) {
+    return { ok: false, error: "snapshot_reference_mismatch" };
   }
 
   try {
