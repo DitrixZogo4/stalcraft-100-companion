@@ -467,28 +467,30 @@ export async function getDialogue(
     )
   ).rows;
   const optionIds = optionRows.map((row) => row.id);
-  const consequenceRows =
+  const consequenceRows: ConsequenceRow[] =
     optionIds.length === 0
       ? []
-      : await client.pool.query<ConsequenceRow>(
-          `select c.id, c.option_id, c.consequence_key,
-              r.id as revision_id, r.revision_no, r.consequence_type::text as consequence_type,
-              r.target_quest_revision_id, r.target_step_revision_id, r.target_item_revision_id,
-              r.params, r.description, r.is_positive, r.confidence::text as confidence,
-              r.source_id, r.created_at as revision_created_at
-         from choice_consequences c
-         left join lateral (
-           select id, revision_no, consequence_type, target_quest_revision_id,
-                  target_step_revision_id, target_item_revision_id, params, description,
-                  is_positive, confidence, source_id, created_at
-             from choice_consequence_revisions
-            where choice_consequence_id = c.id and is_current = true
-            order by revision_no desc limit 1
-         ) r on true
-        where c.option_id = any($1::uuid[]) and c.archived_at is null
-        order by c.option_id, c.consequence_key`,
-          [optionIds],
-        );
+      : (
+          await client.pool.query<ConsequenceRow>(
+            `select c.id, c.option_id, c.consequence_key,
+                    r.id as revision_id, r.revision_no, r.consequence_type::text as consequence_type,
+                    r.target_quest_revision_id, r.target_step_revision_id, r.target_item_revision_id,
+                    r.params, r.description, r.is_positive, r.confidence::text as confidence,
+                    r.source_id, r.created_at as revision_created_at
+               from choice_consequences c
+               left join lateral (
+                 select id, revision_no, consequence_type, target_quest_revision_id,
+                        target_step_revision_id, target_item_revision_id, params, description,
+                        is_positive, confidence, source_id, created_at
+                   from choice_consequence_revisions
+                  where choice_consequence_id = c.id and is_current = true
+                  order by revision_no desc limit 1
+               ) r on true
+              where c.option_id = any($1::uuid[]) and c.archived_at is null
+              order by c.option_id, c.consequence_key`,
+            [optionIds],
+          )
+        ).rows;
   const claimRows: ClaimRow[] =
     optionIds.length === 0
       ? []
