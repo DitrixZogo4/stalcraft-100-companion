@@ -149,7 +149,7 @@ describe("monitoring dashboard queries with only the seeded manual source and no
   it("returns baseline aggregates, the seeded manual source without jobs and empty history", async () => {
     const summary = await getMonitoringSummary(client, { now: NOW });
     expect(summary).toEqual({
-      totalSources: 1,
+      totalSources: 2,
       activeSources: 1,
       enabledMonitorJobs: 0,
       errorsLast24h: 0,
@@ -161,14 +161,21 @@ describe("monitoring dashboard queries with only the seeded manual source and no
     const overview = await getMonitoringOverview(client, { now: NOW });
     expect(overview.generatedAt).toBe("2026-03-15T12:00:00.000Z");
     expect(overview.summary).toEqual(summary);
-    expect(overview.sources).toHaveLength(1);
-    const seeded = overview.sources[0];
-    expect(seeded?.code).toBe("manual_owner_observation");
+    expect(overview.sources).toHaveLength(2);
+    const seeded = overview.sources.find((source) => source.code === "manual_owner_observation");
+    expect(seeded).toBeDefined();
     expect(seeded?.sourceType).toBe("owner_observation");
     expect(seeded?.isManual).toBe(true);
     expect(seeded?.monitorJobs).toEqual([]);
     expect(seeded?.lastRun).toBeNull();
     expect(seeded?.lastError).toBeNull();
+    const exbo = overview.sources.find((source) => source.code === "stalzone_item_database_github");
+    expect(exbo).toBeDefined();
+    expect(exbo?.isActive).toBe(false);
+    expect(exbo?.isManual).toBe(false);
+    expect(exbo?.monitorJobs).toEqual([]);
+    expect(exbo?.lastRun).toBeNull();
+    expect(exbo?.lastError).toBeNull();
 
     const runs = await getMonitoringJobRuns(client, query(), { now: NOW });
     expect(runs.total).toBe(0);
@@ -391,10 +398,10 @@ describe("monitoring dashboard queries with fixtures", () => {
     expect(summary.errorsLast24h).toBe(expected?.errors_in_window);
     expect(summary.runningJobRuns).toBe(expected?.running);
 
-    // Fixture-specific checks: 7 sources (seeded manual + 6 fixtures), 6 active, 3 enabled jobs,
+    // Fixture-specific checks: 8 sources (manual seed + inactive EXBO seed + 6 fixtures), 6 active, 3 enabled jobs,
     // 1 error inside the window (the old error is outside; skipped is not an error),
     // 1 running job.
-    expect(summary.totalSources).toBe(7);
+    expect(summary.totalSources).toBe(8);
     expect(summary.activeSources).toBe(6);
     expect(summary.enabledMonitorJobs).toBe(3);
     expect(summary.errorsLast24h).toBe(1);
@@ -413,7 +420,7 @@ describe("monitoring dashboard queries with fixtures", () => {
 
   it("returns sources with schedules, manual flags and latest run/error per source", async () => {
     const overview = await getMonitoringOverview(client, { now: NOW });
-    expect(overview.sources).toHaveLength(7);
+    expect(overview.sources).toHaveLength(8);
     const byCode = new Map(overview.sources.map((source) => [source.code, source]));
 
     const official = byCode.get("test_official_site");
