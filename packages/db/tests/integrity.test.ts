@@ -1377,9 +1377,10 @@ describe("database integrity on real PostgreSQL 18", () => {
         [accountId, reviewVersion],
       );
       await expect(
-        q("update guide_versions set published_at = published_at + interval '1 minute' where id = $1", [
-          reviewVersion,
-        ]),
+        q(
+          "update guide_versions set published_at = published_at + interval '1 minute' where id = $1",
+          [reviewVersion],
+        ),
       ).rejects.toMatchObject(CHECK_VIOLATION);
       await expect(
         q("update guide_versions set published_by = $1 where id = $2", [account2Id, reviewVersion]),
@@ -1408,10 +1409,9 @@ describe("database integrity on real PostgreSQL 18", () => {
         )
       ).id;
       await expect(
-        q(
-          "update guide_versions set status = 'published', published_at = now() where id = $1",
-          [directPublish],
-        ),
+        q("update guide_versions set status = 'published', published_at = now() where id = $1", [
+          directPublish,
+        ]),
       ).rejects.toMatchObject(CHECK_VIOLATION);
     });
 
