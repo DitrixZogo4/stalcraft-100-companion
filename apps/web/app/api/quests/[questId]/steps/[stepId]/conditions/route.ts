@@ -27,14 +27,13 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
   try {
     const parsed = parseCreateStepConditionInput(withoutCsrfField(parsedBody.body));
     if (!parsed.success) return questValidationErrorResponse("invalid_body", parsed.issues);
-    const result = await createStepCondition(getDb(), stepId, parsed.data);
-    if (!result.ok) return questMutationErrorResponse(result.error);
-    // Cross-check the route parent instead of silently accepting a step from another quest.
     const parent = await getDb().pool.query(
-      "select id from quest_steps where id = $1 and quest_id = $2",
+      "select id from quest_steps where id = $1 and quest_id = $2 and archived_at is null",
       [stepId, questId],
     );
     if (parent.rows.length === 0) return sourcesErrorResponse(404, "step_not_found");
+    const result = await createStepCondition(getDb(), stepId, parsed.data);
+    if (!result.ok) return questMutationErrorResponse(result.error);
     return sourcesJsonResponse({ condition: result.value }, 201);
   } catch {
     console.error(JSON.stringify({ service: "stalcraft-web", event: "quest_condition_create_error" }));
