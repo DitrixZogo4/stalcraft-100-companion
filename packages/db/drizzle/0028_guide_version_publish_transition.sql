@@ -84,6 +84,7 @@ DECLARE
   v_version_id uuid;
   v_snapshot jsonb;
   v_snapshot_items jsonb;
+  v_version_status text;
   v_snapshot_item jsonb;
   v_item record;
   v_expected_revision_id uuid;
@@ -96,8 +97,8 @@ BEGIN
     v_version_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.guide_version_id ELSE NEW.guide_version_id END;
   END IF;
 
-  SELECT content_snapshot
-    INTO v_snapshot
+  SELECT content_snapshot, status::text
+    INTO v_snapshot, v_version_status
     FROM guide_versions
    WHERE id = v_version_id;
 
@@ -113,10 +114,15 @@ BEGIN
     FROM guide_version_items
    WHERE guide_version_id = v_version_id;
 
-  -- Older owner-created guide rows may have an empty legacy JSON object and
-  -- no guide_version_items. Preserve those records; every new service-created
-  -- version supplies an explicit items array.
-  IF v_snapshot_items IS NULL AND v_position_count = 0 THEN
+  -- Legacy drafts may have no "items" key. Keep them readable and allow the
+  -- established P1-P7 item_type/FK checks to run independently. A new version
+  -- cannot enter review or become published without an explicit JSON array.
+  IF v_snapshot_items IS NULL THEN
+    IF v_version_status IN ('in_review', 'published') THEN
+      RAISE EXCEPTION 'a guide version must have an explicit snapshot items array before review or publication'
+        USING ERRCODE = 'check_violation',
+              CONSTRAINT = 'guide_version_snapshot_items_match_trg';
+    END IF;
     RETURN NULL;
   END IF;
 
@@ -192,3 +198,15 @@ CREATE CONSTRAINT TRIGGER "guide_version_items_snapshot_item_refs_trg"
 AFTER INSERT OR UPDATE OR DELETE ON "guide_version_items"
 DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION "enforce_guide_snapshot_item_refs"();
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION "prevent_guide_version_item_mutation"() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'guide version items are immutable'
+    USING ERRCODE = 'check_violation',
+          CONSTRAINT = 'guide_version_items_immutable_trg';
+END;
+$$;
+--> statement-breakpoint
+CREATE TRIGGER "guide_version_items_immutable_trg"
+BEFORE UPDATE OR DELETE ON "guide_version_items"
+FOR EACH ROW EXECUTE FUNCTION "prevent_guide_version_item_mutation"();
