@@ -65,6 +65,36 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
     expect(quest.ok).toBe(true);
     if (!quest.ok) return;
 
+    // The deferred database guard must reject a JSON snapshot whose revision ID
+    // disagrees with the immutable guide_version_items FK even when SQL bypasses
+    // the application service.
+    const mismatchedSnapshotConnection = await client.pool.connect();
+    try {
+      await mismatchedSnapshotConnection.query("begin");
+      const directVersion = await mismatchedSnapshotConnection.query<{ id: string }>(
+        `insert into guide_versions
+           (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
+         values ($1, 90, 'draft',
+           '{"items":[{"position":0,"itemType":"quest","revisionId":"00000000-0000-7000-8000-0000000000ff"}]}'::jsonb,
+           'direct-sql-mismatch', now(), $2)
+         returning id`,
+        [guide.value.id, sourceId],
+      );
+      await mismatchedSnapshotConnection.query(
+        `insert into guide_version_items
+           (guide_version_id, position, item_type, quest_revision_id)
+         values ($1, 0, 'quest', $2)`,
+        [directVersion.rows[0]!.id, quest.value.revisionId],
+      );
+      await expect(mismatchedSnapshotConnection.query("commit")).rejects.toMatchObject({
+        code: "23514",
+        constraint: "guide_version_snapshot_items_match_trg",
+      });
+      await mismatchedSnapshotConnection.query("rollback").catch(() => undefined);
+    } finally {
+      mismatchedSnapshotConnection.release();
+    }
+
     const snapshotV1 = {
       schemaVersion: 1,
       title: "Тестовый неизменяемый гайд",
