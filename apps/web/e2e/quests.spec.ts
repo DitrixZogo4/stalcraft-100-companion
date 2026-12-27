@@ -116,8 +116,8 @@ test.describe("quests and dependency editor (E2E)", () => {
     await expect(page.getByRole("status")).toContainText("dependency_cycle");
 
     await page.goto("/quests");
-    await expect(page.getByRole("heading", { name: titleA })).toBeVisible();
-    await expect(page.getByRole("heading", { name: titleB })).toBeVisible();
+    await expect(page.getByText(titleA, { exact: true })).toBeVisible();
+    await expect(page.getByText(titleB, { exact: true })).toBeVisible();
     expect(questAId).not.toBe(questBId);
   });
 });
