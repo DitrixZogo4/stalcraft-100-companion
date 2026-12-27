@@ -25,12 +25,7 @@ export const GUIDE_ITEM_TYPES = [
 export type GuideItemType = (typeof GUIDE_ITEM_TYPES)[number];
 
 export type GuideVersionStatus =
-  | "draft"
-  | "in_review"
-  | "published"
-  | "needs_review"
-  | "outdated"
-  | "archived";
+  "draft" | "in_review" | "published" | "needs_review" | "outdated" | "archived";
 
 export interface GuideCreateInput {
   readonly slug: string;
@@ -133,8 +128,7 @@ export type GuideErrorCode =
   | "invalid_reference";
 
 export type GuideMutationResult<T> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly error: GuideErrorCode };
+  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: GuideErrorCode };
 
 export interface GuideValidationIssue {
   readonly path: string;
