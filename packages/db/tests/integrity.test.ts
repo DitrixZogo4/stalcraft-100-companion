@@ -1493,7 +1493,7 @@ describe("database integrity on real PostgreSQL 18", () => {
         await q1<{ id: string }>(
           `insert into guide_versions
              (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
-           values ($1, 81, 'in_review', '{}'::jsonb, 'hash-81', now(), $2) returning id`,
+           values ($1, 81, 'in_review', '{"items":[]}'::jsonb, 'hash-81', now(), $2) returning id`,
           [guideId, seedSourceId],
         )
       ).id;
