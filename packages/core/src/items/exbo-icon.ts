@@ -83,10 +83,16 @@ function hasValidImageData(
   if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 1) return false;
 
   const compressed = Buffer.concat(chunks);
-  let inflated: Buffer;
+  let inflated: Uint8Array;
   let consumedBytes: number;
   try {
-    const result = inflateSync(compressed, { info: true, maxOutputLength: expectedBytes + 1 });
+    const result = inflateSync(compressed, {
+      info: true,
+      maxOutputLength: expectedBytes + 1,
+    }) as unknown as {
+      readonly buffer: Uint8Array;
+      readonly engine: { readonly bytesWritten: number };
+    };
     inflated = result.buffer;
     consumedBytes = result.engine.bytesWritten;
   } catch {
