@@ -1,10 +1,9 @@
 import type { DbClient, PgPoolClient } from "@stalcraft/db/client";
 import type {
   ChoiceConsequenceCreateInput,
-  ChoiceConsequenceCreatedRecord,
+  DialogueConsequenceCreatedRecord,
   ChoiceConsequenceRevisionInput,
   ChoiceConsequenceRevisionSummary,
-  ChoiceConsequenceSummary,
   DialogueSpeaker,
   DialogueCreateInput,
   DialogueCreatedRecord,
@@ -56,7 +55,7 @@ async function transaction<T>(
   }
 }
 
-function pgInfo(error: unknown): { code?: string; constraint?: string; message?: string } | null {
+function pgInfo(error: unknown): { code: string | undefined; constraint: string | undefined; message: string | undefined } | null {
   if (typeof error !== "object" || error === null) return null;
   const row = error as Record<string, unknown>;
   return {
@@ -110,11 +109,6 @@ async function dialogueLock(executor: Executor, dialogueId: string): Promise<voi
     "select pg_advisory_xact_lock(hashtext('stalcraft.dialogue'), hashtext($1::text))",
     [dialogueId],
   );
-}
-
-interface ContextRow {
-  readonly quest_id: string | null;
-  readonly quest_slug: string | null;
 }
 
 async function validateQuestStepContext(
@@ -450,7 +444,7 @@ export async function getDialogue(client: DbClient, dialogueId: string): Promise
       [optionIds],
     )
   );
-  const claimRows = optionIds.length === 0 ? [] : (
+  const claimRows: ClaimRow[] = optionIds.length === 0 ? [] : (
     await client.pool.query<ClaimRow>(
       `select c.id, supporting.option_id, c.dialogue_option_revision_id,
               supporting.text as supporting_text, supporting.position as supporting_position,
@@ -468,7 +462,7 @@ export async function getDialogue(client: DbClient, dialogueId: string): Promise
         order by c.created_at desc, c.id desc`,
       [optionIds],
     )
-  );
+  ).rows;
   const nodes = nodeResult.rows.map((row) => {
     const node = mapNode(row);
     return {
@@ -730,7 +724,7 @@ export async function createChoiceConsequence(
   optionId: string,
   input: ChoiceConsequenceCreateInput,
   createdBy: string | null = null,
-): Promise<DialogueMutationResult<ChoiceConsequenceCreatedRecord>> {
+): Promise<DialogueMutationResult<DialogueConsequenceCreatedRecord>> {
   const targets = [input.targetQuestRevisionId, input.targetStepRevisionId, input.targetItemRevisionId]
     .filter((value) => value !== null);
   if (targets.length > 1) return { ok: false, error: "invalid_reference" };
