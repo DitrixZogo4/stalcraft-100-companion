@@ -1,4 +1,4 @@
-name: One-time T-206 snapshot diagnostics
+name: One-time T-206 formatter
 
 on:
   push:
@@ -9,9 +9,11 @@ permissions:
   contents: read
 
 jobs:
-  diagnose:
-    name: Inspect Drizzle Kit validator bundle
+  format:
+    name: Format T-206 PR branch
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout T-206 branch without persisting credentials
         uses: actions/checkout@v4
@@ -31,24 +33,33 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Instrument Drizzle Kit and print snapshot Zod issues
+      - name: Format all files and capture workflow YAML
         run: |
           set -euo pipefail
-          BIN="$(find node_modules/.pnpm -path '*drizzle-kit@0.31.11*/node_modules/drizzle-kit/bin.cjs' -print -quit)"
-          test -n "$BIN"
-          node --input-type=module - "$BIN" <<'NODE'
-          import fs from "node:fs";
-          const file = process.argv[2];
-          let source = fs.readFileSync(file, "utf8");
-          const needle = "accum.malformed.push(it)";
-          const index = source.indexOf(needle);
-          if (index < 0) {
-            process.stderr.write("Unable to find malformed snapshot marker.\\n");
-            process.exit(2);
-          }
-          const injected = 'console.error("[DRIZZLE_ZOD_ISSUES]", it, JSON.stringify(result2.error.issues, null, 2)); ' + needle;
-          source = source.slice(0, index) + source.slice(index).replace(needle, injected);
-          fs.writeFileSync(file, source);
-          process.stdout.write("Installed Drizzle Zod issue logger.\\n");
-          NODE
-          pnpm --filter @stalcraft/db check
+          pnpm format
+          cp .github/workflows/ci.yml /tmp/ci-formatted.yml
+          git restore --source=HEAD -- .github/workflows/ci.yml
+          pnpm format:check --ignore-path .prettierignore --ignore-pattern '!**/.github/workflows/ci.yml' || true
+          pnpm exec prettier --check .github/workflows/ci.yml || true
+      - name: Commit all non-workflow formatting updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No non-workflow formatting changes were needed."
+          else
+            git commit -m "style: format T-206 implementation"
+            auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            git -c http.extraheader="AUTHORIZATION: basic $auth" push origin HEAD:refs/heads/docs/t206-source-verification
+          fi
+      - name: Upload formatted CI workflow
+        uses: actions/upload-artifact@v4
+        with:
+          name: t206-formatted-ci-workflow
+          path: /tmp/ci-formatted.yml
+          if-no-files-found: error
+          retention-days: 1
