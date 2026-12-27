@@ -1603,6 +1603,7 @@ describe("database integrity on real PostgreSQL 18", () => {
             "export",
             "link_check",
             "promo_expiry",
+            "item_import",
             "other",
           ],
         },
