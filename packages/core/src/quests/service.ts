@@ -4,6 +4,7 @@ import type {
   QuestCreatedRecord,
   QuestDetail,
   QuestEdgeCreatedRecord,
+  QuestEdgeCreateInput,
   QuestErrorCode,
   QuestListPage,
   QuestListQuery,
