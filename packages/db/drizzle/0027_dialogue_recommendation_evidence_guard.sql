@@ -9,30 +9,30 @@ DECLARE
   v_option_id uuid;
 BEGIN
   IF TG_TABLE_NAME = 'dialogue_option_revisions' THEN
-    -- Serialize recommendation writes with claim confidence/link changes. Match
-    -- the application service's revisionLock key so direct SQL cannot race it.
-    PERFORM pg_advisory_xact_lock(
-      hashtext('stalcraft.revision'),
-      hashtext('dialogue-option:' || NEW.option_id::text)
-    );
-
     IF NEW.is_current = true AND NEW.is_recommended = true THEN
-      IF NOT EXISTS (
-        SELECT 1
-          FROM dialogue_option_revisions supporting
-          JOIN claims c ON c.dialogue_option_revision_id = supporting.id
-         WHERE supporting.option_id = NEW.option_id
-           AND supporting.text = NEW.text
-           AND supporting.position = NEW.position
-           AND supporting.next_node_id IS NOT DISTINCT FROM NEW.next_node_id
-           AND supporting.requirement IS NOT DISTINCT FROM NEW.requirement
-           AND c.confidence IN ('verified_official', 'verified_multi')
-           AND EXISTS (
-             SELECT 1
-               FROM claim_sources cs
-              WHERE cs.claim_id = c.id
-           )
-      ) THEN
+      -- Lock the exact verified supporting claim until this recommendation
+      -- commits. A concurrent UPDATE of that claim must then run its own guard
+      -- after this insert commits, or win first and make this SELECT return no row.
+      PERFORM c.id
+        FROM claims c
+        JOIN dialogue_option_revisions supporting
+          ON supporting.id = c.dialogue_option_revision_id
+       WHERE supporting.option_id = NEW.option_id
+         AND supporting.text = NEW.text
+         AND supporting.position = NEW.position
+         AND supporting.next_node_id IS NOT DISTINCT FROM NEW.next_node_id
+         AND supporting.requirement IS NOT DISTINCT FROM NEW.requirement
+         AND c.confidence IN ('verified_official', 'verified_multi')
+         AND EXISTS (
+           SELECT 1
+             FROM claim_sources cs
+            WHERE cs.claim_id = c.id
+         )
+       ORDER BY c.id
+       LIMIT 1
+       FOR UPDATE OF c;
+
+      IF NOT FOUND THEN
         RAISE EXCEPTION 'dialogue option recommendation requires a verified claim with evidence for identical option content'
           USING ERRCODE = 'check_violation',
                 CONSTRAINT = 'dialogue_option_recommendation_evidence_trg';
@@ -49,14 +49,6 @@ BEGIN
          AND r.option_id IS NOT NULL
        ORDER BY r.option_id
     LOOP
-      -- Lock every affected option in stable order. This prevents a concurrent
-      -- claim downgrade from committing between a recommendation's evidence
-      -- check and its INSERT/UPDATE commit (including direct SQL writers).
-      PERFORM pg_advisory_xact_lock(
-        hashtext('stalcraft.revision'),
-        hashtext('dialogue-option:' || v_option_id::text)
-      );
-
       IF EXISTS (
         SELECT 1
           FROM dialogue_option_revisions recommended
