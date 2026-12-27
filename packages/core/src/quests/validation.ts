@@ -145,74 +145,63 @@ const stepConditionCreateSchema = z
   })
   .strict();
 
+const stepRewardRevisionShape = {
+  rewardType: z.enum(STEP_REWARD_TYPES),
+  itemRevisionId: uuidSchema.nullable().optional().default(null),
+  amount: z
+    .string()
+    .regex(AMOUNT_PATTERN, "Amount must be a positive decimal with up to 3 fractional digits.")
+    .nullable()
+    .optional()
+    .default(null),
+  note: nullableText(2_000).optional().default(null),
+  isOptimal: z.boolean().optional().default(false),
+  ...sourceFields,
+};
+
+function validateStepReward(
+  value: {
+    readonly rewardType: (typeof STEP_REWARD_TYPES)[number];
+    readonly itemRevisionId: string | null;
+    readonly amount: string | null;
+  },
+  context: z.RefinementCtx,
+): void {
+  if (value.rewardType === "item" && value.itemRevisionId === null) {
+    context.addIssue({
+      code: "custom",
+      path: ["itemRevisionId"],
+      message: "An item reward must reference an exact item revision.",
+    });
+  }
+  if (value.rewardType !== "item" && value.itemRevisionId !== null) {
+    context.addIssue({
+      code: "custom",
+      path: ["itemRevisionId"],
+      message: "Only an item reward may reference an item revision.",
+    });
+  }
+  if (value.amount !== null && Number(value.amount) <= 0) {
+    context.addIssue({
+      code: "custom",
+      path: ["amount"],
+      message: "Amount must be greater than zero.",
+    });
+  }
+}
+
 const stepRewardRevisionSchema = z
-  .object({
-    rewardType: z.enum(STEP_REWARD_TYPES),
-    itemRevisionId: uuidSchema.nullable().optional().default(null),
-    amount: z
-      .string()
-      .regex(AMOUNT_PATTERN, "Amount must be a positive decimal with up to 3 fractional digits.")
-      .nullable()
-      .optional()
-      .default(null),
-    note: nullableText(2_000).optional().default(null),
-    isOptimal: z.boolean().optional().default(false),
-    ...sourceFields,
-  })
+  .object(stepRewardRevisionShape)
   .strict()
-  .superRefine((value, context) => {
-    if (value.rewardType === "item" && value.itemRevisionId === null) {
-      context.addIssue({
-        code: "custom",
-        path: ["itemRevisionId"],
-        message: "An item reward must reference an exact item revision.",
-      });
-    }
-    if (value.rewardType !== "item" && value.itemRevisionId !== null) {
-      context.addIssue({
-        code: "custom",
-        path: ["itemRevisionId"],
-        message: "Only an item reward may reference an item revision.",
-      });
-    }
-    if (value.amount !== null && Number(value.amount) <= 0) {
-      context.addIssue({
-        code: "custom",
-        path: ["amount"],
-        message: "Amount must be greater than zero.",
-      });
-    }
-  });
+  .superRefine(validateStepReward);
 
 const stepRewardCreateSchema = z
   .object({
     rewardKey: keySchema,
-    ...stepRewardRevisionSchema.shape,
+    ...stepRewardRevisionShape,
   })
   .strict()
-  .superRefine((value, context) => {
-    if (value.rewardType === "item" && value.itemRevisionId === null) {
-      context.addIssue({
-        code: "custom",
-        path: ["itemRevisionId"],
-        message: "An item reward must reference an exact item revision.",
-      });
-    }
-    if (value.rewardType !== "item" && value.itemRevisionId !== null) {
-      context.addIssue({
-        code: "custom",
-        path: ["itemRevisionId"],
-        message: "Only an item reward may reference an item revision.",
-      });
-    }
-    if (value.amount !== null && Number(value.amount) <= 0) {
-      context.addIssue({
-        code: "custom",
-        path: ["amount"],
-        message: "Amount must be greater than zero.",
-      });
-    }
-  });
+  .superRefine(validateStepReward);
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): QuestValidationResult<T> {
   return toResult(schema.safeParse(value));
