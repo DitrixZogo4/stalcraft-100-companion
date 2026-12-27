@@ -1193,8 +1193,8 @@ describe("migrations against real PostgreSQL 18", () => {
   it("fully rolls back all migrations, removes all objects, and re-applies cleanly", async () => {
     const full = await rollbackMigrations(client);
     expect(full.rolledBack).toHaveLength(EXPECTED_MIGRATION_COUNT);
-    expect(full.rolledBack[1]).toBe("0026_quest_dependency_cycle_guard");
-    expect(full.rolledBack[2]).toBe("0025_protect_exbo_item_source");
+    expect(full.rolledBack[0]).toBe("0026_quest_dependency_cycle_guard");
+    expect(full.rolledBack[1]).toBe("0025_protect_exbo_item_source");
     expect(full.rolledBack[2]).toBe("0024_exbo_item_revision_source_metadata");
     expect(full.rolledBack[3]).toBe("0023_item_import_runs");
     expect(full.rolledBack[4]).toBe("0022_seed_stalzone_item_database");
