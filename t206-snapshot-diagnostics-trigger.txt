@@ -1,1 +1,2 @@
 Temporary trigger for one-time Drizzle snapshot diagnostics.
+Diagnostic retry trigger.
