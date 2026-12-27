@@ -14,7 +14,11 @@ import {
   sourcesJsonResponse,
   withoutCsrfField,
 } from "@/lib/sources/api";
-import { guideMutationErrorResponse, guideValidationErrorResponse, isGuideSlug } from "@/lib/guides/api";
+import {
+  guideMutationErrorResponse,
+  guideValidationErrorResponse,
+  isGuideSlug,
+} from "@/lib/guides/api";
 
 export const dynamic = "force-dynamic";
 
@@ -64,7 +68,9 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
       Location: "/api/guides/" + slug + "/versions",
     });
   } catch {
-    console.error(JSON.stringify({ service: "stalcraft-web", event: "guide_version_create_error" }));
+    console.error(
+      JSON.stringify({ service: "stalcraft-web", event: "guide_version_create_error" }),
+    );
     return sourcesErrorResponse(500, "internal");
   }
 }
