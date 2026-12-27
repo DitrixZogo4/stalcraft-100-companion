@@ -70,16 +70,16 @@ beforeAll(async () => {
   expect(seed.rows).toHaveLength(1);
 
   await client.pool.query(
-    \`insert into sources
+    `insert into sources
        (id, code, title, url, source_type, tier, fetch_config, is_active, created_at, updated_at)
      values ($1, 't303_fixture_official', 'T-303 official fixture', 'https://example.invalid/t303-official',
-             'official_site', 0, '{}'::jsonb, true, now(), now())\`,
+             'official_site', 0, '{}'::jsonb, true, now(), now())`,
     [SOURCE_ID],
   );
   await client.pool.query(
-    \`insert into accounts
+    `insert into accounts
        (id, email, password_hash, display_name, created_at, updated_at)
-     values ($1, 't303-reviewer@example.invalid', 'fixture-password-hash', 'T-303 Reviewer', now(), now())\`,
+     values ($1, 't303-reviewer@example.invalid', 'fixture-password-hash', 'T-303 Reviewer', now(), now())`,
     [REVIEWER_ID],
   );
 });
@@ -193,9 +193,9 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
     });
 
     const nodeHistory = await client.pool.query<{ revision_no: number; text: string; is_current: boolean }>(
-      \`select revision_no, text, is_current
+      `select revision_no, text, is_current
          from dialogue_node_revisions
-        where node_id = $1 order by revision_no\`,
+        where node_id = $1 order by revision_no`,
       [created.value.nodeId],
     );
     expect(nodeHistory.rows).toEqual([
