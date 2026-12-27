@@ -439,6 +439,15 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
       code: "23514",
       constraint: "dialogue_option_recommendation_evidence_trg",
     });
+    await expect(
+      client.pool.query(
+        "update claims set value = jsonb_set(value, '{text}', to_jsonb($2::text)) where id = $1",
+        [claim.claim.id, "Edited claim value no longer matching the recommended option"],
+      ),
+    ).rejects.toMatchObject({
+      code: "23514",
+      constraint: "dialogue_option_recommendation_evidence_trg",
+    });
 
     const safeReplacement = await createDialogueOptionRevision(client, option.value.id, {
       text: "Take the confirmed route.",
