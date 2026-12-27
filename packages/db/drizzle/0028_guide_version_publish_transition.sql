@@ -173,12 +173,14 @@ BEGIN
     END;
 
     IF v_item.item_type = 'note' THEN
-      IF v_snapshot_item ->> 'note' IS DISTINCT FROM v_item.note THEN
+      IF v_snapshot_item ->> 'note' IS DISTINCT FROM v_item.note
+         OR v_snapshot_item ? 'revisionId' THEN
         RAISE EXCEPTION 'guide snapshot note does not match pinned note row'
           USING ERRCODE = 'check_violation',
                 CONSTRAINT = 'guide_version_snapshot_items_match_trg';
       END IF;
-    ELSIF v_snapshot_item ->> 'revisionId' IS DISTINCT FROM v_expected_revision_id::text THEN
+    ELSIF v_snapshot_item ->> 'revisionId' IS DISTINCT FROM v_expected_revision_id::text
+          OR v_snapshot_item ? 'note' THEN
       RAISE EXCEPTION 'guide snapshot revision ID does not match pinned revision row'
         USING ERRCODE = 'check_violation',
               CONSTRAINT = 'guide_version_snapshot_items_match_trg';
