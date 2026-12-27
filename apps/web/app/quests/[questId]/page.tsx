@@ -35,20 +35,20 @@ export default async function QuestDetailPage({ params }: PageProps): Promise<JS
       tier: number;
       is_active: boolean;
     }>(
-      \`select id::text as id, code, title, tier, is_active
+      `select id::text as id, code, title, tier, is_active
          from sources
         order by case when code = 'manual_owner_observation' then 0 else 1 end,
-                 tier, code\`,
+                 tier, code`,
     ),
     client.pool.query<{ id: string; label: string }>(
-      \`select ir.id::text as id,
+      `select ir.id::text as id,
               ir.name || coalesce(' · ' || i.slug, '') as label
          from item_revisions ir
          join items i on i.id = ir.item_id
         where ir.is_current = true
           and i.archived_at is null
         order by ir.name, i.slug
-        limit 500\`,
+        limit 500`,
     ),
     listQuests(client, { ...defaultQuestListQuery(), pageSize: 100 }),
   ]);
