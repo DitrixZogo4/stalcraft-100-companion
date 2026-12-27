@@ -713,9 +713,10 @@ export async function previewExboItemSource(
     );
   }
 
-  const scan = await scanExboItemTarGz(archiveResponse.body, {
-    sampleLimit: options.sampleLimit,
-  });
+  const scan = await scanExboItemTarGz(
+    archiveResponse.body,
+    options.sampleLimit === undefined ? {} : { sampleLimit: options.sampleLimit },
+  );
   return mapArchivePreview(source, commit, archiveUrl, scan);
 }
 
