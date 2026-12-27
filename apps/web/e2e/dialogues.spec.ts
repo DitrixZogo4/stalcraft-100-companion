@@ -130,9 +130,7 @@ test.describe("dialogue editor (E2E)", () => {
       .locator(".dialogue-table tbody tr")
       .filter({ hasText: "Welcome. Do you need anything?" });
     await expect(dialogueRow).toBeVisible();
-    await expect(dialogueRow.locator("td").nth(1)).toContainText(
-      "Welcome. Do you need anything?",
-    );
+    await expect(dialogueRow.locator("td").nth(1)).toContainText("Welcome. Do you need anything?");
     await expect(dialogueRow.locator("td").nth(2)).toHaveText("2");
     await expect(dialogueRow.locator("td").nth(3)).toHaveText("1");
   });
