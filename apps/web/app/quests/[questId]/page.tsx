@@ -50,7 +50,7 @@ export default async function QuestDetailPage({ params }: PageProps): Promise<JS
         order by ir.name, i.slug
         limit 500\`,
     ),
-    listQuests(client, defaultQuestListQuery()),
+    listQuests(client, { ...defaultQuestListQuery(), pageSize: 100 }),
   ]);
   const sourceOptions = sources.rows.map((row) => ({
     id: row.id,
