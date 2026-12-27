@@ -58,9 +58,7 @@ test.describe("dialogue editor (E2E)", () => {
     await nextNodeForm.getByRole("button", { name: "Добавить узел" }).click();
     await expect(page.getByText("Узел · e2e-dialogue-next", { exact: true })).toBeVisible();
 
-    const introNode = page
-      .locator(".dialogue-node-card")
-      .filter({ hasText: "e2e-dialogue-intro" });
+    const introNode = page.locator(".dialogue-node-card").filter({ hasText: "e2e-dialogue-intro" });
     const optionForm = introNode
       .locator("details")
       .filter({ hasText: "Добавить вариант ответа" })
