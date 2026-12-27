@@ -25,7 +25,7 @@ function normalizeJson(value: unknown, seen: Set<object>): GuideJsonValue {
     seen.add(value);
     const normalized = value.map((item) => normalizeJson(item, seen));
     seen.delete(value);
-    return normalized;
+    return normalized as GuideJsonObject;
   }
   if (typeof value === "object") {
     const record = value as Record<string, unknown>;
