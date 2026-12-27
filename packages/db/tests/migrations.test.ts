@@ -831,7 +831,7 @@ describe("migrations against real PostgreSQL 18", () => {
       snapshot_count: 0,
       monitor_job_count: 0,
     });
-    expect(result.rows[0]?.license_note).toMatch(/Apache-2\\.0/);
+    expect(result.rows[0]?.license_note).toMatch(/Apache-2\.0/);
     expect(result.rows[0]?.license_note).toMatch(/upstream commit SHA/);
     expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(1);
 
@@ -989,20 +989,26 @@ describe("migrations against real PostgreSQL 18", () => {
     // claim-import migration 0021 and audit-log migration 0020 were rolled back.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
     expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(0);
-    expect(await countTriggers(client, "sources_no_delete_trg")).toBe(0);
-    expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(0);
-    expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(0);
+    // Migration 0019 is not part of this six-step rollback (0020–0025),
+    // so its source immutability triggers and functions must remain installed.
+    expect(await countTriggers(client, "sources_no_delete_trg")).toBe(1);
+    expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
+    expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);
     expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(0);
     expect(await countTriggers(client, "source_snapshots_append_only_trg")).toBe(1);
     const functions0019AfterPartial = await client.pool.query<{ proname: string }>(
       "select proname from pg_proc where proname in ('prevent_source_delete', 'prevent_source_truncate', 'protect_manual_owner_source_config') order by proname",
     );
-    expect(functions0019AfterPartial.rows).toEqual([]);
+    expect(functions0019AfterPartial.rows).toEqual([
+      { proname: "prevent_source_delete" },
+      { proname: "prevent_source_truncate" },
+      { proname: "protect_manual_owner_source_config" },
+    ]);
     const exboProtectionFunctionAfterPartial = await client.pool.query<{ proname: string }>(
       "select proname from pg_proc where proname = 'protect_exbo_item_source'",
     );
     expect(exboProtectionFunctionAfterPartial.rows).toEqual([]);
-    // The original 0009 seed protection still works without migration 0019.
+    // The original 0009 seed protection and migration 0019 protections remain active.
     await expect(
       client.pool.query(
         "update sources set is_active = false where code = 'manual_owner_observation'",
@@ -1178,30 +1184,32 @@ describe("migrations against real PostgreSQL 18", () => {
   it("fully rolls back all migrations, removes all objects, and re-applies cleanly", async () => {
     const full = await rollbackMigrations(client);
     expect(full.rolledBack).toHaveLength(EXPECTED_MIGRATION_COUNT);
-    expect(full.rolledBack[0]).toBe("0023_item_import_runs");
-    expect(full.rolledBack[1]).toBe("0022_seed_stalzone_item_database");
-    expect(full.rolledBack[2]).toBe("0021_claim_import_operations");
-    expect(full.rolledBack[3]).toBe("0020_audit_log");
-    expect(full.rolledBack[4]).toBe("0019_sources_no_physical_delete");
-    expect(full.rolledBack[5]).toBe("0018_job_runs_started_at_id_index");
+    expect(full.rolledBack[0]).toBe("0025_protect_exbo_item_source");
+    expect(full.rolledBack[1]).toBe("0024_exbo_item_revision_source_metadata");
+    expect(full.rolledBack[2]).toBe("0023_item_import_runs");
+    expect(full.rolledBack[3]).toBe("0022_seed_stalzone_item_database");
+    expect(full.rolledBack[4]).toBe("0021_claim_import_operations");
+    expect(full.rolledBack[5]).toBe("0020_audit_log");
+    expect(full.rolledBack[8]).toBe("0019_sources_no_physical_delete");
+    expect(full.rolledBack[9]).toBe("0018_job_runs_started_at_id_index");
     expect(full.rolledBack[6]).toBe("0017_backup_runs");
     expect(full.rolledBack[7]).toBe("0016_reward_items_type_revision_check");
-    expect(full.rolledBack[8]).toBe("0015_impact_analysis");
-    expect(full.rolledBack[9]).toBe("0014_review_items");
-    expect(full.rolledBack[10]).toBe("0013_source_snapshot_idempotency");
-    expect(full.rolledBack[11]).toBe("0012_job_runs_monitor_jobs");
-    expect(full.rolledBack[12]).toBe("0011_auth_rate_limits");
-    expect(full.rolledBack[13]).toBe("0010_seed_manual_owner_observation");
-    expect(full.rolledBack[14]).toBe("0009_integrity_checks_triggers");
-    expect(full.rolledBack[15]).toBe("0008_claims_evidence");
-    expect(full.rolledBack[16]).toBe("0007_character_rewards");
-    expect(full.rolledBack[17]).toBe("0006_characters_progress");
-    expect(full.rolledBack[18]).toBe("0005_guides");
-    expect(full.rolledBack[19]).toBe("0004_reward_campaigns");
-    expect(full.rolledBack[20]).toBe("0003_map_collectibles");
-    expect(full.rolledBack[21]).toBe("0002_content_entities");
-    expect(full.rolledBack[22]).toBe("0001_core_base");
-    expect(full.rolledBack[23]).toBe("0000_extensions_and_enums");
+    expect(full.rolledBack[10]).toBe("0015_impact_analysis");
+    expect(full.rolledBack[11]).toBe("0014_review_items");
+    expect(full.rolledBack[12]).toBe("0013_source_snapshot_idempotency");
+    expect(full.rolledBack[13]).toBe("0012_job_runs_monitor_jobs");
+    expect(full.rolledBack[14]).toBe("0011_auth_rate_limits");
+    expect(full.rolledBack[15]).toBe("0010_seed_manual_owner_observation");
+    expect(full.rolledBack[16]).toBe("0009_integrity_checks_triggers");
+    expect(full.rolledBack[17]).toBe("0008_claims_evidence");
+    expect(full.rolledBack[18]).toBe("0007_character_rewards");
+    expect(full.rolledBack[19]).toBe("0006_characters_progress");
+    expect(full.rolledBack[20]).toBe("0005_guides");
+    expect(full.rolledBack[21]).toBe("0004_reward_campaigns");
+    expect(full.rolledBack[22]).toBe("0003_map_collectibles");
+    expect(full.rolledBack[23]).toBe("0002_content_entities");
+    expect(full.rolledBack[24]).toBe("0001_core_base");
+    expect(full.rolledBack[25]).toBe("0000_extensions_and_enums");
 
     expect(full.remainingApplied).toBe(0);
     expect(await countAppliedMigrations(client)).toBe(0);
