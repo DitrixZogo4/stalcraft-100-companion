@@ -1,6 +1,6 @@
 import type { JSX } from "react";
 import Link from "next/link";
-import { defaultQuestListQuery, listDialogues, parseDialogueListQuery } from "@stalcraft/core";
+import { listDialogues, parseDialogueListQuery } from "@stalcraft/core";
 import { getCsrfToken, getDb } from "@/lib/auth";
 import { DialogueCreateForm } from "./dialogue-create-form";
 
