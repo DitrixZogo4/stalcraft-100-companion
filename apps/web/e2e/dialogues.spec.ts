@@ -61,6 +61,7 @@ test.describe("dialogue editor (E2E)", () => {
     // Nodes are displayed in saved position order; intro is the first node.
     // Node order follows the saved position field in the dialogue tree.
     const introNode = page.locator(".dialogue-node-card").first();
+    // Open the disclosure before filling its form; hidden controls are not interactable.
     const optionDetails = introNode
       .locator("details")
       .filter({ hasText: "Добавить вариант ответа" });
