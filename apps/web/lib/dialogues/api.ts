@@ -1,7 +1,10 @@
 import { sourcesErrorResponse } from "@/lib/sources/api";
 import type { DialogueErrorCode, DialogueValidationIssue } from "@stalcraft/core";
 
-export function dialogueValidationErrorResponse(error: string, issues: readonly DialogueValidationIssue[]) {
+export function dialogueValidationErrorResponse(
+  error: string,
+  issues: readonly DialogueValidationIssue[],
+) {
   return sourcesErrorResponse(400, error, issues);
 }
 

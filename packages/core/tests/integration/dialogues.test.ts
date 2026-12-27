@@ -121,10 +121,13 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
     expect(firstOption.ok).toBe(true);
     if (!firstOption.ok) return;
 
-    const foreignDialogue = await createDialogue(client, nodeInput({
-      nodeKey: "foreign-start",
-      text: "A separate dialogue group.",
-    }));
+    const foreignDialogue = await createDialogue(
+      client,
+      nodeInput({
+        nodeKey: "foreign-start",
+        text: "A separate dialogue group.",
+      }),
+    );
     expect(foreignDialogue.ok).toBe(true);
     if (!foreignDialogue.ok) return;
 
@@ -167,17 +170,21 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
     expect(consequence.ok).toBe(true);
     if (!consequence.ok) return;
 
-    const consequenceRevision = await createChoiceConsequenceRevision(client, consequence.value.id, {
-      consequenceType: "reputation",
-      targetQuestRevisionId: null,
-      targetStepRevisionId: null,
-      targetItemRevisionId: null,
-      params: { amount: 30, faction: "stalker" },
-      description: "Updated reputation consequence.",
-      isPositive: true,
-      sourceId: SOURCE_ID,
-      changeSummary: "Adjusted reputation amount",
-    });
+    const consequenceRevision = await createChoiceConsequenceRevision(
+      client,
+      consequence.value.id,
+      {
+        consequenceType: "reputation",
+        targetQuestRevisionId: null,
+        targetStepRevisionId: null,
+        targetItemRevisionId: null,
+        params: { amount: 30, faction: "stalker" },
+        description: "Updated reputation consequence.",
+        isPositive: true,
+        sourceId: SOURCE_ID,
+        changeSummary: "Adjusted reputation amount",
+      },
+    );
     expect(consequenceRevision.ok).toBe(true);
     if (consequenceRevision.ok) expect(consequenceRevision.value.revisionNo).toBe(2);
 
@@ -192,7 +199,11 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
       faction: "stalker",
     });
 
-    const nodeHistory = await client.pool.query<{ revision_no: number; text: string; is_current: boolean }>(
+    const nodeHistory = await client.pool.query<{
+      revision_no: number;
+      text: string;
+      is_current: boolean;
+    }>(
       `select revision_no, text, is_current
          from dialogue_node_revisions
         where node_id = $1 order by revision_no`,
@@ -209,10 +220,13 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
   });
 
   it("requires a verified official claim with evidence before a choice can be recommended", async () => {
-    const dialogue = await createDialogue(client, nodeInput({
-      nodeKey: "recommendation-intro",
-      text: "A choice should only be recommended with proof.",
-    }));
+    const dialogue = await createDialogue(
+      client,
+      nodeInput({
+        nodeKey: "recommendation-intro",
+        text: "A choice should only be recommended with proof.",
+      }),
+    );
     expect(dialogue.ok).toBe(true);
     if (!dialogue.ok) return;
 
@@ -247,14 +261,16 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
       },
       confidence: "unconfirmed",
       notes: "Synthetic fixture claim for evidence-gated recommendation test.",
-      evidence: [{
-        sourceId: SOURCE_ID,
-        snapshotId: null,
-        url: "https://example.invalid/t303-official/choice#route",
-        quote: "The official source shows this exact option text and requirement.",
-        locator: "fixture:dialogue-option:verified-choice",
-        seenAt: null,
-      }],
+      evidence: [
+        {
+          sourceId: SOURCE_ID,
+          snapshotId: null,
+          url: "https://example.invalid/t303-official/choice#route",
+          quote: "The official source shows this exact option text and requirement.",
+          locator: "fixture:dialogue-option:verified-choice",
+          seenAt: null,
+        },
+      ],
     };
     const claim = await createClaim(client, claimInput);
     expect(claim.ok).toBe(true);
@@ -306,18 +322,25 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
     const currentOption = detail?.nodes[0]?.options[0]?.revision;
     expect(currentOption?.isRecommended).toBe(true);
     expect(currentOption?.confidence).toBe("unconfirmed");
-    expect(currentOption?.supportingClaims).toEqual([{
-      id: claim.claim.id,
-      claimKey: "t303.dialogue.verified-choice",
-      confidence: "verified_official",
-      evidenceCount: 1,
-    }]);
+    expect(currentOption?.supportingClaims).toEqual([
+      {
+        id: claim.claim.id,
+        claimKey: "t303.dialogue.verified-choice",
+        confidence: "verified_official",
+        evidenceCount: 1,
+      },
+    ]);
 
     // The trigger also prevents a later claim downgrade from silently invalidating
     // the current recommendation, including direct SQL outside the application service.
     await expect(
-      client.pool.query("update claims set confidence = 'unconfirmed' where id = $1", [claim.claim.id]),
-    ).rejects.toMatchObject({ code: "23514", constraint: "dialogue_option_recommendation_evidence_trg" });
+      client.pool.query("update claims set confidence = 'unconfirmed' where id = $1", [
+        claim.claim.id,
+      ]),
+    ).rejects.toMatchObject({
+      code: "23514",
+      constraint: "dialogue_option_recommendation_evidence_trg",
+    });
 
     const safeReplacement = await createDialogueOptionRevision(client, option.value.id, {
       text: "Take the confirmed route.",
@@ -332,16 +355,21 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
     expect(safeReplacement.ok).toBe(true);
     if (!safeReplacement.ok) return;
 
-    await client.pool.query("update claims set confidence = 'unconfirmed' where id = $1", [claim.claim.id]);
+    await client.pool.query("update claims set confidence = 'unconfirmed' where id = $1", [
+      claim.claim.id,
+    ]);
     const noLongerRecommended = await getDialogue(client, dialogue.value.dialogueId);
     expect(noLongerRecommended?.nodes[0]?.options[0]?.revision?.isRecommended).toBe(false);
   });
 
   it("maps duplicate identities and missing source references to stable domain errors", async () => {
-    const dialogue = await createDialogue(client, nodeInput({
-      nodeKey: "duplicate-check",
-      text: "Fixture node.",
-    }));
+    const dialogue = await createDialogue(
+      client,
+      nodeInput({
+        nodeKey: "duplicate-check",
+        text: "Fixture node.",
+      }),
+    );
     expect(dialogue.ok).toBe(true);
     if (!dialogue.ok) return;
     const duplicate = await createDialogueNode(client, dialogue.value.dialogueId, {

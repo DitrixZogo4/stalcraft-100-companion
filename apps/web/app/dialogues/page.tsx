@@ -34,7 +34,13 @@ export default async function DialoguesPage({ searchParams }: PageProps): Promis
         order by title, q.slug
         limit 500`,
     ),
-    client.pool.query<{ id: string; quest_id: string; quest_slug: string; step_key: string; title: string }>(
+    client.pool.query<{
+      id: string;
+      quest_id: string;
+      quest_slug: string;
+      step_key: string;
+      title: string;
+    }>(
       `select qs.id::text as id, qs.quest_id::text as quest_id, q.slug as quest_slug,
               qs.step_key, coalesce(sr.title, qs.step_key) as title
          from quest_steps qs
@@ -49,7 +55,12 @@ export default async function DialoguesPage({ searchParams }: PageProps): Promis
         limit 1000`,
     ),
   ]);
-  const sources = sourceRows.rows.map((row) => ({ id: row.id, code: row.code, title: row.title, tier: Number(row.tier) }));
+  const sources = sourceRows.rows.map((row) => ({
+    id: row.id,
+    code: row.code,
+    title: row.title,
+    tier: Number(row.tier),
+  }));
   const quests = questRows.rows;
   const steps = stepRows.rows.map((row) => ({
     id: row.id,
@@ -61,14 +72,16 @@ export default async function DialoguesPage({ searchParams }: PageProps): Promis
 
   return (
     <main className="page monitoring-page sources-page dialogues-page">
-      <p className="breadcrumb"><Link href="/">← Личный кабинет</Link></p>
+      <p className="breadcrumb">
+        <Link href="/">← Личный кабинет</Link>
+      </p>
       <header className="monitoring-header">
         <p className="eyebrow">STALCRAFT Companion · Этап 3 · T-303</p>
         <h1>Диалоговые деревья</h1>
         <p className="lead">
-          Узлы, реплики NPC, варианты ответов, переходы и последствия выбора.
-          Все сведения хранятся как неизменяемые ревизии с обязательным источником.
-          Новые записи автоматически получают confidence=unconfirmed.
+          Узлы, реплики NPC, варианты ответов, переходы и последствия выбора. Все сведения хранятся
+          как неизменяемые ревизии с обязательным источником. Новые записи автоматически получают
+          confidence=unconfirmed.
         </p>
         <div className="badge-row">
           <span className="badge badge-info">Owner-only</span>
@@ -81,7 +94,12 @@ export default async function DialoguesPage({ searchParams }: PageProps): Promis
         <h2>Создать диалог</h2>
         <div className="source-card">
           {sources.length > 0 ? (
-            <DialogueCreateForm csrfToken={getCsrfToken()} sources={sources} quests={quests} steps={steps} />
+            <DialogueCreateForm
+              csrfToken={getCsrfToken()}
+              sources={sources}
+              quests={quests}
+              steps={steps}
+            />
           ) : (
             <p className="form-error">Нельзя создать диалог без источника сведений.</p>
           )}
@@ -96,15 +114,31 @@ export default async function DialoguesPage({ searchParams }: PageProps): Promis
         ) : (
           <div className="table-wrap">
             <table className="run-table sources-table dialogue-table">
-              <thead><tr><th>Задание</th><th>Первый фрагмент</th><th>Узлы</th><th>Варианты</th><th>Открыть</th></tr></thead>
+              <thead>
+                <tr>
+                  <th>Задание</th>
+                  <th>Первый фрагмент</th>
+                  <th>Узлы</th>
+                  <th>Варианты</th>
+                  <th>Открыть</th>
+                </tr>
+              </thead>
               <tbody>
                 {dialogues.items.map((item) => (
                   <tr key={item.dialogueId}>
                     <td>{item.questSlug ?? "Без привязки"}</td>
-                    <td><span className="dialogue-line-preview">{item.firstLine ?? "Нет текста"}</span></td>
+                    <td>
+                      <span className="dialogue-line-preview">
+                        {item.firstLine ?? "Нет текста"}
+                      </span>
+                    </td>
                     <td>{item.nodeCount}</td>
                     <td>{item.optionCount}</td>
-                    <td><Link className="button-secondary" href={"/dialogues/" + item.dialogueId}>Открыть</Link></td>
+                    <td>
+                      <Link className="button-secondary" href={"/dialogues/" + item.dialogueId}>
+                        Открыть
+                      </Link>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -116,11 +150,26 @@ export default async function DialoguesPage({ searchParams }: PageProps): Promis
       <section className="info-card">
         <h2>Правила рекомендаций</h2>
         <ul>
-          <li>Рекомендованный вариант должен иметь claim на идентичное содержимое и минимум одно evidence.</li>
-          <li>Claim создаётся как unconfirmed; подтверждение выполняется вручную через <Link href="/claims">административное ревью</Link>.</li>
-          <li>Допустимые статусы для рекомендации: verified_official или verified_multi. Community не подходит.</li>
-          <li>Если текущее содержимое варианта изменилось, старый claim не подтверждает новую редакцию.</li>
-          <li>Матрица consequence_type ↔ target остаётся открытой задачей T-307; сейчас действует только ограничение «не более одной точной цели».</li>
+          <li>
+            Рекомендованный вариант должен иметь claim на идентичное содержимое и минимум одно
+            evidence.
+          </li>
+          <li>
+            Claim создаётся как unconfirmed; подтверждение выполняется вручную через{" "}
+            <Link href="/claims">административное ревью</Link>.
+          </li>
+          <li>
+            Допустимые статусы для рекомендации: verified_official или verified_multi. Community не
+            подходит.
+          </li>
+          <li>
+            Если текущее содержимое варианта изменилось, старый claim не подтверждает новую
+            редакцию.
+          </li>
+          <li>
+            Матрица consequence_type ↔ target остаётся открытой задачей T-307; сейчас действует
+            только ограничение «не более одной точной цели».
+          </li>
         </ul>
       </section>
     </main>

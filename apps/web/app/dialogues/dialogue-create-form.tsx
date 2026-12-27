@@ -79,20 +79,35 @@ export function DialogueCreateForm({ csrfToken, sources, quests, steps }: Props)
       <div className="form-grid">
         <div className="form-field">
           <label htmlFor="dialogue-node-key">Ключ первого узла</label>
-          <input id="dialogue-node-key" name="nodeKey" required pattern="[a-z][a-z0-9_.-]{1,79}" maxLength={80} placeholder="intro" />
+          <input
+            id="dialogue-node-key"
+            name="nodeKey"
+            required
+            pattern="[a-z][a-z0-9_.-]{1,79}"
+            maxLength={80}
+            placeholder="intro"
+          />
         </div>
         <div className="form-field">
           <label htmlFor="dialogue-quest">Задание</label>
           <select id="dialogue-quest" name="questId" defaultValue="">
             <option value="">Не привязано</option>
-            {quests.map((quest) => <option key={quest.id} value={quest.id}>{quest.title} · {quest.slug}</option>)}
+            {quests.map((quest) => (
+              <option key={quest.id} value={quest.id}>
+                {quest.title} · {quest.slug}
+              </option>
+            ))}
           </select>
         </div>
         <div className="form-field">
           <label htmlFor="dialogue-step">Шаг задания (необязательно)</label>
           <select id="dialogue-step" name="stepId" defaultValue="">
             <option value="">Не привязан</option>
-            {steps.map((step) => <option key={step.id} value={step.id}>{step.questSlug} / {step.stepKey} · {step.title}</option>)}
+            {steps.map((step) => (
+              <option key={step.id} value={step.id}>
+                {step.questSlug} / {step.stepKey} · {step.title}
+              </option>
+            ))}
           </select>
           <p className="form-hint">Если выбран шаг, выберите то же задание в поле выше.</p>
         </div>
@@ -112,7 +127,15 @@ export function DialogueCreateForm({ csrfToken, sources, quests, steps }: Props)
         </div>
         <div className="form-field">
           <label htmlFor="dialogue-position">Позиция</label>
-          <input id="dialogue-position" name="position" type="number" min={0} max={10000} defaultValue={0} required />
+          <input
+            id="dialogue-position"
+            name="position"
+            type="number"
+            min={0}
+            max={10000}
+            defaultValue={0}
+            required
+          />
         </div>
         <div className="form-field form-field-wide">
           <label htmlFor="dialogue-text">Текст первого узла</label>
@@ -121,15 +144,28 @@ export function DialogueCreateForm({ csrfToken, sources, quests, steps }: Props)
         <div className="form-field">
           <label htmlFor="dialogue-source">Источник</label>
           <select id="dialogue-source" name="sourceId" required defaultValue={sources[0]?.id ?? ""}>
-            {sources.map((source) => <option key={source.id} value={source.id}>{source.title} · {source.code} · S{source.tier}</option>)}
+            {sources.map((source) => (
+              <option key={source.id} value={source.id}>
+                {source.title} · {source.code} · S{source.tier}
+              </option>
+            ))}
           </select>
         </div>
         <div className="form-field">
           <label htmlFor="dialogue-change-summary">Причина первичной записи</label>
-          <input id="dialogue-change-summary" name="changeSummary" maxLength={2000} defaultValue="Первичная запись диалога" />
+          <input
+            id="dialogue-change-summary"
+            name="changeSummary"
+            maxLength={2000}
+            defaultValue="Первичная запись диалога"
+          />
         </div>
       </div>
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
+      {error ? (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      ) : null}
       <div className="form-actions">
         <button type="submit" disabled={pending || sources.length === 0}>
           {pending ? "Создание…" : "Создать диалог"}

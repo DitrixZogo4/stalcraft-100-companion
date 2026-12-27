@@ -1,11 +1,23 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { createDialogue, listDialogues, parseDialogueCreateInput, parseDialogueListQuery } from "@stalcraft/core";
+import {
+  createDialogue,
+  listDialogues,
+  parseDialogueCreateInput,
+  parseDialogueListQuery,
+} from "@stalcraft/core";
 import { getDb } from "@/lib/auth";
 import {
-  isCsrfValid, readJsonObjectBody, requireOwnerSession,
-  sourcesErrorResponse, sourcesJsonResponse, withoutCsrfField,
+  isCsrfValid,
+  readJsonObjectBody,
+  requireOwnerSession,
+  sourcesErrorResponse,
+  sourcesJsonResponse,
+  withoutCsrfField,
 } from "@/lib/sources/api";
-import { dialogueMutationErrorResponse, dialogueValidationErrorResponse } from "@/lib/dialogues/api";
+import {
+  dialogueMutationErrorResponse,
+  dialogueValidationErrorResponse,
+} from "@/lib/dialogues/api";
 
 export const dynamic = "force-dynamic";
 

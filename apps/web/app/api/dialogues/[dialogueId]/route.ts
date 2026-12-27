@@ -5,7 +5,9 @@ import { requireOwnerSession, sourcesErrorResponse, sourcesJsonResponse } from "
 import { isDialogueUuid } from "@/lib/dialogues/api";
 
 export const dynamic = "force-dynamic";
-interface RouteContext { readonly params: Promise<{ readonly dialogueId: string }> }
+interface RouteContext {
+  readonly params: Promise<{ readonly dialogueId: string }>;
+}
 
 export async function GET(request: NextRequest, context: RouteContext): Promise<NextResponse> {
   const authError = await requireOwnerSession(request);

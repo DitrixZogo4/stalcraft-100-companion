@@ -155,7 +155,9 @@ export const claimSources = pgTable(
 export const dialogueOptionRecommendations = pgTable(
   "dialogue_option_recommendations",
   {
-    id: uuid("id").primaryKey().default(sql`uuidv7()`),
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`uuidv7()`),
     optionRevisionId: uuid("option_revision_id")
       .notNull()
       .references(() => dialogueOptionRevisions.id, { onDelete: "restrict" }),

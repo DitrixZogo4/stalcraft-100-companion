@@ -1000,7 +1000,9 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(0);
     expect(await countTriggers(client, "dialogue_option_recommendations_validate_trg")).toBe(0);
     expect(await countTriggers(client, "dialogue_option_recommendations_append_only_trg")).toBe(0);
-    expect(await countTriggers(client, "dialogue_option_revision_requires_recommendation_evidence_trg")).toBe(0);
+    expect(
+      await countTriggers(client, "dialogue_option_revision_requires_recommendation_evidence_trg"),
+    ).toBe(0);
     expect(await countTriggers(client, "quest_edges_acyclic_trg")).toBe(0);
     expect(await countTriggers(client, "dialogue_option_recommendation_evidence_trg")).toBe(0);
     expect(await countTriggers(client, "claims_dialogue_recommendation_evidence_trg")).toBe(0);
@@ -1340,7 +1342,9 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(await countTriggers(client, "quest_edges_acyclic_trg")).toBe(1);
         expect(await countTriggers(client, "dialogue_option_recommendation_evidence_trg")).toBe(0);
         expect(await countTriggers(client, "claims_dialogue_recommendation_evidence_trg")).toBe(0);
-        const recommendationGuardFunctionAfterSingleRollback = await client.pool.query<{ proname: string }>(
+        const recommendationGuardFunctionAfterSingleRollback = await client.pool.query<{
+          proname: string;
+        }>(
           "select proname from pg_proc where proname = 'enforce_dialogue_recommendation_evidence'",
         );
         expect(recommendationGuardFunctionAfterSingleRollback.rows).toHaveLength(0);
@@ -1453,7 +1457,9 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(await countTriggers(client, "quest_edges_acyclic_trg")).toBe(1);
         expect(await countTriggers(client, "dialogue_option_recommendation_evidence_trg")).toBe(1);
         expect(await countTriggers(client, "claims_dialogue_recommendation_evidence_trg")).toBe(1);
-        const recommendationGuardFunctionAfterSingleReapply = await client.pool.query<{ proname: string }>(
+        const recommendationGuardFunctionAfterSingleReapply = await client.pool.query<{
+          proname: string;
+        }>(
           "select proname from pg_proc where proname = 'enforce_dialogue_recommendation_evidence'",
         );
         expect(recommendationGuardFunctionAfterSingleReapply.rows).toHaveLength(1);

@@ -240,7 +240,8 @@ export interface DialogueConsequenceCreatedRecord {
 export interface DialogueRevisionCreatedRecord {
   readonly id: string;
   readonly revisionNo: number;
-}export const CONSEQUENCE_TYPES = [
+}
+export const CONSEQUENCE_TYPES = [
   "reward",
   "reputation",
   "quest_unlock",

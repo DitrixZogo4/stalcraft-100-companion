@@ -2,13 +2,23 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createDialogueNode, parseDialogueNodeCreateInput } from "@stalcraft/core";
 import { getDb } from "@/lib/auth";
 import {
-  isCsrfValid, readJsonObjectBody, requireOwnerSession,
-  sourcesErrorResponse, sourcesJsonResponse, withoutCsrfField,
+  isCsrfValid,
+  readJsonObjectBody,
+  requireOwnerSession,
+  sourcesErrorResponse,
+  sourcesJsonResponse,
+  withoutCsrfField,
 } from "@/lib/sources/api";
-import { dialogueMutationErrorResponse, dialogueValidationErrorResponse, isDialogueUuid } from "@/lib/dialogues/api";
+import {
+  dialogueMutationErrorResponse,
+  dialogueValidationErrorResponse,
+  isDialogueUuid,
+} from "@/lib/dialogues/api";
 
 export const dynamic = "force-dynamic";
-interface RouteContext { readonly params: Promise<{ readonly dialogueId: string }> }
+interface RouteContext {
+  readonly params: Promise<{ readonly dialogueId: string }>;
+}
 
 export async function POST(request: NextRequest, context: RouteContext): Promise<NextResponse> {
   const authError = await requireOwnerSession(request);
@@ -25,7 +35,9 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
     if (!result.ok) return dialogueMutationErrorResponse(result.error);
     return sourcesJsonResponse({ node: result.value }, 201);
   } catch {
-    console.error(JSON.stringify({ service: "stalcraft-web", event: "dialogue_node_create_error" }));
+    console.error(
+      JSON.stringify({ service: "stalcraft-web", event: "dialogue_node_create_error" }),
+    );
     return sourcesErrorResponse(500, "internal");
   }
 }

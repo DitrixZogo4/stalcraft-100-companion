@@ -55,7 +55,13 @@ async function transaction<T>(
   }
 }
 
-function pgInfo(error: unknown): { code: string | undefined; constraint: string | undefined; message: string | undefined } | null {
+function pgInfo(
+  error: unknown,
+): {
+  code: string | undefined;
+  constraint: string | undefined;
+  message: string | undefined;
+} | null {
   if (typeof error !== "object" || error === null) return null;
   const row = error as Record<string, unknown>;
   return {
@@ -79,12 +85,16 @@ function mapPgError(error: unknown): DialogueErrorCode | null {
     if (c.includes("quest_id_quests_id_fk")) return "quest_not_found";
     if (c.includes("step_id_quest_steps_id_fk")) return "step_not_found";
     if (c.includes("next_node_id_dialogue_nodes_id_fk")) return "next_node_not_found";
-    if (c.includes("target_quest_revision_id_quest_revisions_id_fk") ||
-        c.includes("target_step_revision_id_quest_step_revisions_id_fk") ||
-        c.includes("target_item_revision_id_item_revisions_id_fk")) return "target_revision_not_found";
+    if (
+      c.includes("target_quest_revision_id_quest_revisions_id_fk") ||
+      c.includes("target_step_revision_id_quest_step_revisions_id_fk") ||
+      c.includes("target_item_revision_id_item_revisions_id_fk")
+    )
+      return "target_revision_not_found";
     if (c.includes("node_id_dialogue_nodes_id_fk")) return "node_not_found";
     if (c.includes("option_id_dialogue_options_id_fk")) return "option_not_found";
-    if (c.includes("choice_consequence_id_choice_consequences_id_fk")) return "consequence_not_found";
+    if (c.includes("choice_consequence_id_choice_consequences_id_fk"))
+      return "consequence_not_found";
   }
   if (info.code === "23514" && info.constraint === "dialogue_option_recommendation_evidence_trg") {
     return "recommendation_evidence_required";
@@ -93,7 +103,9 @@ function mapPgError(error: unknown): DialogueErrorCode | null {
 }
 
 async function sourceExists(executor: Executor, sourceId: string): Promise<boolean> {
-  const result = await executor.query<{ id: string }>("select id from sources where id = $1", [sourceId]);
+  const result = await executor.query<{ id: string }>("select id from sources where id = $1", [
+    sourceId,
+  ]);
   return result.rows.length === 1;
 }
 
@@ -230,30 +242,38 @@ function mapNode(row: NodeRow): DialogueNodeSummary {
     stepId: row.step_id,
     stepKey: row.step_key,
     createdAt: iso(row.created_at),
-    revision: row.revision_id === null ? null : {
-      id: row.revision_id,
-      revisionNo: Number(row.revision_no),
-      speaker: (row.speaker ?? "other") as DialogueSpeaker,
-      npcName: row.npc_name,
-      text: row.text ?? "",
-      position: Number(row.position ?? 0),
-      confidence: row.confidence ?? "unconfirmed",
-      sourceId: row.source_id ?? "",
-      createdAt: iso(row.revision_created_at ?? row.created_at),
-    },
+    revision:
+      row.revision_id === null
+        ? null
+        : {
+            id: row.revision_id,
+            revisionNo: Number(row.revision_no),
+            speaker: (row.speaker ?? "other") as DialogueSpeaker,
+            npcName: row.npc_name,
+            text: row.text ?? "",
+            position: Number(row.position ?? 0),
+            confidence: row.confidence ?? "unconfirmed",
+            sourceId: row.source_id ?? "",
+            createdAt: iso(row.revision_created_at ?? row.created_at),
+          },
     options: [],
   };
 }
 
-function mapOption(row: OptionRow, claims: readonly ClaimRow[], consequences: readonly ConsequenceRow[]): DialogueOptionSummary {
+function mapOption(
+  row: OptionRow,
+  claims: readonly ClaimRow[],
+  consequences: readonly ConsequenceRow[],
+): DialogueOptionSummary {
   const optionClaims = claims
-    .filter((claim) =>
-      claim.option_id === row.id &&
-      claim.supporting_text === row.text &&
-      Number(claim.supporting_position) === Number(row.position) &&
-      claim.supporting_next_node_id === row.next_node_id &&
-      JSON.stringify(objectValue(claim.supporting_requirement)) ===
-        JSON.stringify(objectValue(row.requirement))
+    .filter(
+      (claim) =>
+        claim.option_id === row.id &&
+        claim.supporting_text === row.text &&
+        Number(claim.supporting_position) === Number(row.position) &&
+        claim.supporting_next_node_id === row.next_node_id &&
+        JSON.stringify(objectValue(claim.supporting_requirement)) ===
+          JSON.stringify(objectValue(row.requirement)),
     )
     .map((claim) => ({
       id: claim.id,
@@ -266,51 +286,70 @@ function mapOption(row: OptionRow, claims: readonly ClaimRow[], consequences: re
     .map((consequence) => ({
       id: consequence.id,
       consequenceKey: consequence.consequence_key,
-      revision: consequence.revision_id === null ? null : {
-        id: consequence.revision_id,
-        revisionNo: Number(consequence.revision_no),
-        consequenceType: (consequence.consequence_type ?? "other") as ChoiceConsequenceRevisionSummary["consequenceType"],
-        targetQuestRevisionId: consequence.target_quest_revision_id,
-        targetStepRevisionId: consequence.target_step_revision_id,
-        targetItemRevisionId: consequence.target_item_revision_id,
-        params: objectValue(consequence.params) ?? {},
-        description: consequence.description ?? "",
-        isPositive: consequence.is_positive,
-        confidence: consequence.confidence ?? "unconfirmed",
-        sourceId: consequence.source_id ?? "",
-        createdAt: iso(consequence.revision_created_at ?? new Date()),
-      },
+      revision:
+        consequence.revision_id === null
+          ? null
+          : {
+              id: consequence.revision_id,
+              revisionNo: Number(consequence.revision_no),
+              consequenceType: (consequence.consequence_type ??
+                "other") as ChoiceConsequenceRevisionSummary["consequenceType"],
+              targetQuestRevisionId: consequence.target_quest_revision_id,
+              targetStepRevisionId: consequence.target_step_revision_id,
+              targetItemRevisionId: consequence.target_item_revision_id,
+              params: objectValue(consequence.params) ?? {},
+              description: consequence.description ?? "",
+              isPositive: consequence.is_positive,
+              confidence: consequence.confidence ?? "unconfirmed",
+              sourceId: consequence.source_id ?? "",
+              createdAt: iso(consequence.revision_created_at ?? new Date()),
+            },
     }));
   return {
     id: row.id,
     optionKey: row.option_key,
-    revision: row.revision_id === null ? null : {
-      id: row.revision_id,
-      revisionNo: Number(row.revision_no),
-      text: row.text ?? "",
-      position: Number(row.position ?? 0),
-      nextNodeId: row.next_node_id,
-      nextNodeKey: row.next_node_key,
-      requirement: objectValue(row.requirement),
-      isRecommended: row.is_recommended === true,
-      recommendationReason: row.recommendation_reason,
-      confidence: row.confidence ?? "unconfirmed",
-      sourceId: row.source_id ?? "",
-      createdAt: iso(row.revision_created_at ?? new Date()),
-      supportingClaims: optionClaims,
-    },
+    revision:
+      row.revision_id === null
+        ? null
+        : {
+            id: row.revision_id,
+            revisionNo: Number(row.revision_no),
+            text: row.text ?? "",
+            position: Number(row.position ?? 0),
+            nextNodeId: row.next_node_id,
+            nextNodeKey: row.next_node_key,
+            requirement: objectValue(row.requirement),
+            isRecommended: row.is_recommended === true,
+            recommendationReason: row.recommendation_reason,
+            confidence: row.confidence ?? "unconfirmed",
+            sourceId: row.source_id ?? "",
+            createdAt: iso(row.revision_created_at ?? new Date()),
+            supportingClaims: optionClaims,
+          },
     consequences: mappedConsequences,
   };
 }
 
 /** Owner-only private list of dialogue groups. A dialogue_id is a stable UUID grouping nodes. */
-export async function listDialogues(client: DbClient, query: DialogueListQuery): Promise<DialogueListPage> {
+export async function listDialogues(
+  client: DbClient,
+  query: DialogueListQuery,
+): Promise<DialogueListPage> {
   const params: unknown[] = [];
   const filters = ["dn.archived_at is null"];
   if (query.search.length > 0) {
     params.push("%" + query.search + "%");
-    filters.push("(q.slug ilike $" + params.length + " or coalesce(dnr.text, '') ilike $" + params.length +
-      " or coalesce(dnr.npc_name, '') ilike $" + params.length + " or dn.node_key ilike $" + params.length + ")");
+    filters.push(
+      "(q.slug ilike $" +
+        params.length +
+        " or coalesce(dnr.text, '') ilike $" +
+        params.length +
+        " or coalesce(dnr.npc_name, '') ilike $" +
+        params.length +
+        " or dn.node_key ilike $" +
+        params.length +
+        ")",
+    );
   }
   const where = filters.join(" and ");
   const count = await client.pool.query<{ total: number }>(
@@ -381,7 +420,10 @@ export async function listDialogues(client: DbClient, query: DialogueListQuery):
 }
 
 /** Loads a grouped dialogue, ordered node/option revisions, consequences and evidence claims. */
-export async function getDialogue(client: DbClient, dialogueId: string): Promise<DialogueDetail | null> {
+export async function getDialogue(
+  client: DbClient,
+  dialogueId: string,
+): Promise<DialogueDetail | null> {
   const nodeResult = await client.pool.query<NodeRow>(
     `select dn.id, dn.dialogue_id, dn.node_key, dn.quest_id, q.slug as quest_slug,
             dn.step_id, qs.step_key, dn.created_at,
@@ -403,8 +445,9 @@ export async function getDialogue(client: DbClient, dialogueId: string): Promise
   );
   if (nodeResult.rows.length === 0) return null;
   const nodeIds = nodeResult.rows.map((row) => row.id);
-  const optionRows = (await client.pool.query<OptionRow>(
-    `select o.id, o.node_id, o.option_key,
+  const optionRows = (
+    await client.pool.query<OptionRow>(
+      `select o.id, o.node_id, o.option_key,
             r.id as revision_id, r.revision_no, r.text, r.position, r.next_node_id,
             next_node.node_key as next_node_key, r.requirement, r.is_recommended,
             r.recommendation_reason, r.confidence::text as confidence, r.source_id,
@@ -420,12 +463,15 @@ export async function getDialogue(client: DbClient, dialogueId: string): Promise
        left join dialogue_nodes next_node on next_node.id = r.next_node_id
       where o.node_id = any($1::uuid[]) and o.archived_at is null
       order by o.node_id, coalesce(r.position, 0), o.option_key`,
-    [nodeIds],
-  )).rows;
+      [nodeIds],
+    )
+  ).rows;
   const optionIds = optionRows.map((row) => row.id);
-  const consequenceRows = optionIds.length === 0 ? [] : (
-    await client.pool.query<ConsequenceRow>(
-      `select c.id, c.option_id, c.consequence_key,
+  const consequenceRows =
+    optionIds.length === 0
+      ? []
+      : await client.pool.query<ConsequenceRow>(
+          `select c.id, c.option_id, c.consequence_key,
               r.id as revision_id, r.revision_no, r.consequence_type::text as consequence_type,
               r.target_quest_revision_id, r.target_step_revision_id, r.target_item_revision_id,
               r.params, r.description, r.is_positive, r.confidence::text as confidence,
@@ -441,9 +487,8 @@ export async function getDialogue(client: DbClient, dialogueId: string): Promise
          ) r on true
         where c.option_id = any($1::uuid[]) and c.archived_at is null
         order by c.option_id, c.consequence_key`,
-      [optionIds],
-    )
-  );
+          [optionIds],
+        );
   const claimRows: ClaimRow[] =
     optionIds.length === 0
       ? []
@@ -493,8 +538,11 @@ export async function createDialogue(
     return await transaction(client, async (connection) => {
       const context = await validateQuestStepContext(connection, input.questId, input.stepId);
       if (!context.ok) return context;
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
-      const idResult = await connection.query<{ dialogue_id: string }>("select uuidv7()::text as dialogue_id");
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
+      const idResult = await connection.query<{ dialogue_id: string }>(
+        "select uuidv7()::text as dialogue_id",
+      );
       const dialogueId = idResult.rows[0]!.dialogue_id;
       await dialogueLock(connection, dialogueId);
       const node = await connection.query<{ id: string }>(
@@ -508,7 +556,16 @@ export async function createDialogue(
             is_current, created_at, speaker, npc_name, text, position)
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5::text, $6, $7, $8)
          returning id, revision_no`,
-        [node.rows[0]!.id, input.sourceId, input.changeSummary, createdBy, input.speaker, input.npcName, input.text, input.position],
+        [
+          node.rows[0]!.id,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.speaker,
+          input.npcName,
+          input.text,
+          input.position,
+        ],
       );
       return {
         ok: true,
@@ -540,9 +597,14 @@ export async function createDialogueNode(
         [dialogueId],
       );
       if (group.rows.length === 0) return { ok: false, error: "not_found" };
-      const context = await validateQuestStepContext(connection, group.rows[0]!.quest_id, input.stepId);
+      const context = await validateQuestStepContext(
+        connection,
+        group.rows[0]!.quest_id,
+        input.stepId,
+      );
       if (!context.ok) return context;
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       const node = await connection.query<{ id: string }>(
         `insert into dialogue_nodes (dialogue_id, quest_id, step_id, node_key, created_at)
          values ($1, $2, $3, $4, now()) returning id`,
@@ -554,11 +616,25 @@ export async function createDialogueNode(
             is_current, created_at, speaker, npc_name, text, position)
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5::text, $6, $7, $8)
          returning id`,
-        [node.rows[0]!.id, input.sourceId, input.changeSummary, createdBy, input.speaker, input.npcName, input.text, input.position],
+        [
+          node.rows[0]!.id,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.speaker,
+          input.npcName,
+          input.text,
+          input.position,
+        ],
       );
       return {
         ok: true,
-        value: { dialogueId, nodeId: node.rows[0]!.id, nodeKey: input.nodeKey, revisionId: revision.rows[0]!.id },
+        value: {
+          dialogueId,
+          nodeId: node.rows[0]!.id,
+          nodeKey: input.nodeKey,
+          revisionId: revision.rows[0]!.id,
+        },
       };
     });
   } catch (error) {
@@ -580,14 +656,18 @@ export async function createDialogueNodeRevision(
         [nodeId],
       );
       if (node.rows.length === 0) return { ok: false, error: "node_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       const current = await connection.query<{ id: string; revision_no: number }>(
         "select id, revision_no from dialogue_node_revisions where node_id = $1 and is_current = true for update",
         [nodeId],
       );
       const next = Number(current.rows[0]?.revision_no ?? 0) + 1;
       if (current.rows[0]) {
-        await connection.query("update dialogue_node_revisions set is_current = false where id = $1", [current.rows[0].id]);
+        await connection.query(
+          "update dialogue_node_revisions set is_current = false where id = $1",
+          [current.rows[0].id],
+        );
       }
       const inserted = await connection.query<{ id: string }>(
         `insert into dialogue_node_revisions
@@ -595,7 +675,17 @@ export async function createDialogueNodeRevision(
             is_current, created_at, speaker, npc_name, text, position)
          values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6::text, $7, $8, $9)
          returning id`,
-        [nodeId, next, input.sourceId, input.changeSummary, createdBy, input.speaker, input.npcName, input.text, input.position],
+        [
+          nodeId,
+          next,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.speaker,
+          input.npcName,
+          input.text,
+          input.position,
+        ],
       );
       return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next } };
     });
@@ -618,7 +708,8 @@ export async function createDialogueOption(
         [nodeId],
       );
       if (node.rows.length === 0) return { ok: false, error: "node_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       if (!(await validateNextNode(connection, node.rows[0]!.dialogue_id, input.nextNodeId))) {
         return { ok: false, error: "next_node_not_found" };
       }
@@ -633,11 +724,25 @@ export async function createDialogueOption(
             is_recommended, recommendation_reason)
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5, $6, $7, $8::jsonb, false, null)
          returning id`,
-        [option.rows[0]!.id, input.sourceId, input.changeSummary, createdBy, input.text, input.position, input.nextNodeId, input.requirement === null ? null : JSON.stringify(input.requirement)],
+        [
+          option.rows[0]!.id,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.text,
+          input.position,
+          input.nextNodeId,
+          input.requirement === null ? null : JSON.stringify(input.requirement),
+        ],
       );
       return {
         ok: true,
-        value: { id: option.rows[0]!.id, nodeId, optionKey: input.optionKey, revisionId: revision.rows[0]!.id },
+        value: {
+          id: option.rows[0]!.id,
+          nodeId,
+          optionKey: input.optionKey,
+          revisionId: revision.rows[0]!.id,
+        },
       };
     });
   } catch (error) {
@@ -669,7 +774,8 @@ export async function createDialogueOptionRevision(
       );
       const identity = option.rows[0];
       if (!identity) return { ok: false, error: "option_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       if (!(await validateNextNode(connection, identity.dialogue_id, input.nextNodeId))) {
         return { ok: false, error: "next_node_not_found" };
       }
@@ -687,7 +793,13 @@ export async function createDialogueOptionRevision(
               and c.confidence in ('verified_official', 'verified_multi')
               and exists (select 1 from claim_sources cs where cs.claim_id = c.id)
             limit 1`,
-          [optionId, input.text, input.position, input.nextNodeId, input.requirement === null ? null : JSON.stringify(input.requirement)],
+          [
+            optionId,
+            input.text,
+            input.position,
+            input.nextNodeId,
+            input.requirement === null ? null : JSON.stringify(input.requirement),
+          ],
         );
         if (supported.rows.length === 0) {
           return { ok: false, error: "recommendation_evidence_required" };
@@ -702,7 +814,10 @@ export async function createDialogueOptionRevision(
       );
       const next = Number(current.rows[0]?.revision_no ?? 0) + 1;
       if (current.rows[0]) {
-        await connection.query("update dialogue_option_revisions set is_current = false where id = $1", [current.rows[0].id]);
+        await connection.query(
+          "update dialogue_option_revisions set is_current = false where id = $1",
+          [current.rows[0].id],
+        );
       }
       const inserted = await connection.query<{ id: string }>(
         `insert into dialogue_option_revisions
@@ -711,9 +826,19 @@ export async function createDialogueOptionRevision(
             is_recommended, recommendation_reason)
          values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6, $7, $8, $9::jsonb, $10, $11)
          returning id`,
-        [optionId, next, input.sourceId, input.changeSummary, createdBy, input.text, input.position,
-          input.nextNodeId, input.requirement === null ? null : JSON.stringify(input.requirement),
-          input.isRecommended, input.isRecommended ? input.recommendationReason : null],
+        [
+          optionId,
+          next,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.text,
+          input.position,
+          input.nextNodeId,
+          input.requirement === null ? null : JSON.stringify(input.requirement),
+          input.isRecommended,
+          input.isRecommended ? input.recommendationReason : null,
+        ],
       );
       return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next } };
     });
@@ -728,8 +853,11 @@ export async function createChoiceConsequence(
   input: ChoiceConsequenceCreateInput,
   createdBy: string | null = null,
 ): Promise<DialogueMutationResult<DialogueConsequenceCreatedRecord>> {
-  const targets = [input.targetQuestRevisionId, input.targetStepRevisionId, input.targetItemRevisionId]
-    .filter((value) => value !== null);
+  const targets = [
+    input.targetQuestRevisionId,
+    input.targetStepRevisionId,
+    input.targetItemRevisionId,
+  ].filter((value) => value !== null);
   if (targets.length > 1) return { ok: false, error: "invalid_reference" };
   try {
     return await transaction(client, async (connection) => {
@@ -738,7 +866,8 @@ export async function createChoiceConsequence(
         [optionId],
       );
       if (option.rows.length === 0) return { ok: false, error: "option_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       const consequence = await connection.query<{ id: string }>(
         "insert into choice_consequences (option_id, consequence_key, created_at) values ($1, $2, now()) returning id",
         [optionId, input.consequenceKey],
@@ -751,13 +880,28 @@ export async function createChoiceConsequence(
          values ($1, 1, 'unconfirmed', $2, $3, $4, true, now(), $5::consequence_type,
                  $6, $7, $8, $9::jsonb, $10, $11)
          returning id`,
-        [consequence.rows[0]!.id, input.sourceId, input.changeSummary, createdBy,
-          input.consequenceType, input.targetQuestRevisionId, input.targetStepRevisionId,
-          input.targetItemRevisionId, JSON.stringify(input.params), input.description, input.isPositive],
+        [
+          consequence.rows[0]!.id,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.consequenceType,
+          input.targetQuestRevisionId,
+          input.targetStepRevisionId,
+          input.targetItemRevisionId,
+          JSON.stringify(input.params),
+          input.description,
+          input.isPositive,
+        ],
       );
       return {
         ok: true,
-        value: { id: consequence.rows[0]!.id, optionId, consequenceKey: input.consequenceKey, revisionId: revision.rows[0]!.id },
+        value: {
+          id: consequence.rows[0]!.id,
+          optionId,
+          consequenceKey: input.consequenceKey,
+          revisionId: revision.rows[0]!.id,
+        },
       };
     });
   } catch (error) {
@@ -771,8 +915,11 @@ export async function createChoiceConsequenceRevision(
   input: ChoiceConsequenceRevisionInput,
   createdBy: string | null = null,
 ): Promise<DialogueMutationResult<DialogueRevisionCreatedRecord>> {
-  const targets = [input.targetQuestRevisionId, input.targetStepRevisionId, input.targetItemRevisionId]
-    .filter((value) => value !== null);
+  const targets = [
+    input.targetQuestRevisionId,
+    input.targetStepRevisionId,
+    input.targetItemRevisionId,
+  ].filter((value) => value !== null);
   if (targets.length > 1) return { ok: false, error: "invalid_reference" };
   try {
     return await transaction(client, async (connection) => {
@@ -782,14 +929,18 @@ export async function createChoiceConsequenceRevision(
         [consequenceId],
       );
       if (identity.rows.length === 0) return { ok: false, error: "consequence_not_found" };
-      if (!(await sourceExists(connection, input.sourceId))) return { ok: false, error: "source_not_found" };
+      if (!(await sourceExists(connection, input.sourceId)))
+        return { ok: false, error: "source_not_found" };
       const current = await connection.query<{ id: string; revision_no: number }>(
         "select id, revision_no from choice_consequence_revisions where choice_consequence_id = $1 and is_current = true for update",
         [consequenceId],
       );
       const next = Number(current.rows[0]?.revision_no ?? 0) + 1;
       if (current.rows[0]) {
-        await connection.query("update choice_consequence_revisions set is_current = false where id = $1", [current.rows[0].id]);
+        await connection.query(
+          "update choice_consequence_revisions set is_current = false where id = $1",
+          [current.rows[0].id],
+        );
       }
       const inserted = await connection.query<{ id: string }>(
         `insert into choice_consequence_revisions
@@ -799,9 +950,20 @@ export async function createChoiceConsequenceRevision(
          values ($1, $2, 'unconfirmed', $3, $4, $5, true, now(), $6::consequence_type,
                  $7, $8, $9, $10::jsonb, $11, $12)
          returning id`,
-        [consequenceId, next, input.sourceId, input.changeSummary, createdBy,
-          input.consequenceType, input.targetQuestRevisionId, input.targetStepRevisionId,
-          input.targetItemRevisionId, JSON.stringify(input.params), input.description, input.isPositive],
+        [
+          consequenceId,
+          next,
+          input.sourceId,
+          input.changeSummary,
+          createdBy,
+          input.consequenceType,
+          input.targetQuestRevisionId,
+          input.targetStepRevisionId,
+          input.targetItemRevisionId,
+          JSON.stringify(input.params),
+          input.description,
+          input.isPositive,
+        ],
       );
       return { ok: true, value: { id: inserted.rows[0]!.id, revisionNo: next } };
     });

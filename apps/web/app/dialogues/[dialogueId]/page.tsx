@@ -6,7 +6,9 @@ import { getCsrfToken, getDb } from "@/lib/auth";
 import { DialogueEditor } from "../dialogue-editor";
 
 export const dynamic = "force-dynamic";
-interface PageProps { readonly params: Promise<{ readonly dialogueId: string }> }
+interface PageProps {
+  readonly params: Promise<{ readonly dialogueId: string }>;
+}
 
 export default async function DialogueDetailPage({ params }: PageProps): Promise<JSX.Element> {
   const { dialogueId } = await params;
@@ -44,22 +46,33 @@ export default async function DialogueDetailPage({ params }: PageProps): Promise
   ]);
 
   const sourceOptions = sources.rows.map((row) => ({
-    id: row.id, code: row.code, title: row.title, tier: Number(row.tier),
+    id: row.id,
+    code: row.code,
+    title: row.title,
+    tier: Number(row.tier),
   }));
 
   return (
     <main className="page monitoring-page sources-page dialogues-page dialogue-detail-page">
-      <p className="breadcrumb"><Link href="/dialogues">← Все диалоги</Link></p>
+      <p className="breadcrumb">
+        <Link href="/dialogues">← Все диалоги</Link>
+      </p>
       <header className="monitoring-header">
-        <p className="eyebrow">Диалоговая группа · {dialogue.questSlug ?? "Без привязки к заданию"}</p>
-        <h1>{dialogue.nodes[0]?.revision?.npcName ?? "Диалог"} · {dialogue.nodes.length} узл.</h1>
+        <p className="eyebrow">
+          Диалоговая группа · {dialogue.questSlug ?? "Без привязки к заданию"}
+        </p>
+        <h1>
+          {dialogue.nodes[0]?.revision?.npcName ?? "Диалог"} · {dialogue.nodes.length} узл.
+        </h1>
         <p className="lead">
           <code>{dialogue.dialogueId}</code>
           {" · "}первый узел <strong>{dialogue.nodes[0]?.nodeKey ?? "—"}</strong>
         </p>
         <div className="badge-row">
           <span className="badge badge-muted">{dialogue.nodes.length} узлов</span>
-          <span className="badge badge-muted">{dialogue.nodes.reduce((sum, node) => sum + node.options.length, 0)} вариантов</span>
+          <span className="badge badge-muted">
+            {dialogue.nodes.reduce((sum, node) => sum + node.options.length, 0)} вариантов
+          </span>
         </div>
       </header>
       <DialogueEditor
