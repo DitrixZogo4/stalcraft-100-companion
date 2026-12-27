@@ -406,9 +406,7 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
           "select state, wait_event_type, wait_event from pg_stat_activity where pid = $1",
           [reviewerPid.rows[0]!.pid],
         );
-        if (
-          activity.rows[0]?.wait_event_type === "Lock"
-        ) {
+        if (activity.rows[0]?.wait_event_type === "Lock") {
           waitingForRecommendationLock = true;
           break;
         }
