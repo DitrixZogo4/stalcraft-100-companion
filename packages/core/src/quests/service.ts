@@ -607,7 +607,11 @@ async function wouldCreateDependencyCycle(
        select qe.to_quest_id
          from quest_edges qe
          join reachable r on qe.from_quest_id = r.quest_id
+         join quests q_from on q_from.id = qe.from_quest_id
+         join quests q_to on q_to.id = qe.to_quest_id
         where qe.archived_at is null
+          and q_from.archived_at is null
+          and q_to.archived_at is null
           and qe.relation in ('prerequisite', 'unlocks')
      )
      select exists(select 1 from reachable where quest_id = $2::uuid) as cycle`,
@@ -716,6 +720,13 @@ export async function createStepReward(
   input: StepRewardCreateInput,
   createdBy: string | null = null,
 ): Promise<QuestMutationResult<StepRewardCreatedRecord>> {
+  if (
+    (input.rewardType === "item" && input.itemRevisionId === null) ||
+    (input.rewardType !== "item" && input.itemRevisionId !== null) ||
+    (input.amount !== null && Number(input.amount) <= 0)
+  ) {
+    return { ok: false, error: "invalid_reference" };
+  }
   try {
     return await transaction(client, async (connection) => {
       await connection.query(
