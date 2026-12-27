@@ -216,7 +216,12 @@ interface ConsequenceRow {
 
 interface ClaimRow {
   readonly id: string;
+  readonly option_id: string;
   readonly dialogue_option_revision_id: string;
+  readonly supporting_text: string;
+  readonly supporting_position: number;
+  readonly supporting_next_node_id: string | null;
+  readonly supporting_requirement: unknown;
   readonly claim_key: string;
   readonly confidence: string;
   readonly evidence_count: number;
@@ -248,7 +253,14 @@ function mapNode(row: NodeRow): DialogueNodeSummary {
 
 function mapOption(row: OptionRow, claims: readonly ClaimRow[], consequences: readonly ConsequenceRow[]): DialogueOptionSummary {
   const optionClaims = claims
-    .filter((claim) => claim.dialogue_option_revision_id === row.revision_id)
+    .filter((claim) =>
+      claim.option_id === row.id &&
+      claim.supporting_text === row.text &&
+      Number(claim.supporting_position) === Number(row.position) &&
+      claim.supporting_next_node_id === row.next_node_id &&
+      JSON.stringify(objectValue(claim.supporting_requirement)) ===
+        JSON.stringify(objectValue(row.requirement))
+    )
     .map((claim) => ({
       id: claim.id,
       claimKey: claim.claim_key,
@@ -438,17 +450,23 @@ export async function getDialogue(client: DbClient, dialogueId: string): Promise
       [optionIds],
     )
   );
-  const optionRevisionIds = optionRows.flatMap((row) => row.revision_id === null ? [] : [row.revision_id]);
-  const claimRows = optionRevisionIds.length === 0 ? [] : (
+  const claimRows = optionIds.length === 0 ? [] : (
     await client.pool.query<ClaimRow>(
-      \`select c.id, c.dialogue_option_revision_id, c.claim_key,
-              c.confidence::text as confidence, count(cs.id)::int as evidence_count
+      `select c.id, supporting.option_id, c.dialogue_option_revision_id,
+              supporting.text as supporting_text, supporting.position as supporting_position,
+              supporting.next_node_id as supporting_next_node_id,
+              supporting.requirement as supporting_requirement,
+              c.claim_key, c.confidence::text as confidence,
+              count(cs.id)::int as evidence_count
          from claims c
+         join dialogue_option_revisions supporting
+           on supporting.id = c.dialogue_option_revision_id
          left join claim_sources cs on cs.claim_id = c.id
-        where c.dialogue_option_revision_id = any($1::uuid[])
-        group by c.id
-        order by c.created_at desc, c.id desc\`,
-      [optionRevisionIds],
+        where supporting.option_id = any($1::uuid[])
+        group by c.id, supporting.option_id, supporting.text, supporting.position,
+                 supporting.next_node_id, supporting.requirement
+        order by c.created_at desc, c.id desc`,
+      [optionIds],
     )
   );
   const nodes = nodeResult.rows.map((row) => {
