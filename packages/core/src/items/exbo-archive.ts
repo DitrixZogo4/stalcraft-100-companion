@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { Transform, type Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
-import { parseExboItemFile, type ExboItemRecord } from "./exbo.ts";
+import {
+  EXBO_ITEM_MAX_JSON_BYTES,
+  parseExboItemFile,
+  type ExboItemRecord,
+} from "./exbo.ts";
 import { parseExboItemIcon, type ExboItemIconRecord } from "./exbo-icon.ts";
 
 export const EXBO_ARCHIVE_MAX_COMPRESSED_BYTES = 400 * 1024 * 1024;
