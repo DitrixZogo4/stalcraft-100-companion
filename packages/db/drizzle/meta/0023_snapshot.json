@@ -10663,7 +10663,8 @@
               "expression": "created_at",
               "isExpression": false,
               "desc": true,
-              "nulls": "last"
+              "nulls": "last",
+              "asc": false
             }
           ],
           "isUnique": false,
@@ -10684,7 +10685,8 @@
               "expression": "created_at",
               "isExpression": false,
               "desc": true,
-              "nulls": "last"
+              "nulls": "last",
+              "asc": false
             }
           ],
           "isUnique": false,
