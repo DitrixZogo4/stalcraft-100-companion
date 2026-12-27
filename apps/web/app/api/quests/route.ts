@@ -1,7 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import {
   createQuest,
-  defaultQuestListQuery,
   listQuests,
   parseCreateQuestInput,
   parseQuestListQuery,
