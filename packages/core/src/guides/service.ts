@@ -364,7 +364,11 @@ function mapVersionSummary(row: VersionSummaryRow): GuideVersionSummary {
   };
 }
 
-export async function listGuides(client: DbClient): Promise<readonly GuideSummary[]> {
+export async function listGuides(
+  client: DbClient,
+  search = "",
+): Promise<readonly GuideSummary[]> {
+  const normalizedSearch = search.trim().slice(0, 100);
   const result = await client.pool.query<{
     id: string;
     slug: string;
@@ -373,25 +377,34 @@ export async function listGuides(client: DbClient): Promise<readonly GuideSummar
     side_scope: string;
     latest_version_no: number | null;
     latest_published_at: TimestampValue | null;
+    latest_version_status: "published" | "needs_review" | null;
     version_count: number;
   }>(
     `select g.id, g.slug, g.title, g.guide_type::text as guide_type,
             g.side_scope::text as side_scope,
             latest.version_no as latest_version_no,
             latest.published_at as latest_published_at,
+            latest.status as latest_version_status,
             count(all_versions.id)::int as version_count
        from guides g
        left join guide_versions all_versions on all_versions.guide_id = g.id
        left join lateral (
-         select version_no, published_at
+         select version_no, published_at, status::text as status, content_snapshot
            from guide_versions
-          where guide_id = g.id and status = 'published'
-          order by published_at desc, version_no desc
+          where guide_id = g.id and status in ('published', 'needs_review')
+          order by published_at desc nulls last, version_no desc
           limit 1
        ) latest on true
       where g.archived_at is null
-      group by g.id, latest.version_no, latest.published_at
+        and (
+          $1 = ''
+          or position(lower($1) in lower(g.title)) > 0
+          or position(lower($1) in lower(g.slug)) > 0
+          or position(lower($1) in lower(coalesce(latest.content_snapshot::text, ''))) > 0
+        )
+      group by g.id, latest.version_no, latest.published_at, latest.status
       order by g.title, g.slug`,
+    [normalizedSearch],
   );
   return result.rows.map((row) => ({
     id: row.id,
@@ -401,6 +414,7 @@ export async function listGuides(client: DbClient): Promise<readonly GuideSummar
     sideScope: row.side_scope as GuideSummary["sideScope"],
     latestPublishedVersionNo: row.latest_version_no === null ? null : Number(row.latest_version_no),
     latestPublishedAt: toIso(row.latest_published_at),
+    latestVersionStatus: row.latest_version_status,
     versionCount: Number(row.version_count),
   }));
 }
@@ -439,7 +453,7 @@ export async function getGuideVersionSnapshot(
   includeUnpublished = false,
 ): Promise<GuideVersionSnapshot | null> {
   const params: unknown[] = [guideSlug];
-  let versionFilter = "gv.status = 'published'";
+  let versionFilter = "gv.status in ('published', 'needs_review')";
   if (versionNo !== undefined) {
     params.push(versionNo);
     versionFilter = "gv.version_no = $2";
@@ -447,9 +461,10 @@ export async function getGuideVersionSnapshot(
       versionFilter += " and gv.status in ('published', 'needs_review', 'outdated')";
     }
   } else if (includeUnpublished) {
-    // When no exact version is requested, draft versions must not silently
-    // become the displayed guide. Select the most recent published version.
-    versionFilter = "gv.status = 'published'";
+    // Drafts and in-review versions must never become the displayed guide.
+    // A published snapshot remains readable with a freshness warning after
+    // dependency changes transition it to needs_review.
+    versionFilter = "gv.status in ('published', 'needs_review')";
   }
   const result = await client.pool.query<{
     guide_id: string;
