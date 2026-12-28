@@ -385,7 +385,7 @@ export async function listGuides(
             latest.version_no as latest_version_no,
             latest.published_at as latest_published_at,
             latest.status as latest_version_status,
-            count(all_versions.id)::int as version_count
+            count(all_versions.id) filter (where all_versions.status in ('published', 'needs_review', 'outdated'))::int as version_count
        from guides g
        left join guide_versions all_versions on all_versions.guide_id = g.id
        left join lateral (
