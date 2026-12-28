@@ -3,7 +3,8 @@ import type { JSX } from "react";
 import Link from "next/link";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { SESSION_COOKIE_NAME, type GuideVersionStatus, listGuides } from "@stalcraft/core";
+import { SESSION_COOKIE_NAME } from "@stalcraft/shared";
+import { type GuideVersionStatus, listGuides } from "@stalcraft/core";
 import { getDb, validateOwnerSessionToken } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
