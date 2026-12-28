@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadWorkerConfig, type WorkerConfig } from "../../src/config.ts";
 import { createImpactAnalyzeDefinition } from "../../src/impact-analyze.ts";
 import { processTrackedJob } from "../../src/run-job.ts";
+import { computeGuideContentHash } from "../../src/revisions.ts";
 import { createWorker } from "../../src/worker.ts";
 import {
   createCapturingLogger,
