@@ -571,6 +571,568 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
     ]);
   });
 
+  it("keeps guide v1/v2 snapshots immutable across two content-graph patches and flags parent dependencies", async () => {
+    const quest = await createQuestClaim();
+    const prerequisiteQuest = await createQuestClaim();
+
+    const step = await q1<{ id: string }>(
+      `insert into quest_steps (quest_id, step_key, position, created_at, updated_at)
+       values ($1, 't305-step', 0, now(), now()) returning id`,
+      [quest.questId],
+    );
+    const stepRevisionV1 = await createRevision(client, {
+      entityType: "quest_step",
+      entityId: step.id,
+      sourceId: seedSourceId,
+      changeSummary: "Initial step revision",
+      content: { title: "Reach the depot", description: "Go to the depot", stepType: "visit" },
+    });
+
+    const condition = await q1<{ id: string }>(
+      `insert into step_conditions (step_id, condition_key, created_at)
+       values ($1, 't305-condition', now()) returning id`,
+      [step.id],
+    );
+    const conditionRevisionV1 = await createRevision(client, {
+      entityType: "step_condition",
+      entityId: condition.id,
+      sourceId: seedSourceId,
+      changeSummary: "Initial step condition",
+      content: {
+        conditionType: "has_item",
+        params: { item: "old-access-card" },
+        description: "Requires the old access card",
+      },
+    });
+
+    const reward = await q1<{ id: string }>(
+      `insert into step_rewards (step_id, reward_key, created_at)
+       values ($1, 't305-reward', now()) returning id`,
+      [step.id],
+    );
+    const rewardRevisionV1 = await createRevision(client, {
+      entityType: "step_reward",
+      entityId: reward.id,
+      sourceId: seedSourceId,
+      changeSummary: "Initial step reward",
+      content: { rewardType: "experience", amount: "100", note: "100 XP", isOptimal: true },
+    });
+
+    const edge = await q1<{ id: string }>(
+      `insert into quest_edges (from_quest_id, to_quest_id, relation, created_at)
+       values ($1, $2, 'prerequisite', now()) returning id`,
+      [prerequisiteQuest.questId, quest.questId],
+    );
+    const edgeRevisionV1 = await createRevision(client, {
+      entityType: "quest_edge",
+      entityId: edge.id,
+      sourceId: seedSourceId,
+      changeSummary: "Initial quest prerequisite",
+      content: { condition: { reputation: 100 } },
+    });
+
+    const dialogueNode = await q1<{ id: string }>(
+      `insert into dialogue_nodes (dialogue_id, quest_id, step_id, node_key, created_at)
+       values (gen_random_uuid(), $1, $2, 't305-node', now()) returning id`,
+      [quest.questId, step.id],
+    );
+    const dialogueOption = await q1<{ id: string }>(
+      `insert into dialogue_options (node_id, option_key, created_at)
+       values ($1, 't305-option', now()) returning id`,
+      [dialogueNode.id],
+    );
+    const dialogueOptionRevisionV1 = await createRevision(client, {
+      entityType: "dialogue_option",
+      entityId: dialogueOption.id,
+      sourceId: seedSourceId,
+      changeSummary: "Initial dialogue option",
+      content: {
+        text: "Take the old route",
+        position: 0,
+        nextNodeId: null,
+        requirement: null,
+        isRecommended: false,
+        recommendationReason: null,
+      },
+    });
+
+    const mapSource = await q1<{ id: string }>(
+      `insert into map_sources
+         (title, license_name, attribution_text, tile_url_template, coordinate_system, created_at, updated_at)
+       values ('T-305 map source', 'Test License', 'Test attribution',
+               'https://tiles.example.invalid/{z}/{x}/{y}.png', '{}'::jsonb, now(), now())
+       returning id`,
+    );
+    const mapLayer = await q1<{ id: string }>(
+      `insert into map_layers (map_source_id, code, title, layer_type, coordinate_system, created_at)
+       values ($1, 't305-layer', 'T-305 layer', 'base_map', '{}'::jsonb, now()) returning id`,
+      [mapSource.id],
+    );
+    const marker = await q1<{ id: string }>(
+      `insert into map_markers (layer_id, marker_key, created_at)
+       values ($1, 't305-marker', now()) returning id`,
+      [mapLayer.id],
+    );
+    const markerRevisionV1 = await createRevision(client, {
+      entityType: "map_marker",
+      entityId: marker.id,
+      sourceId: seedSourceId,
+      changeSummary: "Initial stash coordinates",
+      content: {
+        markerType: "stash",
+        title: "Old stash location",
+        description: "Original coordinates",
+        xNorm: "0.25",
+        yNorm: "0.5",
+        regionCode: "north",
+        questId: quest.questId,
+        questStepId: step.id,
+        collectibleId: null,
+      },
+    });
+
+    const campaign = await q1<{ id: string }>(
+      `insert into reward_campaigns (slug, kind, created_at, updated_at)
+       values ('t305-campaign', 'event_reward', now(), now()) returning id`,
+    );
+    const campaignRevisionV1 = await createRevision(client, {
+      entityType: "reward_campaign",
+      entityId: campaign.id,
+      sourceId: seedSourceId,
+      changeSummary: "Initial event campaign",
+      content: {
+        title: "Old event campaign",
+        description: "Initial reward rules",
+        startsAt: null,
+        endsAt: null,
+        publishedAt: null,
+      },
+    });
+
+    const patchOneSource = await createSource("t305_patch_one");
+    const patchTwoSource = await createSource("t305_patch_two");
+
+    const createClaimForRevision = async (
+      claimKey: string,
+      column:
+        | "step_condition_revision_id"
+        | "step_reward_revision_id"
+        | "quest_edge_revision_id"
+        | "map_marker_revision_id"
+        | "dialogue_option_revision_id"
+        | "reward_campaign_revision_id",
+      revisionId: string,
+      sourceId: string,
+    ): Promise<string> => {
+      const row = await q1<{ id: string }>(
+        `insert into claims (claim_key, value, confidence, ${column}, created_at, updated_at)
+         values ($1, '{"t305":true}'::jsonb, 'unconfirmed', $2, now(), now())
+         returning id`,
+        [claimKey, revisionId],
+      );
+      await linkClaimToSource(row.id, sourceId);
+      return row.id;
+    };
+
+    await createClaimForRevision(
+      "t305.patch1.condition",
+      "step_condition_revision_id",
+      conditionRevisionV1.revisionId,
+      patchOneSource.sourceId,
+    );
+    await createClaimForRevision(
+      "t305.patch1.reward",
+      "step_reward_revision_id",
+      rewardRevisionV1.revisionId,
+      patchOneSource.sourceId,
+    );
+    await createClaimForRevision(
+      "t305.patch2.edge",
+      "quest_edge_revision_id",
+      edgeRevisionV1.revisionId,
+      patchTwoSource.sourceId,
+    );
+    await createClaimForRevision(
+      "t305.patch2.marker",
+      "map_marker_revision_id",
+      markerRevisionV1.revisionId,
+      patchTwoSource.sourceId,
+    );
+    await createClaimForRevision(
+      "t305.patch2.dialogue",
+      "dialogue_option_revision_id",
+      dialogueOptionRevisionV1.revisionId,
+      patchTwoSource.sourceId,
+    );
+    await createClaimForRevision(
+      "t305.patch2.campaign",
+      "reward_campaign_revision_id",
+      campaignRevisionV1.revisionId,
+      patchTwoSource.sourceId,
+    );
+
+    const guide = await q1<{ id: string }>(
+      `insert into guides (slug, title, guide_type, side_scope, created_at, updated_at)
+       values ('t305-immutable-guide', 'T-305 immutable guide', 'walkthrough', 'any', now(), now())
+       returning id`,
+    );
+
+    type PinnedItem = {
+      readonly itemType:
+        "quest" | "quest_step" | "dialogue_option" | "map_marker" | "reward_campaign";
+      readonly revisionId: string;
+    };
+    const publishGuideSnapshot = async (
+      versionNo: number,
+      snapshot: Record<string, unknown>,
+      items: readonly PinnedItem[],
+      targetGuideId = guide.id,
+    ): Promise<{ id: string; snapshot: Record<string, unknown>; hash: string }> => {
+      const hash = computeGuideContentHash(snapshot);
+      const connection = await client.pool.connect();
+      let versionId = "";
+      try {
+        await connection.query("begin");
+        const version = await connection.query<{ id: string }>(
+          `insert into guide_versions
+             (guide_id, version_no, status, change_summary, content_snapshot, content_hash, created_at, source_id)
+           values ($1, $2, 'draft', $3, $4::jsonb, $5, now(), $6)
+           returning id`,
+          [
+            targetGuideId,
+            versionNo,
+            `T-305 version ${versionNo}`,
+            JSON.stringify(snapshot),
+            hash,
+            seedSourceId,
+          ],
+        );
+        versionId = version.rows[0]?.id ?? "";
+        if (!versionId) throw new Error(`T-305 version ${versionNo} was not inserted.`);
+
+        for (const [position, item] of items.entries()) {
+          await connection.query(
+            `insert into guide_version_items
+               (guide_version_id, position, item_type, quest_revision_id, quest_step_revision_id,
+                dialogue_option_revision_id, map_marker_revision_id, reward_campaign_revision_id)
+             values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            [
+              versionId,
+              position,
+              item.itemType,
+              item.itemType === "quest" ? item.revisionId : null,
+              item.itemType === "quest_step" ? item.revisionId : null,
+              item.itemType === "dialogue_option" ? item.revisionId : null,
+              item.itemType === "map_marker" ? item.revisionId : null,
+              item.itemType === "reward_campaign" ? item.revisionId : null,
+            ],
+          );
+        }
+        await connection.query("update guide_versions set status = 'in_review' where id = $1", [
+          versionId,
+        ]);
+        await connection.query(
+          "update guide_versions set status = 'published', published_at = now() where id = $1",
+          [versionId],
+        );
+        await connection.query("commit");
+      } catch (error) {
+        await connection.query("rollback");
+        throw error;
+      } finally {
+        connection.release();
+      }
+      return { id: versionId, snapshot, hash };
+    };
+
+    const buildSnapshot = (input: {
+      readonly title: string;
+      readonly conditionRevisionId: string;
+      readonly rewardRevisionId: string;
+      readonly edgeRevisionId: string;
+      readonly markerRevisionId: string;
+      readonly dialogueRevisionId: string;
+      readonly campaignRevisionId: string;
+    }) => ({
+      title: input.title,
+      items: [
+        { position: 0, itemType: "quest", revisionId: quest.revisionId },
+        { position: 1, itemType: "quest_step", revisionId: stepRevisionV1.revisionId },
+        { position: 2, itemType: "dialogue_option", revisionId: input.dialogueRevisionId },
+        { position: 3, itemType: "map_marker", revisionId: input.markerRevisionId },
+        { position: 4, itemType: "reward_campaign", revisionId: input.campaignRevisionId },
+      ],
+      questGraph: {
+        edgeRevisionId: input.edgeRevisionId,
+        stepConditionRevisionId: input.conditionRevisionId,
+        stepRewardRevisionId: input.rewardRevisionId,
+      },
+    });
+
+    const snapshotV1 = buildSnapshot({
+      title: "Game 1.0 guide",
+      conditionRevisionId: conditionRevisionV1.revisionId,
+      rewardRevisionId: rewardRevisionV1.revisionId,
+      edgeRevisionId: edgeRevisionV1.revisionId,
+      markerRevisionId: markerRevisionV1.revisionId,
+      dialogueRevisionId: dialogueOptionRevisionV1.revisionId,
+      campaignRevisionId: campaignRevisionV1.revisionId,
+    });
+    const itemsV1: PinnedItem[] = [
+      { itemType: "quest", revisionId: quest.revisionId },
+      { itemType: "quest_step", revisionId: stepRevisionV1.revisionId },
+      { itemType: "dialogue_option", revisionId: dialogueOptionRevisionV1.revisionId },
+      { itemType: "map_marker", revisionId: markerRevisionV1.revisionId },
+      { itemType: "reward_campaign", revisionId: campaignRevisionV1.revisionId },
+    ];
+    const versionV1 = await publishGuideSnapshot(1, snapshotV1, itemsV1);
+
+    // Patch 1.1 updates the step condition and reward. Their claims point to
+    // those child revisions, while the guide pins the parent quest/step revision.
+    const patchOneEvent = await createChangeEvent(patchOneSource.sourceId);
+    const patchOneImpact = await analyze(patchOneEvent, patchOneSource.sourceId);
+    expect(patchOneImpact.stats).toMatchObject({
+      linkedClaims: 2,
+      guidesFlagged: 1,
+      guideVersionsFlagged: 1,
+    });
+    const afterPatchOne = await q1<{
+      status: string;
+      content_snapshot: Record<string, unknown>;
+      content_hash: string;
+    }>("select status, content_snapshot, content_hash from guide_versions where id = $1", [
+      versionV1.id,
+    ]);
+    expect(afterPatchOne).toEqual({
+      status: "needs_review",
+      content_snapshot: versionV1.snapshot,
+      content_hash: versionV1.hash,
+    });
+
+    const conditionRevisionV2 = await createRevision(client, {
+      entityType: "step_condition",
+      entityId: condition.id,
+      sourceId: patchOneSource.sourceId,
+      changeEventId: patchOneEvent.eventId,
+      changeSummary: "Patch 1.1 changes required item",
+      content: {
+        conditionType: "has_item",
+        params: { item: "new-access-card" },
+        description: "Requires the new access card",
+      },
+    });
+    const rewardRevisionV2 = await createRevision(client, {
+      entityType: "step_reward",
+      entityId: reward.id,
+      sourceId: patchOneSource.sourceId,
+      changeEventId: patchOneEvent.eventId,
+      changeSummary: "Patch 1.1 changes reward",
+      content: { rewardType: "experience", amount: "150", note: "150 XP", isOptimal: true },
+    });
+    const snapshotV2 = buildSnapshot({
+      title: "Game 1.1 guide",
+      conditionRevisionId: conditionRevisionV2.revisionId,
+      rewardRevisionId: rewardRevisionV2.revisionId,
+      edgeRevisionId: edgeRevisionV1.revisionId,
+      markerRevisionId: markerRevisionV1.revisionId,
+      dialogueRevisionId: dialogueOptionRevisionV1.revisionId,
+      campaignRevisionId: campaignRevisionV1.revisionId,
+    });
+    const versionV2 = await publishGuideSnapshot(2, snapshotV2, itemsV1);
+
+    // This second guide pins only a quest step. It is created after patch 1.1,
+    // so the step-condition/reward claims above cannot flag it. Patch 1.2 must
+    // find it through the changed quest-edge endpoint instead.
+    const stepOnlyGuide = await q1<{ id: string }>(
+      `insert into guides (slug, title, guide_type, side_scope, created_at, updated_at)
+       values ('t305-step-only-guide', 'T-305 step-only guide', 'walkthrough', 'any', now(), now())
+       returning id`,
+    );
+    const stepOnlySnapshot = {
+      title: "Game 1.1 step-only guide",
+      items: [{ position: 0, itemType: "quest_step", revisionId: stepRevisionV1.revisionId }],
+      questGraph: {
+        edgeRevisionId: edgeRevisionV1.revisionId,
+        stepConditionRevisionId: conditionRevisionV2.revisionId,
+        stepRewardRevisionId: rewardRevisionV2.revisionId,
+      },
+    };
+    const stepOnlyVersion = await publishGuideSnapshot(
+      1,
+      stepOnlySnapshot,
+      [{ itemType: "quest_step", revisionId: stepRevisionV1.revisionId }],
+      stepOnlyGuide.id,
+    );
+
+    // Patch 1.2 updates the quest dependency, coordinates, dialogue and event campaign.
+    const patchTwoEvent = await createChangeEvent(patchTwoSource.sourceId);
+    const patchTwoImpact = await analyze(patchTwoEvent, patchTwoSource.sourceId);
+    expect(patchTwoImpact.stats).toMatchObject({
+      linkedClaims: 4,
+      guidesFlagged: 2,
+      guideVersionsFlagged: 2,
+    });
+
+    const edgeRevisionV2 = await createRevision(client, {
+      entityType: "quest_edge",
+      entityId: edge.id,
+      sourceId: patchTwoSource.sourceId,
+      changeEventId: patchTwoEvent.eventId,
+      changeSummary: "Patch 1.2 changes prerequisite",
+      content: { condition: { reputation: 250 } },
+    });
+    const markerRevisionV2 = await createRevision(client, {
+      entityType: "map_marker",
+      entityId: marker.id,
+      sourceId: patchTwoSource.sourceId,
+      changeEventId: patchTwoEvent.eventId,
+      changeSummary: "Patch 1.2 moves stash",
+      content: {
+        markerType: "stash",
+        title: "New stash location",
+        description: "Updated coordinates",
+        xNorm: "0.61",
+        yNorm: "0.72",
+        regionCode: "north",
+        questId: quest.questId,
+        questStepId: step.id,
+        collectibleId: null,
+      },
+    });
+    const dialogueOptionRevisionV2 = await createRevision(client, {
+      entityType: "dialogue_option",
+      entityId: dialogueOption.id,
+      sourceId: patchTwoSource.sourceId,
+      changeEventId: patchTwoEvent.eventId,
+      changeSummary: "Patch 1.2 changes dialogue",
+      content: {
+        text: "Take the updated route",
+        position: 0,
+        nextNodeId: null,
+        requirement: null,
+        isRecommended: false,
+        recommendationReason: null,
+      },
+    });
+    const campaignRevisionV2 = await createRevision(client, {
+      entityType: "reward_campaign",
+      entityId: campaign.id,
+      sourceId: patchTwoSource.sourceId,
+      changeEventId: patchTwoEvent.eventId,
+      changeSummary: "Patch 1.2 changes campaign",
+      content: {
+        title: "Updated event campaign",
+        description: "Updated rewards",
+        startsAt: null,
+        endsAt: null,
+        publishedAt: null,
+      },
+    });
+
+    const snapshotsAfterPatchTwo = await q<{
+      id: string;
+      status: string;
+      content_snapshot: Record<string, unknown>;
+      content_hash: string;
+    }>(
+      "select id, status, content_snapshot, content_hash from guide_versions where guide_id = $1 order by version_no",
+      [guide.id],
+    );
+    expect(snapshotsAfterPatchTwo).toEqual([
+      {
+        id: versionV1.id,
+        status: "needs_review",
+        content_snapshot: versionV1.snapshot,
+        content_hash: versionV1.hash,
+      },
+      {
+        id: versionV2.id,
+        status: "needs_review",
+        content_snapshot: versionV2.snapshot,
+        content_hash: versionV2.hash,
+      },
+    ]);
+
+    const stepOnlyAfterPatchTwo = await q1<{
+      status: string;
+      content_snapshot: Record<string, unknown>;
+      content_hash: string;
+    }>("select status, content_snapshot, content_hash from guide_versions where id = $1", [
+      stepOnlyVersion.id,
+    ]);
+    expect(stepOnlyAfterPatchTwo).toEqual({
+      status: "needs_review",
+      content_snapshot: stepOnlyVersion.snapshot,
+      content_hash: stepOnlyVersion.hash,
+    });
+    const stepOnlyReviewItems = await q<{ change_event_id: string; status: string }>(
+      `select change_event_id, status from review_items
+        where guide_id = $1 and change_event_id = $2`,
+      [stepOnlyGuide.id, patchTwoEvent.eventId],
+    );
+    expect(stepOnlyReviewItems).toEqual([
+      { change_event_id: patchTwoEvent.eventId, status: "open" },
+    ]);
+
+    const snapshotV3 = buildSnapshot({
+      title: "Game 1.2 guide",
+      conditionRevisionId: conditionRevisionV2.revisionId,
+      rewardRevisionId: rewardRevisionV2.revisionId,
+      edgeRevisionId: edgeRevisionV2.revisionId,
+      markerRevisionId: markerRevisionV2.revisionId,
+      dialogueRevisionId: dialogueOptionRevisionV2.revisionId,
+      campaignRevisionId: campaignRevisionV2.revisionId,
+    });
+    const itemsV3: PinnedItem[] = [
+      { itemType: "quest", revisionId: quest.revisionId },
+      { itemType: "quest_step", revisionId: stepRevisionV1.revisionId },
+      { itemType: "dialogue_option", revisionId: dialogueOptionRevisionV2.revisionId },
+      { itemType: "map_marker", revisionId: markerRevisionV2.revisionId },
+      { itemType: "reward_campaign", revisionId: campaignRevisionV2.revisionId },
+    ];
+    const versionV3 = await publishGuideSnapshot(3, snapshotV3, itemsV3);
+    const finalVersions = await q<{
+      id: string;
+      status: string;
+      content_snapshot: Record<string, unknown>;
+      content_hash: string;
+    }>(
+      "select id, status, content_snapshot, content_hash from guide_versions where guide_id = $1 order by version_no",
+      [guide.id],
+    );
+    expect(finalVersions).toEqual([
+      {
+        id: versionV1.id,
+        status: "needs_review",
+        content_snapshot: versionV1.snapshot,
+        content_hash: versionV1.hash,
+      },
+      {
+        id: versionV2.id,
+        status: "needs_review",
+        content_snapshot: versionV2.snapshot,
+        content_hash: versionV2.hash,
+      },
+      {
+        id: versionV3.id,
+        status: "published",
+        content_snapshot: versionV3.snapshot,
+        content_hash: versionV3.hash,
+      },
+    ]);
+
+    const guideReviewItems = await q<{ change_event_id: string; status: string }>(
+      `select change_event_id, status from review_items
+        where guide_id = $1 and change_event_id = any($2::uuid[])
+        order by change_event_id`,
+      [guide.id, [patchOneEvent.eventId, patchTwoEvent.eventId]],
+    );
+    expect(guideReviewItems).toEqual([
+      { change_event_id: patchOneEvent.eventId, status: "open" },
+      { change_event_id: patchTwoEvent.eventId, status: "open" },
+    ]);
+  });
+
   it("is idempotent on re-analysis and safe under concurrent runs", async () => {
     const source = await createSource();
     const claim = await createQuestClaim();
