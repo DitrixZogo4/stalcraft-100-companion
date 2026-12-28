@@ -13,10 +13,17 @@ test.describe("published guide pages and search (E2E)", () => {
   test("unauthenticated visitors cannot access guide pages or APIs", async ({ page, request }) => {
     await page.goto("/guides");
     await expect(page).toHaveURL(/\/login\?next=%2Fguides$/);
+    await page.goto("/guides/private-guide");
+    await expect(page).toHaveURL(/\/login\?next=%2Fguides%2Fprivate-guide$/);
+
     const list = await request.get("/api/guides");
     expect(list.status()).toBe(401);
     expect(list.headers()["cache-control"]).toBe("no-store");
     expect(await list.json()).toEqual({ error: "unauthorized" });
+    const exactVersion = await request.get("/api/guides/private-guide/versions/1");
+    expect(exactVersion.status()).toBe(401);
+    expect(exactVersion.headers()["cache-control"]).toBe("no-store");
+    expect(await exactVersion.json()).toEqual({ error: "unauthorized" });
   });
 
   test("owner searches published snapshots and switches immutable versions", async ({ page }) => {
