@@ -3,11 +3,17 @@
 > Обновляется после каждого этапа. Предназначен для независимой проверки ChatGPT через GitHub и для продолжения работы следующим исполнителем.
 
 **Дата:** 2026-12-29. T-303, T-304 и T-305 завершены и объединены в `main`.
+
 **Этап:** 3 — T-301…T-305 `done`; следующая задача T-306 — приватные страницы гайдов, переключатель версий, баннер актуальности и поиск. T-307 остаётся `todo`, потому что матрица типов последствий и целевых ревизий требует явного архитектурного решения.
+
 **Состояние `main`:** `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`.
+
 **Последние merge:** PR #39 / T-303 — `0fec445441ef3d1c967173d9048af0b5de354cb3`; PR #40 / T-304 — `18cfa5fb4785734f1b580d176fd79a3d2545a611`; PR #42 / T-305 — `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`. Все PR CI — 11/11 jobs success. Временный validation PR #43 закрыт, не объединён. Post-merge CI последнего merge SHA пока отдельно не подтверждён.
+
 **Текущая задача:** T-306. Сначала изучить существующие guide APIs, schema, auth/SEO conventions, затем реализовать SSR guide pages, exact version selector, freshness state/banner и search. Не создавать новые модели данных без необходимости; опираться на `guide_versions.content_snapshot` и текущие publication/freshness rules.
+
 **Ограничения:** только owner-only доступ; не показывать неопубликованные версии публично; не изменять snapshot/hash; не создавать игровые факты; не повышать confidence автоматически; не включать source polling или auto-publication; `manual_owner_observation` никогда не опрашивать.
+
 **Команды:** `pnpm test:unit`, `pnpm test:integration`, `pnpm test:e2e`, `pnpm db:check`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm data-quality:check`.
 
 ## 1. Состояние `main`
