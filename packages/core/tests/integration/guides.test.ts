@@ -359,6 +359,23 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
       value: { status: "published" },
     });
 
+    // An unpublished draft must neither appear in search nor inflate the
+    // version count exposed by the user-facing catalogue.
+    const unpublished = await createGuideDraftVersion(client, guide.value.id, {
+      sourceId,
+      gameVersionId: null,
+      changeEventId: null,
+      changeSummary: "Private draft fixture",
+      contentSnapshot: {
+        schemaVersion: 1,
+        title: "Private draft only",
+        items: [{ position: 0, itemType: "note", note: "secret draft phrase" }],
+      },
+      items: [{ itemType: "note", note: "secret draft phrase" }],
+    });
+    expect(unpublished).toMatchObject({ ok: true, value: { versionNo: 2, status: "draft" } });
+    expect(await listGuides(client, "secret draft phrase")).toEqual([]);
+
     const byContent = await listGuides(client, "старого моста");
     expect(byContent).toEqual([
       expect.objectContaining({
@@ -366,12 +383,13 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
         slug: guide.value.slug,
         latestPublishedVersionNo: 1,
         latestVersionStatus: "published",
+        versionCount: 1,
       }),
     ]);
     expect(await listGuides(client, "not-present-in-guide")).toEqual([]);
 
     await client.pool.query(
-      "update guide_versions set status = 'needs_review' where guide_id = $1",
+      "update guide_versions set status = 'needs_review' where guide_id = $1 and status = 'published'",
       [guide.value.id],
     );
     const staleMatches = await listGuides(client, "ключ находится");
