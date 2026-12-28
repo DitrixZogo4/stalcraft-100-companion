@@ -18,6 +18,7 @@ const {
   collectibleRevisions,
   rewardCampaignRevisions,
   guideVersions,
+  guideVersionItems,
 } = schema;
 
 export const REVISION_ENTITY_TYPES = [
@@ -503,11 +504,32 @@ export function computeGuideContentHash(snapshot: Record<string, unknown>): stri
     .digest("hex");
 }
 
+export type GuideVersionItemType =
+  | "quest"
+  | "quest_step"
+  | "dialogue_option"
+  | "map_marker"
+  | "collectible"
+  | "reward_campaign"
+  | "note";
+
+export interface GuideVersionItemInput {
+  readonly itemType: GuideVersionItemType;
+  readonly questRevisionId?: string | null;
+  readonly questStepRevisionId?: string | null;
+  readonly dialogueOptionRevisionId?: string | null;
+  readonly mapMarkerRevisionId?: string | null;
+  readonly collectibleRevisionId?: string | null;
+  readonly rewardCampaignRevisionId?: string | null;
+  readonly note?: string | null;
+}
+
 export interface CreateGuideDraftInput {
   readonly guideId: string;
   readonly sourceId: string;
   readonly changeSummary: string;
   readonly contentSnapshot: Record<string, unknown>;
+  readonly items: readonly GuideVersionItemInput[];
   readonly changeEventId?: string | null;
   readonly createdBy?: string | null;
   readonly gameVersionId?: string | null;
@@ -525,6 +547,58 @@ export interface CreatedGuideDraft {
   readonly changeSummary: string;
   readonly contentHash: string;
   readonly createdAt: Date;
+}
+
+function assertGuideSnapshotItemsMatch(
+  snapshot: Readonly<Record<string, unknown>>,
+  items: readonly GuideVersionItemInput[],
+): void {
+  const snapshotItems = snapshot.items;
+  if (!Array.isArray(snapshotItems) || snapshotItems.length !== items.length) {
+    throw new RevisionValidationError(
+      "snapshot_reference_mismatch",
+      "Guide snapshot items must match the pinned revision references.",
+    );
+  }
+
+  for (const [position, item] of items.entries()) {
+    const snapshotItem = snapshotItems[position];
+    if (
+      snapshotItem === null ||
+      typeof snapshotItem !== "object" ||
+      Array.isArray(snapshotItem) ||
+      (snapshotItem as Record<string, unknown>).position !== position ||
+      (snapshotItem as Record<string, unknown>).itemType !== item.itemType
+    ) {
+      throw new RevisionValidationError(
+        "snapshot_reference_mismatch",
+        "Guide snapshot item type and position must match its pinned item.",
+      );
+    }
+    const record = snapshotItem as Record<string, unknown>;
+    if (item.itemType === "note") {
+      if (record.note !== (item.note ?? null) || "revisionId" in record) {
+        throw new RevisionValidationError(
+          "snapshot_reference_mismatch",
+          "Guide snapshot note must match its pinned note item.",
+        );
+      }
+      continue;
+    }
+    const revisionId =
+      item.questRevisionId ??
+      item.questStepRevisionId ??
+      item.dialogueOptionRevisionId ??
+      item.mapMarkerRevisionId ??
+      item.collectibleRevisionId ??
+      item.rewardCampaignRevisionId;
+    if (typeof revisionId !== "string" || record.revisionId !== revisionId || "note" in record) {
+      throw new RevisionValidationError(
+        "snapshot_reference_mismatch",
+        "Guide snapshot revision ID must match its pinned item.",
+      );
+    }
+  }
 }
 
 /**
@@ -559,6 +633,7 @@ export async function createGuideDraftVersion(
   }
   assertConfirmedRevisionContent(input.contentSnapshot);
   const contentSnapshot = input.contentSnapshot;
+  assertGuideSnapshotItemsMatch(contentSnapshot, input.items);
   const contentHash = computeGuideContentHash(contentSnapshot);
   if (input.contentHash !== undefined && input.contentHash !== contentHash) {
     throw new RevisionValidationError(
@@ -600,6 +675,22 @@ export async function createGuideDraftVersion(
       });
     if (!row) {
       throw new Error("createGuideDraftVersion failed to create a guide_versions row.");
+    }
+    if (input.items.length > 0) {
+      await tx.insert(guideVersionItems).values(
+        input.items.map((item, position) => ({
+          guideVersionId: row.id,
+          position,
+          itemType: item.itemType,
+          questRevisionId: item.questRevisionId ?? null,
+          questStepRevisionId: item.questStepRevisionId ?? null,
+          dialogueOptionRevisionId: item.dialogueOptionRevisionId ?? null,
+          mapMarkerRevisionId: item.mapMarkerRevisionId ?? null,
+          collectibleRevisionId: item.collectibleRevisionId ?? null,
+          rewardCampaignRevisionId: item.rewardCampaignRevisionId ?? null,
+          note: item.note ?? null,
+        })),
+      );
     }
     return {
       guideId,

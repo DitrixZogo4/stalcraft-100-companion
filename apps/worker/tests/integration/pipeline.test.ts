@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadWorkerConfig, type WorkerConfig } from "../../src/config.ts";
 import { createImpactAnalyzeDefinition } from "../../src/impact-analyze.ts";
 import { processTrackedJob } from "../../src/run-job.ts";
+import { computeGuideContentHash } from "../../src/revisions.ts";
 import { createWorker } from "../../src/worker.ts";
 import {
   createCapturingLogger,
@@ -141,23 +142,44 @@ describe("T-801 end-to-end source pipeline on PostgreSQL 18", () => {
            returning id`,
       )
     ).id;
-    const guideContentSnapshot = { title: "T-801 pipeline guide", items: [{ position: 0 }] };
-    const guideContentHash = "t801-pipeline-guide-hash-1";
-    const guideVersionId = (
-      await q1<{ id: string }>(
+    const guideContentSnapshot = {
+      title: "T-801 pipeline guide",
+      items: [{ position: 0, itemType: "quest", revisionId: questRevisionId }],
+    };
+    const guideContentHash = computeGuideContentHash(guideContentSnapshot);
+    const guideConnection = await client.pool.connect();
+    let guideVersionId: string;
+    try {
+      await guideConnection.query("begin");
+      const version = await guideConnection.query<{ id: string }>(
         `insert into guide_versions
              (guide_id, version_no, status, change_summary, content_snapshot, content_hash,
-              published_at, created_at, source_id)
-           values ($1, 1, 'published', 'initial', $2::jsonb, $3, now(), now(), $4)
+              created_at, source_id)
+           values ($1, 1, 'draft', 'initial', $2::jsonb, $3, now(), $4)
            returning id`,
         [guideId, JSON.stringify(guideContentSnapshot), guideContentHash, seedSourceId],
-      )
-    ).id;
-    await q(
-      `insert into guide_version_items (guide_version_id, position, item_type, quest_revision_id)
+      );
+      guideVersionId = version.rows[0]?.id ?? "";
+      if (!guideVersionId) throw new Error("T-801 guide fixture did not create its version.");
+      await guideConnection.query(
+        `insert into guide_version_items (guide_version_id, position, item_type, quest_revision_id)
          values ($1, 0, 'quest', $2)`,
-      [guideVersionId, questRevisionId],
-    );
+        [guideVersionId, questRevisionId],
+      );
+      await guideConnection.query("update guide_versions set status = 'in_review' where id = $1", [
+        guideVersionId,
+      ]);
+      await guideConnection.query(
+        "update guide_versions set status = 'published', published_at = now() where id = $1",
+        [guideVersionId],
+      );
+      await guideConnection.query("commit");
+    } catch (error) {
+      await guideConnection.query("rollback");
+      throw error;
+    } finally {
+      guideConnection.release();
+    }
 
     const { logger, logs } = createCapturingLogger();
     const worker = createWorker({

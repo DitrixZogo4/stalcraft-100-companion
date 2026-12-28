@@ -1361,6 +1361,69 @@ describe("database integrity on real PostgreSQL 18", () => {
   });
 
   describe("guide_versions immutability", () => {
+    it("allows exactly one in_review -> published transition and keeps publication metadata immutable", async () => {
+      const reviewVersion = (
+        await q1<{ id: string }>(
+          `insert into guide_versions
+             (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
+           values ($1, 82, 'draft', '{"items":[]}'::jsonb, 'hash-82', now(), $2)
+           returning id`,
+          [guideId, seedSourceId],
+        )
+      ).id;
+      await q("update guide_versions set status = 'in_review' where id = $1", [reviewVersion]);
+
+      await q(
+        "update guide_versions set status = 'published', published_at = now(), published_by = $1 where id = $2",
+        [accountId, reviewVersion],
+      );
+      await expect(
+        q(
+          "update guide_versions set published_at = published_at + interval '1 minute' where id = $1",
+          [reviewVersion],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(
+        q("update guide_versions set published_by = $1 where id = $2", [account2Id, reviewVersion]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(
+        q("delete from guide_versions where id = $1", [reviewVersion]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await q("update guide_versions set status = 'outdated' where id = $1", [reviewVersion]);
+
+      await expect(
+        q(
+          `insert into guide_versions
+             (guide_id, version_no, status, content_snapshot, content_hash, published_at, created_at, source_id)
+           values ($1, 84, 'published', '{"items":[]}'::jsonb, 'hash-84', now(), now(), $2)`,
+          [guideId, seedSourceId],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+      await expect(
+        q(
+          `insert into guide_versions
+             (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
+           values ($1, 85, 'in_review', '{"items":[]}'::jsonb, 'hash-85', now(), $2)`,
+          [guideId, seedSourceId],
+        ),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+
+      const directPublish = (
+        await q1<{ id: string }>(
+          `insert into guide_versions
+             (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
+           values ($1, 83, 'draft', '{"items":[]}'::jsonb, 'hash-83', now(), $2)
+           returning id`,
+          [guideId, seedSourceId],
+        )
+      ).id;
+      await expect(
+        q("update guide_versions set status = 'published', published_at = now() where id = $1", [
+          directPublish,
+        ]),
+      ).rejects.toMatchObject(CHECK_VIOLATION);
+    });
+
     it("requires published_at for published versions and freezes published content", async () => {
       await expect(
         q(
@@ -1373,11 +1436,16 @@ describe("database integrity on real PostgreSQL 18", () => {
       const publishedId = (
         await q1<{ id: string }>(
           `insert into guide_versions
-             (guide_id, version_no, status, content_snapshot, content_hash, published_at, created_at, source_id)
-           values ($1, 2, 'published', '{"items":[]}'::jsonb, 'hash-2', now(), now(), $2) returning id`,
+             (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
+           values ($1, 2, 'draft', '{"items":[]}'::jsonb, 'hash-2', now(), $2) returning id`,
           [guideId, seedSourceId],
         )
       ).id;
+      await q("update guide_versions set status = 'in_review' where id = $1", [publishedId]);
+      await q(
+        "update guide_versions set status = 'published', published_at = now() where id = $1",
+        [publishedId],
+      );
 
       await expect(
         q(
@@ -1434,11 +1502,16 @@ describe("database integrity on real PostgreSQL 18", () => {
       const publishedId = (
         await q1<{ id: string }>(
           `insert into guide_versions
-             (guide_id, version_no, status, content_snapshot, content_hash, published_at, created_at, source_id)
-           values ($1, 81, 'published', '{}'::jsonb, 'hash-81', now(), now(), $2) returning id`,
+             (guide_id, version_no, status, content_snapshot, content_hash, created_at, source_id)
+           values ($1, 81, 'draft', '{"items":[]}'::jsonb, 'hash-81', now(), $2) returning id`,
           [guideId, seedSourceId],
         )
       ).id;
+      await q("update guide_versions set status = 'in_review' where id = $1", [publishedId]);
+      await q(
+        "update guide_versions set status = 'published', published_at = now() where id = $1",
+        [publishedId],
+      );
       await expect(
         q("update guide_versions set status = 'draft' where id = $1", [publishedId]),
       ).rejects.toMatchObject(CHECK_VIOLATION);

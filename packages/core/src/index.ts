@@ -21,3 +21,4 @@ export * from "./items/index.ts";
 export * from "./quests/index.ts";
 
 export * from "./dialogues/index.ts";
+export * from "./guides/index.ts";
