@@ -57,10 +57,10 @@
 
 - [x] T-301 — append-only ревизии для 13 сущностей: `source_id NOT NULL`, `ON DELETE RESTRICT`, partial unique `is_current`, `created_at`; все 13 таблиц покрыты DB integration audit (PR #36).
 - [x] T-302 — owner-only реестр и редактор заданий `/quests`, API `/api/quests*`, source-linked unconfirmed revisions, шаги, условия, награды, зависимости; миграция 0026 запрещает циклы активных `prerequisite`/`unlocks` на уровне PostgreSQL (PR #37).
-- [ ] T-303 — диалоговые деревья, варианты, последствия, рекомендации; recommendation допускается только при `verified_official`/`verified_multi` и наличии evidence в `claim_sources`.
-- [ ] T-304 — гайды и неизменяемые версии: `content_snapshot`, `content_hash`, `guide_version_items` на конкретных ревизиях, публикация и переключатель версий.
-- [ ] T-305 — immutability-тест: обновления контента/связей/условий не меняют опубликованные снимки; связанные гайды переходят в `needs_review`.
-- [ ] T-306+ — приватные страницы гайдов, поиск и связка прохождения с персонажами.
+- [x] T-303 — диалоговые деревья, варианты, последствия и evidence-gated рекомендации; PR #39 объединён в `main` (merge `0fec445441ef3d1c967173d9048af0b5de354cb3`), CI 11/11 success.
+- [x] T-304 — immutable guide versions, canonical snapshot/hash, pinned revision rows и publication guards; PR #40 объединён (merge `18cfa5fb4785734f1b580d176fd79a3d2545a611`), CI 11/11 success.
+- [x] T-305 — PostgreSQL 18 regression для изменений графа/условий/наград и исторических guide snapshots; PR #42 объединён (merge `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`), CI 11/11 success.
+- [ ] T-306 — приватные SSR-страницы гайдов, переключатель версий, freshness banner и поиск (in progress).
 
 **Выход:** сквозной сценарий «гайд → задание → шаг → диалог → последствие» работает и покрыт тестами; immutability-тест подтверждает неизменность старой версии после изменения контента (включая связи и условия).
 
