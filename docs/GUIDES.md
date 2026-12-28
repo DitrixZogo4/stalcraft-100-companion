@@ -65,3 +65,20 @@
 - T-304 adds lifecycle publication, canonical snapshot hashing/validation, exact snapshot-to-pinned-reference consistency via a deferred PostgreSQL trigger, owner-only API and PostgreSQL 18 regressions. It reuses the append-only `guide_version_items` trigger introduced in migration `0009`; the item-type/FK CHECK is not duplicated.
 - T-305 отдельно проверяет impact/needs-review поведение при последующем изменении зависимых условий, связей, последствий и кампаний.
 - T-306 добавляет пользовательские страницы гайдов, version selector, freshness banner и search/SEO в пределах приватного доступа.
+
+## T-306 — приватные страницы, версии, актуальность и поиск
+
+Все страницы `/guides` и `/guides/{slug}` выполняют серверную проверку owner session и
+отдают `noindex,nofollow`: каталог не является публичным SEO-ресурсом. Каталог показывает
+только гайды, у которых есть опубликованный снимок; черновики и `in_review` не раскрываются.
+
+Поиск ограничен 100 символами и выполняется по названию, slug и JSON-тексту последней
+доступной версии. Последняя версия со статусом `needs_review` остаётся доступной в каталоге
+и по умолчанию: предупреждение не должно скрывать неизменяемый снимок. При выборе более старой
+версии со статусом `outdated` показывается отдельное предупреждение. Версии `draft`,
+`in_review` и `archived` не входят в пользовательский переключатель.
+
+Рендеринг использует только `guide_versions.content_snapshot`; он не восстанавливает
+содержание из текущих revision tables и не меняет `content_hash`. В UI показываются
+сохранённые заголовки, описания и пункты; строки React экранируются обычным текстовым
+рендерингом, произвольный HTML не исполняется.
