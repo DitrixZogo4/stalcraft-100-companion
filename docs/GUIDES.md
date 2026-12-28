@@ -62,6 +62,6 @@
 ## Проверки и границы задач
 
 - P1–P7 и N1–N13 для `guide_version_items` уже реализованы в `packages/db/tests/integrity.test.ts`; T-304 не дублирует этот CHECK.
-- T-304 adds lifecycle publication, snapshot hashing/validation, exact reference consistency, PostgreSQL immutability for `guide_version_items`, owner-only API and regression tests on PostgreSQL 18.
+- T-304 adds lifecycle publication, canonical snapshot hashing/validation, exact snapshot-to-pinned-reference consistency via a deferred PostgreSQL trigger, owner-only API and PostgreSQL 18 regressions. It reuses the append-only `guide_version_items` trigger introduced in migration `0009`; the item-type/FK CHECK is not duplicated.
 - T-305 отдельно проверяет impact/needs-review поведение при последующем изменении зависимых условий, связей, последствий и кампаний.
 - T-306 добавляет пользовательские страницы гайдов, version selector, freshness banner и search/SEO в пределах приватного доступа.
