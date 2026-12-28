@@ -4,11 +4,11 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import {
-  SESSION_COOKIE_NAME,
   getGuideVersionSnapshot,
   listGuideVersions,
   type GuideVersionStatus,
 } from "@stalcraft/core";
+import { SESSION_COOKIE_NAME } from "@stalcraft/shared";
 import { getDb, validateOwnerSessionToken } from "@/lib/auth";
 import { isGuideSlug } from "@/lib/guides/api";
 
