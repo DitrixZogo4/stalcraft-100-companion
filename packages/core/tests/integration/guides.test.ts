@@ -8,6 +8,7 @@ import {
   createQuestRevision,
   getGuideVersionSnapshot,
   listGuideVersions,
+  listGuides,
   parseGuideCreateInput,
   parseGuideDraftVersionInput,
   publishGuideVersion,
@@ -313,6 +314,81 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
     expect(
       (await getGuideVersionSnapshot(client, guide.value.slug, 2))?.version.contentSnapshot,
     ).toEqual(snapshotV2);
+  });
+
+  it("searches only published snapshots and keeps needs_review guides visible", async () => {
+    const guide = await createGuide(client, {
+      slug: "t306-searchable-guide",
+      title: "Путь к забытому тайнику",
+      guideType: "walkthrough",
+      factionId: null,
+      sideScope: "stalker",
+    });
+    expect(guide.ok).toBe(true);
+    if (!guide.ok) return;
+
+    const snapshot = {
+      schemaVersion: 1,
+      title: "Путь к забытому тайнику",
+      summary: "Маршрут через старый мост.",
+      gameVersion: "1.0",
+      items: [
+        {
+          position: 0,
+          itemType: "note",
+          note: "Ключ находится у старого моста.",
+        },
+      ],
+    };
+    const draft = await createGuideDraftVersion(client, guide.value.id, {
+      sourceId,
+      gameVersionId: null,
+      changeEventId: null,
+      changeSummary: "T-306 search fixture",
+      contentSnapshot: snapshot,
+      items: [{ itemType: "note", note: "Ключ находится у старого моста." }],
+    });
+    expect(draft.ok).toBe(true);
+    if (!draft.ok) return;
+    expect(await submitGuideVersionForReview(client, guide.value.id, draft.value.id)).toMatchObject({
+      ok: true,
+      value: { status: "in_review" },
+    });
+    expect(await publishGuideVersion(client, guide.value.id, draft.value.id, null)).toMatchObject({
+      ok: true,
+      value: { status: "published" },
+    });
+
+    const byContent = await listGuides(client, "старого моста");
+    expect(byContent).toEqual([
+      expect.objectContaining({
+        id: guide.value.id,
+        slug: guide.value.slug,
+        latestPublishedVersionNo: 1,
+        latestVersionStatus: "published",
+      }),
+    ]);
+    expect(await listGuides(client, "not-present-in-guide")).toEqual([]);
+
+    await client.pool.query(
+      "update guide_versions set status = 'needs_review' where guide_id = $1",
+      [guide.value.id],
+    );
+    const staleMatches = await listGuides(client, "ключ находится");
+    expect(staleMatches).toEqual([
+      expect.objectContaining({
+        id: guide.value.id,
+        latestPublishedVersionNo: 1,
+        latestVersionStatus: "needs_review",
+      }),
+    ]);
+    expect(await getGuideVersionSnapshot(client, guide.value.slug)).toMatchObject({
+      version: {
+        versionNo: 1,
+        status: "needs_review",
+        contentSnapshot: snapshot,
+      },
+    });
   });
 
   it("rejects a bad source without creating a guide version", async () => {
