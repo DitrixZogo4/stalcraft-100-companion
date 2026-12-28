@@ -317,6 +317,18 @@ async function expandGuideDependencyRevisions(
       for (const row of questRevisionRows) {
         addDependency(row.id, claimsByQuestId.get(row.questId) ?? []);
       }
+
+      // Guides can pin a quest step without a separate quest item. A changed
+      // prerequisite still affects those snapshots, so include every historical
+      // step revision belonging to either endpoint quest.
+      const questStepRevisionRows = await tx
+        .select({ id: questStepRevisions.id, questId: questSteps.questId })
+        .from(questStepRevisions)
+        .innerJoin(questSteps, eq(questStepRevisions.questStepId, questSteps.id))
+        .where(inArray(questSteps.questId, questIds));
+      for (const row of questStepRevisionRows) {
+        addDependency(row.id, claimsByQuestId.get(row.questId) ?? []);
+      }
     }
   }
 
