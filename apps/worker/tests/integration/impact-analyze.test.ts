@@ -778,7 +778,12 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
     );
 
     type PinnedItem = {
-      readonly itemType: "quest" | "quest_step" | "dialogue_option" | "map_marker" | "reward_campaign";
+      readonly itemType:
+        | "quest"
+        | "quest_step"
+        | "dialogue_option"
+        | "map_marker"
+        | "reward_campaign";
       readonly revisionId: string;
     };
     const publishGuideSnapshot = async (
@@ -796,7 +801,14 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
              (guide_id, version_no, status, change_summary, content_snapshot, content_hash, created_at, source_id)
            values ($1, $2, 'draft', $3, $4::jsonb, $5, now(), $6)
            returning id`,
-          [guide.id, versionNo, `T-305 version ${versionNo}`, JSON.stringify(snapshot), hash, seedSourceId],
+          [
+            guide.id,
+            versionNo,
+            `T-305 version ${versionNo}`,
+            JSON.stringify(snapshot),
+            hash,
+            seedSourceId,
+          ],
         );
         versionId = version.rows[0]?.id ?? "";
         if (!versionId) throw new Error(`T-305 version ${versionNo} was not inserted.`);
@@ -891,10 +903,9 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
       status: string;
       content_snapshot: Record<string, unknown>;
       content_hash: string;
-    }>(
-      "select status, content_snapshot, content_hash from guide_versions where id = $1",
-      [versionV1.id],
-    );
+    }>("select status, content_snapshot, content_hash from guide_versions where id = $1", [
+      versionV1.id,
+    ]);
     expect(afterPatchOne).toEqual({
       status: "needs_review",
       content_snapshot: versionV1.snapshot,
