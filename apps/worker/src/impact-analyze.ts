@@ -333,10 +333,7 @@ async function expandGuideDependencyRevisions(
         stepId: stepConditions.stepId,
       })
       .from(stepConditionRevisions)
-      .innerJoin(
-        stepConditions,
-        eq(stepConditionRevisions.stepConditionId, stepConditions.id),
-      )
+      .innerJoin(stepConditions, eq(stepConditionRevisions.stepConditionId, stepConditions.id))
       .where(inArray(stepConditionRevisions.id, stepConditionIds));
     for (const row of conditionRows) {
       const linkedClaims = claimsByStepId.get(row.stepId) ?? new Set<string>();
