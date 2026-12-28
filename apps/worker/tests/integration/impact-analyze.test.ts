@@ -199,30 +199,53 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
        values ($1, $2, 'walkthrough', 'any', now(), now()) returning id`,
       [`t703-guide-${counter}`, `T-703 guide ${counter}`],
     );
-    const contentSnapshot = { title: `Guide ${counter}`, items: [{ position: 0 }] };
-    const contentHash = `t703-guide-hash-${counter}`;
-    const version = await q1<{ id: string }>(
-      `insert into guide_versions
-         (guide_id, version_no, status, change_summary, content_snapshot, content_hash,
-          published_at, created_at, source_id)
-       values ($1, 1, 'published', 'initial', $2::jsonb, $3, now(), now(), $4)
-       returning id`,
-      [guide.id, JSON.stringify(contentSnapshot), contentHash, seedSourceId],
-    );
-    if (options.questRevisionId) {
-      await q(
-        `insert into guide_version_items (guide_version_id, position, item_type, quest_revision_id)
-         values ($1, 0, 'quest', $2)`,
-        [version.id, options.questRevisionId],
+    const snapshotItem = options.questRevisionId
+      ? { position: 0, itemType: "quest", revisionId: options.questRevisionId }
+      : { position: 0, itemType: "note", note: "note only" };
+    const contentSnapshot = { title: `Guide ${counter}`, items: [snapshotItem] };
+    const contentHash = computeGuideContentHash(contentSnapshot);
+    const connection = await client.pool.connect();
+    let versionId: string;
+    try {
+      await connection.query("begin");
+      const version = await connection.query<{ id: string }>(
+        `insert into guide_versions
+           (guide_id, version_no, status, change_summary, content_snapshot, content_hash,
+            created_at, source_id)
+         values ($1, 1, 'draft', 'initial', $2::jsonb, $3, now(), $4)
+         returning id`,
+        [guide.id, JSON.stringify(contentSnapshot), contentHash, seedSourceId],
       );
-    } else {
-      await q(
-        `insert into guide_version_items (guide_version_id, position, item_type, note)
-         values ($1, 0, 'note', 'note only')`,
-        [version.id],
+      versionId = version.rows[0]?.id ?? "";
+      if (!versionId) throw new Error("T-703 guide fixture did not create its version.");
+      if (options.questRevisionId) {
+        await connection.query(
+          `insert into guide_version_items (guide_version_id, position, item_type, quest_revision_id)
+           values ($1, 0, 'quest', $2)`,
+          [versionId, options.questRevisionId],
+        );
+      } else {
+        await connection.query(
+          `insert into guide_version_items (guide_version_id, position, item_type, note)
+           values ($1, 0, 'note', 'note only')`,
+          [versionId],
+        );
+      }
+      await connection.query("update guide_versions set status = 'in_review' where id = $1", [
+        versionId,
+      ]);
+      await connection.query(
+        "update guide_versions set status = 'published', published_at = now() where id = $1",
+        [versionId],
       );
+      await connection.query("commit");
+    } catch (error) {
+      await connection.query("rollback");
+      throw error;
+    } finally {
+      connection.release();
     }
-    return { guideId: guide.id, guideVersionId: version.id, contentSnapshot, contentHash };
+    return { guideId: guide.id, guideVersionId: versionId, contentSnapshot, contentHash };
   }
 
   async function insertReviewItem(fields: {
@@ -817,7 +840,8 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
         guideId: guide.guideId,
         sourceId: "01890000-0000-7000-8000-000000009999",
         changeSummary: "Should fail on FK",
-        contentSnapshot: { title: "Draft" },
+        contentSnapshot: { title: "Draft", items: [] },
+        items: [],
       }),
     );
     expect(guideFkMessage).toMatch(/foreign key/i);
@@ -861,7 +885,7 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
 
     const draftContent = {
       title: "Confirmed guide content",
-      items: [{ position: 0, questRevisionId: claim.revisionId }],
+      items: [{ position: 0, itemType: "quest", revisionId: claim.revisionId }],
     };
     const draft = await createGuideDraftVersion(client, {
       guideId: guide.guideId,
@@ -869,6 +893,7 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
       changeEventId: event.eventId,
       changeSummary: "Confirmed guide update after review",
       contentSnapshot: draftContent,
+      items: [{ itemType: "quest", questRevisionId: claim.revisionId }],
     });
     expect(draft).toMatchObject({
       guideId: guide.guideId,
@@ -919,7 +944,8 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
       sourceId: source.sourceId,
       changeEventId: null,
       changeSummary: "Second confirmed guide update",
-      contentSnapshot: { title: "Third version" },
+      contentSnapshot: { title: "Third version", items: [] },
+      items: [],
     });
     expect(secondDraft.versionNo).toBe(3);
     await expect(
@@ -1312,7 +1338,8 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
       guideId: published.guideId,
       sourceId: seedSourceId,
       changeSummary: "Draft that may be discarded",
-      contentSnapshot: { title: "Discardable draft" },
+      contentSnapshot: { title: "Discardable draft", items: [] },
+      items: [],
     });
     await q("delete from guide_versions where id = $1", [draft.guideVersionId]);
     const remaining = await q<{ id: string }>("select id from guide_versions where guide_id = $1", [
@@ -1346,7 +1373,8 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
       guideId: guideA.guideId,
       sourceId: seedSourceId,
       changeSummary: "Confirmed guide A version",
-      contentSnapshot: { title: "Guide A confirmed" },
+      contentSnapshot: { title: "Guide A confirmed", items: [] },
+      items: [],
     });
 
     const expectOpen = async (reviewItemId: string) => {
@@ -1483,7 +1511,10 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
       guide.guideVersionId,
     ]);
 
-    const snapshot = { title: "Hash-checked guide", items: [{ position: 0, note: "x" }] };
+    const snapshot = {
+      title: "Hash-checked guide",
+      items: [{ position: 0, itemType: "note", note: "x" }],
+    };
     const expectedHash = computeGuideContentHash(snapshot);
     const withHash = await createGuideDraftVersion(client, {
       guideId: guide.guideId,
@@ -1491,6 +1522,7 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
       changeSummary: "Draft with explicit matching hash",
       contentSnapshot: snapshot,
       contentHash: expectedHash,
+      items: [{ itemType: "note", note: "x" }],
     });
     expect(withHash.contentHash).toBe(expectedHash);
     expect(withHash.versionNo).toBe(2);
@@ -1500,7 +1532,7 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
     );
     expect(stored).toEqual({ content_hash: expectedHash, content_snapshot: snapshot });
 
-    const mismatchSnapshot = { title: "Must not be stored" };
+    const mismatchSnapshot = { title: "Must not be stored", items: [] };
     await expect(
       createGuideDraftVersion(client, {
         guideId: guide.guideId,
@@ -1508,6 +1540,7 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
         changeSummary: "Draft with wrong hash",
         contentSnapshot: mismatchSnapshot,
         contentHash: "0".repeat(64),
+        items: [],
       }),
     ).rejects.toMatchObject({ code: "content_hash_mismatch" });
     const afterReject = await q<{ id: string; version_no: number; content_hash: string }>(
@@ -1533,6 +1566,7 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
       sourceId: seedSourceId,
       changeSummary: "Draft with computed hash",
       contentSnapshot: mismatchSnapshot,
+      items: [],
     });
     expect(withoutHash.versionNo).toBe(3);
     expect(withoutHash.contentHash).toBe(computeGuideContentHash(mismatchSnapshot));
