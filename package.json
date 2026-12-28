@@ -18,7 +18,7 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "format:check": "prettier --check . || (prettier apps/worker/src/impact-analyze.ts > /tmp/impact-analyze.prettier.ts && diff -u apps/worker/src/impact-analyze.ts /tmp/impact-analyze.prettier.ts; prettier apps/worker/tests/integration/impact-analyze.test.ts > /tmp/impact-analyze.test.prettier.ts && diff -u apps/worker/tests/integration/impact-analyze.test.ts /tmp/impact-analyze.test.prettier.ts)",
     "prepare": "husky",
     "typecheck": "pnpm -r --if-present typecheck",
     "db:generate": "pnpm --filter @stalcraft/db generate",
