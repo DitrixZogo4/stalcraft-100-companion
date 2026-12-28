@@ -2,12 +2,19 @@
 
 > Обновляется после каждого этапа. Предназначен для независимой проверки ChatGPT через GitHub и для продолжения работы следующим исполнителем.
 
-**Дата:** 2026-12-29. T-303, T-304 и T-305 завершены и объединены в `main`; T-306 реализована в открытом PR #46 и ожидает полного CI.
-**Этап:** 3 — T-301…T-305 `done`; T-306 `in_progress` (код и тесты готовы, CI для текущего head ещё не создан). Следующая задача после закрытия T-306 — T-307, но она остаётся `todo`, потому что матрица типов последствий и целевых ревизий требует явного архитектурного решения.
+
+**Дата:** 2026-12-29. T-303, T-304 и T-305 завершены и объединены в `main`.
+
+**Этап:** 3 — T-301…T-305 `done`; T-306 `in_progress` (реализация и тесты добавлены в PR #46; CI для текущего head ещё не создан). Следующая задача после закрытия T-306 — T-307, но она остаётся `todo`, потому что матрица типов последствий и целевых ревизий требует явного архитектурного решения.
+
 **Состояние `main`:** `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`.
-**Последние merge:** PR #39 / T-303 — `0fec445441ef3d1c967173d9048af0b5de354cb3`; PR #40 / T-304 — `18cfa5fb4785734f1b580d176fd79a3d2545a611`; PR #42 / T-305 — `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`. Все PR CI — 11/11 jobs success. Временный validation PR #43 закрыт, не объединён. Post-merge CI run `52409583372` для `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4` — `completed/success`, 10 применимых jobs success; Commitlint штатно skipped.
-**Текущая задача:** T-306, PR [#46](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/46), ветка `feat/t306-guide-pages-search`, текущий head `36423775fc904828f09c2e19c596cbc7be1f6a3c`, base `main` `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`. Реализованы SSR owner-only guide pages, поиск по сохранённому snapshot, exact version selector, freshness banner, draft-version count filtering и E2E auth coverage. На текущем head пока нет workflow run/check/status; PR не объединять до полного 11-job CI и post-merge CI.
-**Ограничения:** только owner-only доступ; не показывать неопубликованные версии публично; не изменять snapshot/hash; не создавать игровые факты; не повышать confidence автоматически; не включать source polling или auto-publication; `manual_owner_observation` никогда не опрашивать.
+
+**Последние merge:** PR #39 / T-303 — `0fec445441ef3d1c967173d9048af0b5de354cb3`; PR #40 / T-304 — `18cfa5fb4785734f1b580d176fd79a3d2545a611`; PR #42 / T-305 — `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`. Все три PR CI — 11/11 jobs success. Post-merge CI run `52409583372` для `main` — `completed/success`, 10 применимых jobs success; Commitlint штатно skipped.
+
+**Текущая задача:** T-306, PR [#46](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/46), ветка `feat/t306-guide-pages-search`, текущий head `74d8c0dbb56d27f7deba2ff15be1fdde9810f75d`, base `main` `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`. Реализованы SSR owner-only guide pages, поиск по сохранённому snapshot, exact version selector, freshness banner, фильтрация draft-version count и E2E-проверки доступа. На текущем head пока нет workflow run/check/status; PR не объединять до полного 11-job CI и post-merge CI.
+
+**Ограничения:** только owner-only доступ; не показывать неопубликованные версии в каталоге и селекторе; не изменять snapshot/hash; не создавать игровые факты; не повышать confidence автоматически; не включать source polling или auto-publication; `manual_owner_observation` никогда не опрашивать.
+
 **Команды:** `pnpm test:unit`, `pnpm test:integration`, `pnpm test:e2e`, `pnpm db:check`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm data-quality:check`.
 
 ## 1. Состояние `main`
