@@ -1053,10 +1053,9 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
       status: string;
       content_snapshot: Record<string, unknown>;
       content_hash: string;
-    }>(
-      "select status, content_snapshot, content_hash from guide_versions where id = $1",
-      [stepOnlyVersion.id],
-    );
+    }>("select status, content_snapshot, content_hash from guide_versions where id = $1", [
+      stepOnlyVersion.id,
+    ]);
     expect(stepOnlyAfterPatchTwo).toEqual({
       status: "needs_review",
       content_snapshot: stepOnlyVersion.snapshot,
@@ -1067,7 +1066,9 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
         where guide_id = $1 and change_event_id = $2`,
       [stepOnlyGuide.id, patchTwoEvent.eventId],
     );
-    expect(stepOnlyReviewItems).toEqual([{ change_event_id: patchTwoEvent.eventId, status: "open" }]);
+    expect(stepOnlyReviewItems).toEqual([
+      { change_event_id: patchTwoEvent.eventId, status: "open" },
+    ]);
 
     const snapshotV3 = buildSnapshot({
       title: "Game 1.2 guide",
