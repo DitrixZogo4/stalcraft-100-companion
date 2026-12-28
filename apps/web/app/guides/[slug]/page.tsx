@@ -65,7 +65,7 @@ export default async function GuideDetailPage({
 }: PageProps): Promise<JSX.Element> {
   const cookieStore = await cookies();
   const session = await validateOwnerSessionToken(cookieStore.get(SESSION_COOKIE_NAME)?.value);
-  if (!session) redirect("/login?next=%2Fguides");
+  if (!session) redirect("/login?next=" + encodeURIComponent("/guides/" + (await params).slug));
 
   const { slug } = await params;
   if (!isGuideSlug(slug)) notFound();
