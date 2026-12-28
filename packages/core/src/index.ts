@@ -19,3 +19,5 @@ export * from "./imports/index.ts";
 export * from "./items/index.ts";
 
 export * from "./quests/index.ts";
+
+export * from "./dialogues/index.ts";
