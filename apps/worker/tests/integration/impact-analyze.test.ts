@@ -939,13 +939,34 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
     });
     const versionV2 = await publishGuideSnapshot(2, snapshotV2, itemsV1);
 
+    // This second guide pins only a quest step. It is created after patch 1.1,
+    // so the step-condition/reward claims above cannot flag it. Patch 1.2 must
+    // find it through the changed quest-edge endpoint instead.
+    const stepOnlyGuide = await q1<{ id: string }>(
+      `insert into guides (slug, title, guide_type, side_scope, created_at, updated_at)
+       values ('t305-step-only-guide', 'T-305 step-only guide', 'walkthrough', 'any', now(), now())
+       returning id`,
+    );
+    const stepOnlySnapshot = {
+      title: "Game 1.1 step-only guide",
+      items: [{ position: 0, itemType: "quest_step", revisionId: stepRevisionV1.revisionId }],
+      questGraph: {
+        edgeRevisionId: edgeRevisionV1.revisionId,
+        stepConditionRevisionId: conditionRevisionV2.revisionId,
+        stepRewardRevisionId: rewardRevisionV2.revisionId,
+      },
+    };
+    const stepOnlyVersion = await publishGuideSnapshot(1, stepOnlySnapshot, [
+      { itemType: "quest_step", revisionId: stepRevisionV1.revisionId },
+    ]);
+
     // Patch 1.2 updates the quest dependency, coordinates, dialogue and event campaign.
     const patchTwoEvent = await createChangeEvent(patchTwoSource.sourceId);
     const patchTwoImpact = await analyze(patchTwoEvent, patchTwoSource.sourceId);
     expect(patchTwoImpact.stats).toMatchObject({
       linkedClaims: 4,
-      guidesFlagged: 1,
-      guideVersionsFlagged: 1,
+      guidesFlagged: 2,
+      guideVersionsFlagged: 2,
     });
 
     const edgeRevisionV2 = await createRevision(client, {
@@ -1027,6 +1048,26 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
         content_hash: versionV2.hash,
       },
     ]);
+
+    const stepOnlyAfterPatchTwo = await q1<{
+      status: string;
+      content_snapshot: Record<string, unknown>;
+      content_hash: string;
+    }>(
+      "select status, content_snapshot, content_hash from guide_versions where id = $1",
+      [stepOnlyVersion.id],
+    );
+    expect(stepOnlyAfterPatchTwo).toEqual({
+      status: "needs_review",
+      content_snapshot: stepOnlyVersion.snapshot,
+      content_hash: stepOnlyVersion.hash,
+    });
+    const stepOnlyReviewItems = await q<{ change_event_id: string; status: string }>(
+      `select change_event_id, status from review_items
+        where guide_id = $1 and change_event_id = $2`,
+      [stepOnlyGuide.id, patchTwoEvent.eventId],
+    );
+    expect(stepOnlyReviewItems).toEqual([{ change_event_id: patchTwoEvent.eventId, status: "open" }]);
 
     const snapshotV3 = buildSnapshot({
       title: "Game 1.2 guide",
