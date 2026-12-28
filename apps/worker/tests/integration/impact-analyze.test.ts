@@ -851,6 +851,7 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
         sourceId: source.sourceId,
         changeSummary: "Empty snapshot",
         contentSnapshot: {},
+        items: [],
       }),
     ).rejects.toMatchObject({ code: "empty_content" });
     const versions = await q<{ id: string; status: string; content_hash: string }>(
