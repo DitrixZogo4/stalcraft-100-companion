@@ -778,7 +778,8 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
     );
 
     type PinnedItem = {
-      readonly itemType: "quest" | "quest_step" | "dialogue_option" | "map_marker" | "reward_campaign";
+      readonly itemType:
+        "quest" | "quest_step" | "dialogue_option" | "map_marker" | "reward_campaign";
       readonly revisionId: string;
     };
     const publishGuideSnapshot = async (
