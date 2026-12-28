@@ -786,6 +786,7 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
       versionNo: number,
       snapshot: Record<string, unknown>,
       items: readonly PinnedItem[],
+      targetGuideId = guide.id,
     ): Promise<{ id: string; snapshot: Record<string, unknown>; hash: string }> => {
       const hash = computeGuideContentHash(snapshot);
       const connection = await client.pool.connect();
@@ -798,7 +799,7 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
            values ($1, $2, 'draft', $3, $4::jsonb, $5, now(), $6)
            returning id`,
           [
-            guide.id,
+            targetGuideId,
             versionNo,
             `T-305 version ${versionNo}`,
             JSON.stringify(snapshot),
@@ -956,9 +957,12 @@ describe("T-703 impact analysis, revisions and review workflow on PostgreSQL 18"
         stepRewardRevisionId: rewardRevisionV2.revisionId,
       },
     };
-    const stepOnlyVersion = await publishGuideSnapshot(1, stepOnlySnapshot, [
-      { itemType: "quest_step", revisionId: stepRevisionV1.revisionId },
-    ]);
+    const stepOnlyVersion = await publishGuideSnapshot(
+      1,
+      stepOnlySnapshot,
+      [{ itemType: "quest_step", revisionId: stepRevisionV1.revisionId }],
+      stepOnlyGuide.id,
+    );
 
     // Patch 1.2 updates the quest dependency, coordinates, dialogue and event campaign.
     const patchTwoEvent = await createChangeEvent(patchTwoSource.sourceId);
