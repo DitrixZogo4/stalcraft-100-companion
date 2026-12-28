@@ -16,13 +16,17 @@ import {
   itemRevisions,
   mapMarkerRevisions,
   questEdgeRevisions,
+  questEdges,
   questRevisions,
   questStepRevisions,
+  questSteps,
   reviewItems,
   rewardCampaignRevisions,
   sources,
   stepConditionRevisions,
+  stepConditions,
   stepRewardRevisions,
+  stepRewards,
 } from "@stalcraft/db/schema";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { fromDrizzle, type DrizzleTransactionLike, type PgBoss } from "pg-boss";
@@ -253,6 +257,149 @@ interface GuideDependencyRow {
   readonly mapMarkerRevisionId: string | null;
   readonly collectibleRevisionId: string | null;
   readonly rewardCampaignRevisionId: string | null;
+}
+
+interface GuideDependencyExpansion {
+  readonly revisionIds: ReadonlySet<string>;
+  readonly claimIdsByRevisionId: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+async function expandGuideDependencyRevisions(
+  tx: DbTransaction,
+  revisionIdsByType: ReadonlyMap<ImpactEntitySubjectType, ReadonlySet<string>>,
+  revisionToClaimIds: ReadonlyMap<string, readonly string[]>,
+): Promise<GuideDependencyExpansion> {
+  const revisionIds = new Set<string>();
+  const claimIdsByRevisionId = new Map<string, Set<string>>();
+
+  const addDependency = (revisionId: string, claimIds: Iterable<string>): void => {
+    revisionIds.add(revisionId);
+    const linkedClaims = claimIdsByRevisionId.get(revisionId) ?? new Set<string>();
+    for (const claimId of claimIds) linkedClaims.add(claimId);
+    claimIdsByRevisionId.set(revisionId, linkedClaims);
+  };
+
+  for (const ids of revisionIdsByType.values()) {
+    for (const revisionId of ids) {
+      addDependency(revisionId, revisionToClaimIds.get(revisionId) ?? []);
+    }
+  }
+
+  // A quest-edge revision changes the dependency graph between its two quests.
+  // Any historical quest revision in a guide snapshot can therefore depend on
+  // that edge, not only a direct claim revision for the edge itself.
+  const questEdgeIds = [...(revisionIdsByType.get("quest_edge") ?? [])];
+  if (questEdgeIds.length > 0) {
+    const edgeRows = await tx
+      .select({
+        revisionId: questEdgeRevisions.id,
+        fromQuestId: questEdges.fromQuestId,
+        toQuestId: questEdges.toQuestId,
+      })
+      .from(questEdgeRevisions)
+      .innerJoin(questEdges, eq(questEdgeRevisions.questEdgeId, questEdges.id))
+      .where(inArray(questEdgeRevisions.id, questEdgeIds));
+    const claimsByQuestId = new Map<string, Set<string>>();
+    for (const row of edgeRows) {
+      const claimIds = revisionToClaimIds.get(row.revisionId) ?? [];
+      for (const questId of [row.fromQuestId, row.toQuestId]) {
+        const linkedClaims = claimsByQuestId.get(questId) ?? new Set<string>();
+        for (const claimId of claimIds) linkedClaims.add(claimId);
+        claimsByQuestId.set(questId, linkedClaims);
+      }
+    }
+    const questIds = [...claimsByQuestId.keys()];
+    if (questIds.length > 0) {
+      const questRevisionRows = await tx
+        .select({ id: questRevisions.id, questId: questRevisions.questId })
+        .from(questRevisions)
+        .where(inArray(questRevisions.questId, questIds));
+      for (const row of questRevisionRows) {
+        addDependency(row.id, claimsByQuestId.get(row.questId) ?? []);
+      }
+    }
+  }
+
+  // Step conditions and rewards are nested inside a quest step. Guide snapshots
+  // may pin either that step revision or the containing quest revision, so both
+  // historical reference levels must be considered when those child records
+  // change.
+  const claimsByStepId = new Map<string, Set<string>>();
+  const stepConditionIds = [...(revisionIdsByType.get("step_condition") ?? [])];
+  if (stepConditionIds.length > 0) {
+    const conditionRows = await tx
+      .select({
+        revisionId: stepConditionRevisions.id,
+        stepId: stepConditions.stepId,
+      })
+      .from(stepConditionRevisions)
+      .innerJoin(
+        stepConditions,
+        eq(stepConditionRevisions.stepConditionId, stepConditions.id),
+      )
+      .where(inArray(stepConditionRevisions.id, stepConditionIds));
+    for (const row of conditionRows) {
+      const linkedClaims = claimsByStepId.get(row.stepId) ?? new Set<string>();
+      for (const claimId of revisionToClaimIds.get(row.revisionId) ?? []) {
+        linkedClaims.add(claimId);
+      }
+      claimsByStepId.set(row.stepId, linkedClaims);
+    }
+  }
+
+  const stepRewardIds = [...(revisionIdsByType.get("step_reward") ?? [])];
+  if (stepRewardIds.length > 0) {
+    const rewardRows = await tx
+      .select({
+        revisionId: stepRewardRevisions.id,
+        stepId: stepRewards.stepId,
+      })
+      .from(stepRewardRevisions)
+      .innerJoin(stepRewards, eq(stepRewardRevisions.stepRewardId, stepRewards.id))
+      .where(inArray(stepRewardRevisions.id, stepRewardIds));
+    for (const row of rewardRows) {
+      const linkedClaims = claimsByStepId.get(row.stepId) ?? new Set<string>();
+      for (const claimId of revisionToClaimIds.get(row.revisionId) ?? []) {
+        linkedClaims.add(claimId);
+      }
+      claimsByStepId.set(row.stepId, linkedClaims);
+    }
+  }
+
+  const stepIds = [...claimsByStepId.keys()];
+  if (stepIds.length > 0) {
+    const stepRows = await tx
+      .select({ id: questSteps.id, questId: questSteps.questId })
+      .from(questSteps)
+      .where(inArray(questSteps.id, stepIds));
+    const questIds = new Set<string>();
+    for (const row of stepRows) questIds.add(row.questId);
+
+    const [stepRevisionRows, questRevisionRows] = await Promise.all([
+      tx
+        .select({ id: questStepRevisions.id, questStepId: questStepRevisions.questStepId })
+        .from(questStepRevisions)
+        .where(inArray(questStepRevisions.questStepId, stepIds)),
+      tx
+        .select({ id: questRevisions.id, questId: questRevisions.questId })
+        .from(questRevisions)
+        .where(inArray(questRevisions.questId, [...questIds])),
+    ]);
+
+    for (const row of stepRevisionRows) {
+      addDependency(row.id, claimsByStepId.get(row.questStepId) ?? []);
+    }
+    for (const row of stepRows) {
+      const claimIds = claimsByStepId.get(row.id) ?? new Set<string>();
+      for (const questRevision of questRevisionRows) {
+        if (questRevision.questId === row.questId) {
+          addDependency(questRevision.id, claimIds);
+        }
+      }
+    }
+  }
+
+  return { revisionIds, claimIdsByRevisionId };
 }
 
 async function loadGuideDependencies(
@@ -503,12 +650,10 @@ export async function analyzeChangeEvent(
       .orderBy(claims.id);
 
     const revisionIdsByType = new Map<ImpactEntitySubjectType, Set<string>>();
-    const affectedRevisionIds = new Set<string>();
     for (const claim of linkedClaims as readonly ClaimRow[]) {
       for (const { field, subjectType } of CLAIM_REVISION_FIELDS) {
         const revisionId = claim[field];
         if (!revisionId) continue;
-        affectedRevisionIds.add(revisionId);
         const bucket = revisionIdsByType.get(subjectType) ?? new Set<string>();
         bucket.add(revisionId);
         revisionIdsByType.set(subjectType, bucket);
@@ -556,7 +701,12 @@ export async function analyzeChangeEvent(
       if (item.guideId) existingByGuide.set(item.guideId, item.id);
     }
 
-    const guideRows = await loadGuideDependencies(tx, [...affectedRevisionIds]);
+    const guideDependencies = await expandGuideDependencyRevisions(
+      tx,
+      revisionIdsByType,
+      revisionToClaimIds,
+    );
+    const guideRows = await loadGuideDependencies(tx, [...guideDependencies.revisionIds]);
     interface GuideAccumulator {
       readonly guideVersionIds: Set<string>;
       readonly matchedRevisionIds: Set<string>;
@@ -573,7 +723,7 @@ export async function analyzeChangeEvent(
         row.collectibleRevisionId,
         row.rewardCampaignRevisionId,
       ]) {
-        if (revisionId && affectedRevisionIds.has(revisionId)) {
+        if (revisionId && guideDependencies.revisionIds.has(revisionId)) {
           matched.add(revisionId);
         }
       }
@@ -586,7 +736,7 @@ export async function analyzeChangeEvent(
       acc.guideVersionIds.add(row.guideVersionId);
       for (const revisionId of matched) {
         acc.matchedRevisionIds.add(revisionId);
-        for (const claimId of revisionToClaimIds.get(revisionId) ?? []) {
+        for (const claimId of guideDependencies.claimIdsByRevisionId.get(revisionId) ?? []) {
           acc.claimIds.add(claimId);
         }
       }
