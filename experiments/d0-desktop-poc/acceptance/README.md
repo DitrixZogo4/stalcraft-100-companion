@@ -83,7 +83,10 @@ transaction lease. While the import runs, the driver sends `health` RPC every
 ## CI
 
 `.github/workflows/d0-acceptance.yml` runs all three comparisons on hosted
-`windows-latest`, runs the existing sidecar regression tests and production
-bundle guard, and uploads reports/logs/checksums as `d0-acceptance-artifacts`.
-Hosted Windows Server 2025 is not a clean Windows 11 VM/Sandbox; see
-`CLEAN_WINDOWS_VM_RUNBOOK.md`.
+`windows-latest`, runs the production bundle guard (proving the test-only import
+handler is excluded and the production RPC surface is unchanged), and uploads
+reports/logs/checksums as `d0-acceptance-artifacts`. The full D0a/D0b sidecar
+suite remains owned by the D0b workflow on PR #52; it is not duplicated here
+because its 400 ms timeout-concurrency case is sensitive to concurrent hosted
+runner load. Hosted Windows Server 2025 is not a clean Windows 11 VM/Sandbox;
+see `CLEAN_WINDOWS_VM_RUNBOOK.md`.

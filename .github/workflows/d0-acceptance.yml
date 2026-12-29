@@ -57,11 +57,9 @@ jobs:
           "fetched-node.exe bytes=$((Get-Item $node).Length) sha256=$((Get-FileHash $node -Algorithm SHA256).Hash.ToLower())" | Tee-Object -FilePath (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "logs\fetch-node.log") -Append
           exit 0
 
-      - name: "Check 2/7: sidecar regression tests and production bundle guard"
+      - name: "Check 2/7: production bundle guard (test-only import handler excluded)"
         shell: pwsh
         run: |
-          node --test --test-reporter=spec "sidecar/test" 2>&1 | Tee-Object -FilePath (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "logs\sidecar-tests.log")
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/stage-sidecar.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "logs\stage-sidecar.log")
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/check-prod-bundle.mjs --report (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "prod-bundle-report.json") 2>&1 | Tee-Object -FilePath (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "logs\prod-bundle-guard.log")
