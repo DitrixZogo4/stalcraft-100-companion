@@ -165,4 +165,15 @@ VALUES
   ('src-rev-2', 'poc-source', 2, 'sha256:0000000000000000000000000000000000000000000000000000000000000002', '2026-12-29T00:00:00.000Z');
 `,
   },
+  {
+    version: 2,
+    name: "app_meta",
+    sql: `
+CREATE TABLE app_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+INSERT INTO app_meta (key, value) VALUES ('schema_version', '2');
+`,
+  },
 ];

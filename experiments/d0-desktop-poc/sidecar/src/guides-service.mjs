@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { AppError } from "./errors.mjs";
-import { assertServiceSql } from "./sql-guard.mjs";
 import { computeContentHash } from "./content-hash.mjs";
 
 /**
@@ -12,16 +11,6 @@ import { computeContentHash } from "./content-hash.mjs";
 
 const DEFAULT_SOURCE_REVISION_ID = "src-rev-1";
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const ALLOWED_TEST_ACTOR_OPS = new Set([
-  "txBegin",
-  "txCommit",
-  "txRollback",
-  "execService",
-  "probeAuthorizer",
-  "testBusy",
-  "integrityCheck",
-  "getPragmas",
-]);
 
 function nowIso() {
   return new Date().toISOString();
@@ -372,144 +361,6 @@ export function createGuidesService(db) {
           versionCount: Number(row.version_count),
         })),
       };
-    },
-
-    /**
-     * Test-only: performs a valid draft insert plus a test_commit_probe row that
-     * makes the deferred commit check fail. The whole transaction must roll back.
-     */
-    async testCommitHookFailure() {
-      const slug = `hook-fail-${randomUUID().slice(0, 8)}`;
-      const snapshot = JSON.stringify({
-        items: [{ position: 0, itemType: "note", note: "commit hook probe" }],
-      });
-      const contentHash = computeContentHash(snapshot);
-      const now = nowIso();
-      await db.transaction(async (tx) => {
-        const guideId = randomUUID();
-        const versionId = randomUUID();
-        await tx.write(
-          "INSERT INTO guides (id, slug, title, created_at, archived_at) VALUES (?, ?, ?, ?, NULL)",
-          [guideId, slug, "Commit hook probe", now],
-        );
-        await tx.write(
-          "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, 1, 'draft', 'src-rev-1', NULL, ?, ?, NULL, NULL, ?)",
-          [versionId, guideId, snapshot, contentHash, now],
-        );
-        await tx.write(
-          "INSERT INTO guide_version_items (id, guide_version_id, position, item_type, source_revision_id, note) VALUES (?, ?, 0, 'note', NULL, ?)",
-          [randomUUID(), versionId, "commit hook probe"],
-        );
-        await tx.write("INSERT INTO test_commit_probe (id, value) VALUES (?, ?)", [
-          randomUUID(),
-          "FAIL_COMMIT_HOOK",
-        ]);
-        return { slug, guideId, versionId };
-      });
-      // Only reachable if the commit hook stopped working.
-      return { unexpectedSuccess: true, slug };
-    },
-
-    /**
-     * Test-only: holds an open write transaction for ms milliseconds while writing
-     * the test_tx_ledger row, then commits it.
-     * @param {unknown} params
-     */
-    async testHoldTransaction(params) {
-      const record =
-        params && typeof params === "object" ? /** @type {Record<string, unknown>} */ (params) : {};
-      const ms = Number(record.ms ?? 0);
-      if (!Number.isFinite(ms) || ms < 0 || ms > 30000)
-        throw new AppError("INVALID_INPUT", "ms must be a number between 0 and 30000", {
-          field: "ms",
-        });
-      const heldMs = Math.trunc(ms);
-      const id =
-        typeof record.id === "string" && record.id.length > 0 && record.id.length <= 100
-          ? record.id
-          : randomUUID();
-      const now = nowIso();
-      await db.transaction(async (tx) => {
-        await tx.write("INSERT INTO test_tx_ledger (id, value, created_at) VALUES (?, ?, ?)", [
-          id,
-          "hold",
-          now,
-        ]);
-        await new Promise((resolve) => setTimeout(resolve, heldMs));
-        await tx.write("UPDATE test_tx_ledger SET value = ? WHERE id = ?", ["committed", id]);
-      });
-      return { id, committed: true, heldMs };
-    },
-
-    /**
-     * Test-only: blocks the DB actor worker for ms milliseconds without blocking
-     * the main-thread event loop (health RPC and heartbeats must stay responsive).
-     * @param {unknown} params
-     */
-    async testBusyDb(params) {
-      const record =
-        params && typeof params === "object" ? /** @type {Record<string, unknown>} */ (params) : {};
-      const ms = Number(record.ms ?? 0);
-      return db.testBusy(ms);
-    },
-
-    /**
-     * Test-only: executes raw service-mode SQL through the same guard + actor
-     * layers, bypassing the guides service validation. Used by bypass tests.
-     * Still limited to a single SELECT/VALUES or INSERT/UPDATE/DELETE statement.
-     * @param {unknown} params
-     */
-    async testExecSql(params) {
-      if (!params || typeof params !== "object")
-        throw new AppError("INVALID_INPUT", "test.execSql requires { sql, params? }");
-      const record = /** @type {Record<string, unknown>} */ (params);
-      if (typeof record.sql !== "string")
-        throw new AppError("INVALID_INPUT", "test.execSql requires sql to be a string");
-      const analysis = assertServiceSql(record.sql);
-      const bound = record.params === undefined ? [] : record.params;
-      if (!Array.isArray(bound))
-        throw new AppError("INVALID_INPUT", "test.execSql params must be an array when present");
-      if (analysis.kind === "read") return db.read(record.sql, bound);
-      return db.write(record.sql, bound);
-    },
-
-    /** Test-only: PRAGMA integrity_check through the actor (internal mode). */
-    async testIntegrityCheck() {
-      return db.integrityCheck();
-    },
-
-    /** Test-only: raw db.exec in service mode, bypassing the JS guard, to exercise the authorizer. */
-    async testProbeAuthorizer(params) {
-      const record =
-        params && typeof params === "object" ? /** @type {Record<string, unknown>} */ (params) : {};
-      if (typeof record.sql !== "string")
-        throw new AppError("INVALID_INPUT", "test.probeAuthorizer requires sql to be a string");
-      try {
-        return await db.probeAuthorizer(record.sql);
-      } catch (error) {
-        throw error;
-      }
-    },
-
-    /** Test-only: returns the effective connection pragmas. */
-    async testPragmas() {
-      return db.getPragmas();
-    },
-
-    /**
-     * Test-only: sends one raw op straight to the DB actor protocol, bypassing
-     * DbClient's client-side handle/lease guard rails, so tests can verify the
-     * actor independently rejects stale/foreign lease tokens. Only allowlisted
-     * actor ops are accepted.
-     * @param {unknown} params
-     */
-    async testActorCall(params) {
-      if (!params || typeof params !== "object" || Array.isArray(params))
-        throw new AppError("INVALID_INPUT", "test.actorCall requires { op, ...payload }");
-      const { op, ...payload } = /** @type {Record<string, unknown>} */ (params);
-      if (typeof op !== "string" || !ALLOWED_TEST_ACTOR_OPS.has(op))
-        throw new AppError("INVALID_INPUT", `test.actorCall op not allowed: ${String(op)}`);
-      return db.actorCall(op, payload);
     },
   };
 }

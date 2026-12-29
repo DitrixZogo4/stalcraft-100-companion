@@ -1,0 +1,15 @@
+{
+  "version": "26.15.0",
+  "platform": "win-x64",
+  "downloadUrl": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-win-x64.zip",
+  "shasumsUrl": "https://nodejs.org/dist/v26.15.0/SHASUMS256.txt",
+  "shasumsFile": "SHASUMS256.txt (v26.15.0)",
+  "archiveName": "node-v26.15.0-win-x64.zip",
+  "archiveSha256": "879421a4c4fc4c77a55c8e12ac1e1dadb3c4d4a52292d89d86a853468ba97f53",
+  "archiveBytes": 41178511,
+  "officialShasumsMatch": true,
+  "nodeExePath": "src-tauri/resources/node/node.exe",
+  "nodeExeSha256": "0f5adbd4ce3862a1e2105a32f0eeef8343ce57292547ca2e41b2f82ffb86dc73",
+  "nodeExeBytes": 99943752,
+  "nodeVersionOutput": "v26.15.0"
+}

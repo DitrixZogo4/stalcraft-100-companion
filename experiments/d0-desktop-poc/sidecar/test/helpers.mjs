@@ -7,8 +7,10 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-/** Absolute path of the sidecar entrypoint under test. */
-export const SIDECAR_ENTRY = path.resolve(here, "..", "src", "index.mjs");
+/** Absolute path of the test sidecar entrypoint (adds test.* RPC handlers). */
+export const SIDECAR_ENTRY = path.resolve(here, "..", "src", "index.test.mjs");
+/** Absolute path of the production sidecar entrypoint (no test.* RPC handlers). */
+export const PRODUCTION_SIDECAR_ENTRY = path.resolve(here, "..", "src", "index.mjs");
 
 /**
  * Creates an isolated temp directory owned by the test (removed in cleanup()).
@@ -22,10 +24,27 @@ export function makeTempDir(prefix = "d0a-test-") {
  * Test harness for spawning the real sidecar process over JSONL stdio.
  */
 export class SidecarProcess {
-  /** @param {{ dbPath?: string, env?: Record<string, string>, args?: string[] }} [options] */
+  /**
+   * @param {{ dbPath?: string, env?: Record<string, string>, args?: string[], production?: boolean, storageDir?: string, entry?: string, cleanupDir?: string | null }} [options]
+   */
   constructor(options = {}) {
-    this.ownsDir = !options.dbPath;
-    this.dbPath = options.dbPath ?? path.join(makeTempDir(), "poc.sqlite");
+    this.ownsDir = !options.dbPath && !options.storageDir;
+    this.storageDir = options.storageDir ?? null;
+    this.dbPath = this.storageDir
+      ? null
+      : (options.dbPath ?? path.join(makeTempDir(), "poc.sqlite"));
+    this.cleanupDir =
+      options.cleanupDir !== undefined
+        ? options.cleanupDir
+        : this.storageDir
+          ? this.storageDir
+          : this.ownsDir
+            ? path.dirname(this.dbPath)
+            : null;
+    const entry = options.entry ?? (options.production ? PRODUCTION_SIDECAR_ENTRY : SIDECAR_ENTRY);
+    const spawnArgs = this.storageDir
+      ? [entry, "--storage", this.storageDir, ...(options.args ?? [])]
+      : [entry, "--db", this.dbPath, ...(options.args ?? [])];
     this.stderr = "";
     /** @type {any[]} */
     this.stdoutLines = [];
@@ -35,16 +54,17 @@ export class SidecarProcess {
     this.pending = new Map();
     this.exited = null;
     this.ready = null;
-    this.child = spawn(
-      process.execPath,
-      [SIDECAR_ENTRY, "--db", this.dbPath, ...(options.args ?? [])],
-      {
-        cwd: path.resolve(here, ".."),
-        env: { ...process.env, ...(options.env ?? {}) },
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
+    this.child = spawn(process.execPath, spawnArgs, {
+      cwd: path.resolve(here, ".."),
+      env: {
+        ...process.env,
+        // Keep the backup scheduler quiet unless a test opts in with its own value.
+        D0B_SCHEDULER_INITIAL_DELAY_MS: "60000",
+        ...(options.env ?? {}),
       },
-    );
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
     this.child.stdout.setEncoding("utf8");
     this.child.stderr.setEncoding("utf8");
     this.stderrPartial = "";
@@ -126,6 +146,11 @@ export class SidecarProcess {
   /** Writes a raw line (or raw bytes) to stdin without waiting for a response. */
   sendRaw(line) {
     this.child.stdin.write(line.endsWith("\n") ? line : `${line}\n`);
+  }
+
+  /** Writes raw bytes exactly as given (no LF appended). */
+  writeRaw(text) {
+    this.child.stdin.write(text);
   }
 
   /** Waits until a previously received stdout message matches predicate. */
@@ -227,9 +252,9 @@ export class SidecarProcess {
     } catch {
       // ignore
     }
-    // Remove only the isolated temp directory this test created.
+    // Remove only the isolated temp directory this test created/owns.
     try {
-      rmSync(path.dirname(this.dbPath), { recursive: true, force: true });
+      if (this.cleanupDir) rmSync(this.cleanupDir, { recursive: true, force: true });
     } catch {
       // Windows may still hold the WAL file briefly; temp dir is disposable either way
     }

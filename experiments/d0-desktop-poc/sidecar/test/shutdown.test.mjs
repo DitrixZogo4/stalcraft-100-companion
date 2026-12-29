@@ -35,10 +35,29 @@ test("graceful shutdown while idle: exit code 0, structured shutdown logs, stdou
     assert.ok(records.indexOf(begin) < records.indexOf(complete));
     assert.equal(
       sidecar.stdoutLines.length,
-      1,
-      "no requests were sent: stdout holds only the ready handshake",
+      2,
+      "stdout holds the ready handshake and the shutdown confirmation",
     );
     assert.equal(sidecar.stdoutLines[0].type, "ready");
+    const shutdown = sidecar.stdoutLines[1];
+    assert.equal(shutdown.type, "shutdown_complete");
+    assert.equal(shutdown.ok, true);
+    assert.equal(shutdown.reason, begin.reason);
+    assert.equal(shutdown.dbClosed, true);
+    assert.equal(shutdown.rolledBack, false);
+    assert.equal(shutdown.rollbackAttempted, false);
+    assert.equal(shutdown.rollbackSucceeded, false);
+    assert.equal(shutdown.checkpointed, true);
+    assert.equal(shutdown.drained, true);
+    assert.equal(shutdown.actorOk, true);
+    assert.equal(shutdown.closeError, null);
+    assert.equal(shutdown.rollbackError, null);
+    assert.equal(shutdown.checkpointError, null);
+    assert.deepEqual(shutdown.errors, []);
+    assert.equal(shutdown.checkpoint.busy, 0);
+    assert.equal(typeof shutdown.checkpoint.log, "number");
+    assert.equal(typeof shutdown.checkpoint.checkpointed, "number");
+    assert.equal(shutdown.checkpoint.checkpointed, shutdown.checkpoint.log);
     assert.equal(
       sidecar.stdoutLines.some((message) => message.nonJson !== undefined),
       false,
@@ -96,14 +115,27 @@ test("graceful shutdown drains an in-flight transaction: response arrives, trans
       sidecar.stdoutLines.some((message) => message.nonJson !== undefined),
       false,
     );
-    // The response arrived before the process exited; stdout has ready + that response.
+    // The response arrived before the process exited; stdout has ready + response + shutdown confirmation.
     assert.equal(sidecar.stdoutLines[0].type, "ready");
     assert.equal(sidecar.stdoutLines.filter((message) => message.id === response.id).length, 1);
+    const shutdownLine = sidecar.stdoutLines.find(
+      (message) => message.type === "shutdown_complete",
+    );
+    assert.ok(shutdownLine, "expected shutdown_complete confirmation on stdout");
+    assert.equal(shutdownLine.ok, true);
+    assert.equal(shutdownLine.dbClosed, true);
+    assert.equal(shutdownLine.drained, true);
+    assert.equal(shutdownLine.rolledBack, false);
+    assert.equal(shutdownLine.checkpointed, true);
 
     // Verify on disk that the drained transaction committed before the process exited.
     verifier = new SidecarProcess({ dbPath });
     const ready = await verifier.waitReady();
-    assert.deepEqual(ready.migrations, { applied: [1], newlyApplied: [] });
+    assert.deepEqual(ready.migrations, {
+      applied: [1, 2],
+      newlyApplied: [],
+      preMigrationBackup: null,
+    });
     const ledger = await verifier.call("test.execSql", {
       sql: "SELECT id, value FROM test_tx_ledger WHERE id = ?",
       params: ["grace-hold"],
