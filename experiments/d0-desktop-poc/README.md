@@ -342,24 +342,24 @@ Run: `node --test sidecar/test` from `experiments/d0-desktop-poc` (or
 `heartbeat.test.mjs` (1), `crash-restart.test.mjs` (1), `logging.test.mjs` (1),
 `shutdown.test.mjs` (2), `config-failure.test.mjs` (1).
 
-| #  | Bypass scenario                                                        | Tests                                                                                                                                           |
-| -- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1  | JS SQL guard (SQL text tricks)                                         | `guard.test.mjs` (all 7 tests)                                                                                                                  |
-| 2  | SQLite CHECK/UNIQUE/FK/append-only schema constraints                  | `sqlite-invariants.test.mjs` (version insert guard, immutability/no-delete, status machine, pinned items CHECK/UNIQUE/FK)                       |
-| 3  | `trusted_schema=OFF`: builtin-only triggers work, schema UDFs rejected | `authorizer.test.mjs` last test; `sqlite-invariants.test.mjs` vertical slice uses top-level `casefold()`                                        |
-| 4  | `OR REPLACE` / `recursive_triggers` bypass                             | `sqlite-invariants.test.mjs` "source_revisions is append-only…" (guard + raw `probeAuthorizer` OR REPLACE)                                      |
-| 5  | PII/secret logging                                                     | `logging.test.mjs`                                                                                                                              |
-| 6  | Crash-kill mid-transaction                                             | `crash-restart.test.mjs`                                                                                                                        |
-| 7  | Nested transaction lease / interleaving / stale handles                | `lease.test.mjs` (DbClient unit + RPC-level FIFO + raw actor token tests)                                                                       |
-| 8  | Bounded queue/backpressure, hard queued-byte cap, stdin pause/resume   | `limits-backpressure.test.mjs` (queue overflow + pause/resume) and `timeout-concurrency.test.mjs` (hard UTF-8 byte budget + burst admission)    |
-| 9  | Oversized request > 4 MiB                                              | `limits-backpressure.test.mjs` (plus malformed frames / invalid requests / timeout)                                                             |
-| 10 | Authorizer rejects PRAGMA/ATTACH/DROP/VACUUM in service mode           | `authorizer.test.mjs` (guard layer + engine layer via `test.probeAuthorizer`)                                                                   |
-| 11 | Integrity check after restart                                          | `crash-restart.test.mjs` (`PRAGMA integrity_check` = `ok`)                                                                                      |
-| 12 | Commit-hook failure                                                    | `commit-hook.test.mjs` (service + raw actor protocol token invalidation) + `sqlite-invariants.test.mjs` deferred cases + Rust real-sidecar test |
-| 13 | Guide snapshot refs mismatch / false content_hash via direct SQL       | `sqlite-invariants.test.mjs` deferred snapshot/pinned-items test + both `content_hash` tests (real SHA-256 fixtures)                            |
-| 14 | Heartbeat/health during busy actor                                     | `heartbeat.test.mjs`                                                                                                                            |
-| 15 | Graceful shutdown                                                      | `shutdown.test.mjs` (idle + drain in-flight transaction)                                                                                        |
-| 16 | Corrupt/unwritable DB config fails clearly                             | `config-failure.test.mjs` (directory path, corrupt file, parent-is-file, fresh DB afterwards)                                                   |
+| #   | Bypass scenario                                                        | Tests                                                                                                                                           |
+| --- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | JS SQL guard (SQL text tricks)                                         | `guard.test.mjs` (all 7 tests)                                                                                                                  |
+| 2   | SQLite CHECK/UNIQUE/FK/append-only schema constraints                  | `sqlite-invariants.test.mjs` (version insert guard, immutability/no-delete, status machine, pinned items CHECK/UNIQUE/FK)                       |
+| 3   | `trusted_schema=OFF`: builtin-only triggers work, schema UDFs rejected | `authorizer.test.mjs` last test; `sqlite-invariants.test.mjs` vertical slice uses top-level `casefold()`                                        |
+| 4   | `OR REPLACE` / `recursive_triggers` bypass                             | `sqlite-invariants.test.mjs` "source_revisions is append-only…" (guard + raw `probeAuthorizer` OR REPLACE)                                      |
+| 5   | PII/secret logging                                                     | `logging.test.mjs`                                                                                                                              |
+| 6   | Crash-kill mid-transaction                                             | `crash-restart.test.mjs`                                                                                                                        |
+| 7   | Nested transaction lease / interleaving / stale handles                | `lease.test.mjs` (DbClient unit + RPC-level FIFO + raw actor token tests)                                                                       |
+| 8   | Bounded queue/backpressure, hard queued-byte cap, stdin pause/resume   | `limits-backpressure.test.mjs` (queue overflow + pause/resume) and `timeout-concurrency.test.mjs` (hard UTF-8 byte budget + burst admission)    |
+| 9   | Oversized request > 4 MiB                                              | `limits-backpressure.test.mjs` (plus malformed frames / invalid requests / timeout)                                                             |
+| 10  | Authorizer rejects PRAGMA/ATTACH/DROP/VACUUM in service mode           | `authorizer.test.mjs` (guard layer + engine layer via `test.probeAuthorizer`)                                                                   |
+| 11  | Integrity check after restart                                          | `crash-restart.test.mjs` (`PRAGMA integrity_check` = `ok`)                                                                                      |
+| 12  | Commit-hook failure                                                    | `commit-hook.test.mjs` (service + raw actor protocol token invalidation) + `sqlite-invariants.test.mjs` deferred cases + Rust real-sidecar test |
+| 13  | Guide snapshot refs mismatch / false content_hash via direct SQL       | `sqlite-invariants.test.mjs` deferred snapshot/pinned-items test + both `content_hash` tests (real SHA-256 fixtures)                            |
+| 14  | Heartbeat/health during busy actor                                     | `heartbeat.test.mjs`                                                                                                                            |
+| 15  | Graceful shutdown                                                      | `shutdown.test.mjs` (idle + drain in-flight transaction)                                                                                        |
+| 16  | Corrupt/unwritable DB config fails clearly                             | `config-failure.test.mjs` (directory path, corrupt file, parent-is-file, fresh DB afterwards)                                                   |
 
 Rust tests: `cargo test --locked` in `src-tauri/` — 3 fake-sidecar supervisor
 tests (roundtrip/errors, crash + restart backoff, missing entry/node) and 1
