@@ -11,7 +11,7 @@
 
 **Последние merge:** PR #39 / T-303 — `0fec445441ef3d1c967173d9048af0b5de354cb3`; PR #40 / T-304 — `18cfa5fb4785734f1b580d176fd79a3d2545a611`; PR #42 / T-305 — `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`. Все три PR CI — 11/11 jobs success. Post-merge CI run `52409583372` для `main` — `completed/success`, 10 применимых jobs success; Commitlint штатно skipped.
 
-**Текущая задача:** T-306, PR [#46](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/46), ветка `feat/t306-guide-pages-search`, текущий head `74d8c0dbb56d27f7deba2ff15be1fdde9810f75d`, base `main` `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`. Реализованы SSR owner-only guide pages, поиск по сохранённому snapshot, exact version selector, freshness banner, фильтрация draft-version count и E2E-проверки доступа. На текущем head пока нет workflow run/check/status; PR не объединять до полного 11-job CI и post-merge CI.
+**Текущая задача:** T-306, PR [#46](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/46), ветка `feat/t306-guide-pages-search`, актуальные head и base сверять непосредственно в PR #46; SHA намеренно не дублируются в handoff, чтобы не оставлять устаревающие указатели. Реализованы SSR owner-only guide pages, поиск по сохранённому snapshot, exact version selector, freshness banner, фильтрация draft-version count и E2E-проверки доступа. На текущем head пока нет workflow run/check/status; PR не объединять до полного 11-job CI и post-merge CI.
 
 **Ограничения:** только owner-only доступ; не показывать неопубликованные версии в каталоге и селекторе; не изменять snapshot/hash; не создавать игровые факты; не повышать confidence автоматически; не включать source polling или auto-publication; `manual_owner_observation` никогда не опрашивать.
 
