@@ -170,7 +170,7 @@ jobs:
         shell: pwsh
         run: |
           $out = Join-Path $env:logDir "build-artifacts.txt"
-          $exe = "experiments/d0-desktop-poc/src-tauri/target/release/stalcraft-d0a-poc.exe"
+          $exe = "src-tauri/target/release/stalcraft-d0a-poc.exe"
           if (Test-Path $exe) {
             Get-Item $exe | Select-Object FullName, Length, LastWriteTime | Format-List | Out-File -FilePath $out
           } else {

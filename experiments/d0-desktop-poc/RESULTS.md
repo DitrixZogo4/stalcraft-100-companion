@@ -91,7 +91,55 @@ tests are executed on CI (`windows-latest`, MSVC).
 
 Workflow: `.github/workflows/d0a-desktop-poc.yml` (`D0a Desktop PoC`).
 
-CI_STATUS_PLACEHOLDER
+### Run `D0a Desktop PoC` #2 — pull_request, PR #51, run ID `52553271343`, head `cb5114d` — **success**
+
+| Job                                                           | Steps passed | Result  |
+| ------------------------------------------------------------- | ------------ | ------- |
+| Sidecar tests + frontend build (Node 26.15.0, windows-latest) | 15/15        | success |
+| Tauri Rust tests + Windows build (windows-latest)             | 19/19        | success |
+
+Evidence from the uploaded artifacts (downloaded 2026-12-29):
+
+- **`d0a-sidecar-logs`** (artifact id `18156484360`, 3,203 bytes):
+  - `versions.txt`: `v26.15.0`, `12.29.0`, `Microsoft Windows NT 10.0.26100.0`.
+  - `sidecar-tests.log`: `node --test --test-reporter=spec "sidecar/test"` →
+    `tests 32`, `pass 32`, `fail 0`, `cancelled 0`, `skipped 0`,
+    `duration_ms 4639.0859`.
+  - `frontend-build.log`: `tsc --noEmit && vite build` exit 0 — Vite 6.4.6,
+    32 modules transformed, `dist/index.html` 0.43 kB, `dist/assets/index-*.css`
+    4.91 kB, `dist/assets/index-*.js` 233.48 kB, built in 669 ms.
+  - `frontend-dist.txt`: `index.html` 426 B, css 4,912 B, js 233,483 B.
+- **`d0a-desktop-windows`** (artifact id `18159720178`, 2,789,970 bytes):
+  - `versions.txt`: `v26.15.0`, `12.29.0`, `rustc 1.101.0 (4fe83d837 2026-12-22)`,
+    `cargo 1.101.0 (6b5fa4792 2026-12-16)`.
+  - `rust-tests.log`: `cargo test --locked` → `tests/sidecar_tests.rs`:
+    `running 4 tests` … `test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s`
+    (test profile compile 2m 44s). Tests: `fake_sidecar_rpc_roundtrip_and_error_shapes`,
+    `fake_sidecar_missing_entry_and_missing_node_fail_cleanly`,
+    `fake_sidecar_crash_fails_pending_and_restarts_with_backoff`,
+    `real_sidecar_roundtrip_health_and_guides` — all `ok` (the real sidecar
+    test ran against `node` v26.15.0 on the runner, not skipped).
+  - `tauri-build.log`: `pnpm tauri build --no-bundle` →
+    `Finished release profile [optimized] target(s) in 3m 42s`;
+    `Built application at: …\experiments\d0-desktop-poc\src-tauri\target\release\stalcraft-d0a-poc.exe`.
+  - Built exe included in the artifact: `stalcraft-d0a-poc.exe`, 8,849,408 bytes.
+- **Push run** `D0a Desktop PoC` #1 — run ID `52553123982`, same head `cb5114d`,
+  event `push` — also **success** (both jobs: 15/15 and 19/19 steps).
+- **Repository `CI` run #429** — run ID `52553271352`, head `cb5114d`, PR #51 —
+  **success**, all 11 jobs: Unit tests (no database), Migrations check
+  (PostgreSQL 18), Typecheck and build, Integration tests (PostgreSQL 18),
+  Data-quality checks (PostgreSQL 18), Commitlint (PR commits), Prettier format
+  check, Docker Compose smoke test, ESLint, E2E tests (Playwright + PostgreSQL 18),
+  Performance smoke (PostgreSQL 18).
+
+Follow-up note: in run #2 the informational "Build artifacts" step printed
+`expected exe not found` because its relative path was checked from the
+experiment directory (the job-level `working-directory`), while the exe itself
+was built and uploaded correctly (confirmed inside `d0a-desktop-windows`). The
+follow-up commit fixes that inventory path to
+`src-tauri/target/release/stalcraft-d0a-poc.exe` and records these results; the
+workflow run for that commit re-verifies the inventory step (`build-artifacts.txt`
+in `d0a-desktop-windows` then lists the exe size).
 
 ## Notes and residual risks
 
