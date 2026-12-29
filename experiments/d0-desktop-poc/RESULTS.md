@@ -6,9 +6,11 @@ Starting HEAD of this follow-up: `b24913fb5cbbd833904b3e272a9e2d90e1ca160f`.
 Scope: only `experiments/d0-desktop-poc/**` (the dedicated workflow
 `.github/workflows/d0a-desktop-poc.yml` did not need changes in this follow-up).
 
-This file records results for the **final code HEAD** of the audit follow-up
-(the commit that carries the lease-token, timeout-accounting and content-hash
-fixes). There are no results from earlier heads in this file.
+The first audit-fix pass added lease tokens, timeout accounting and
+SHA-256 verification. A later independent follow-up added the hard
+`maxQueuedBytes` admission limit and two additional regression tests. Local
+results below are from the initial 45-test pass at `96fe10b`; the final 47-test
+suite and final code HEAD are verified separately below.
 
 ## Environment
 
@@ -21,7 +23,7 @@ fixes). There are no results from earlier heads in this file.
 | Rust (authoring host) | rustc/cargo 1.100.1, host target `x86_64-pc-windows-gnu`, **no C linker available** (no gcc/cl locally) |
 | CI build/test host    | GitHub Actions `windows-latest` (MSVC Rust stable + Node 26.15.0)                                       |
 
-## Local results (authoring host, final code)
+## Local results (authoring host, initial audit-fix pass `96fe10b`)
 
 ### Sidecar tests — `node --test sidecar/test`
 
@@ -35,6 +37,10 @@ fixes). There are no results from earlier heads in this file.
 ℹ todo 0
 ℹ duration_ms ~3887
 ```
+
+These local numbers are the first audit-fix pass only. The two hard
+`maxQueuedBytes` regression tests were added afterward; they are included in
+the final Windows CI result of 47/47 tests below.
 
 | Test file                            | Tests  | Result               |
 | ------------------------------------ | ------ | -------------------- |
@@ -141,13 +147,13 @@ Rust (no C linker for `x86_64-pc-windows-gnu`); `windows-latest` CI is the
 authoritative environment for `cargo test --locked` (4 tests) and
 `pnpm tauri build --no-bundle`.
 
-## CI results (`windows-latest`) — final verified HEAD
+## Initial CI results (`windows-latest`) — first audit-fix pass
 
-**Final code commit** (the commit carrying the lease-token, timeout-accounting
-and content-hash fixes): `96fe10b0e1f66370209e05d0b452fea397a5c0d1`.
-The commit on top of it only appends this RESULTS section (no code, test or
-workflow changes) and is re-verified by both workflows on the final HEAD; run
-IDs for that final HEAD are reported in the PR checks and the final report.
+**Initial audit-fix code commit:** `96fe10b0e1f66370209e05d0b452fea397a5c0d1`.
+These runs verified the three primary findings (lease tokens, timeout
+accounting, and content hashes). A later independent review found that
+`maxQueuedBytes` was declared but not enforced; the correction and final
+verification are recorded in the next section.
 
 ### D0a Desktop PoC workflow
 
@@ -204,16 +210,92 @@ measured; 0 filtered out; finished in 0.45s` — all four `ok`
   commits), Prettier format check, Docker Compose smoke test, ESLint, E2E
   tests (Playwright + PostgreSQL 18), Performance smoke (PostgreSQL 18).
 
-### PR #51 state after verification
+### PR #51 state after the initial audit-fix pass
 
-Open, Draft, unmerged. The final HEAD adds only this `RESULTS.md` update on top
-of the verified code commit `96fe10b0e1f66370209e05d0b452fea397a5c0d1`; both
-workflows re-run on the final HEAD and their results are recorded in the PR
-checks and the final report. Changed files: 52 — all inside
-`experiments/d0-desktop-poc/**` plus the dedicated
-`.github/workflows/d0a-desktop-poc.yml` from the initial PoC commit (this
-follow-up touched only `experiments/d0-desktop-poc/**`; the workflow is
-unchanged).
+At that stage PR #51 was Open, Draft and unmerged. The final state after the
+independent queued-byte follow-up is recorded below.
+
+## Final verification — hard queued-byte limit included
+
+**Final code HEAD:** `3dba2b0231319e7b7e57112cbe900cdd3e26353a`
+on `spike/d0a-tauri-sidecar-sqlite`, based on `main`
+`d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`.
+
+### Audit finding 4 — hard `maxQueuedBytes` enforcement
+
+The independent review found that `maxQueuedBytes` was defined and
+`queuedBytes` was tracked, but the router did not reject a request that would
+exceed the configured byte budget.
+
+The correction in `sidecar/src/rpc-router.mjs` now:
+- computes request size using UTF-8 byte length;
+- enforces the cumulative hard byte budget before reserving the request ID or
+  adding a waiting request to the FIFO queue;
+- rejects over-budget waiting requests with `OVERLOADED` and
+  `details.reason = "max_queued_bytes"`;
+- leaves immediate-start requests outside the waiting-queue budget;
+- preserves the independent `maxQueue` item limit and pause/resume thresholds.
+
+Two regression tests were added to `timeout-concurrency.test.mjs`:
+1. A queued request that individually fits but would exceed the remaining
+   cumulative byte budget is rejected; the rejected ID is reusable after
+   capacity is freed. An immediate-start request larger than the queue budget
+   is allowed because it never enters the waiting queue.
+2. Five UTF-8 JSONL frames sent in one input burst cannot grow the queued bytes
+   beyond the configured limit; excess requests receive `OVERLOADED`.
+
+The file now contains 9 tests in `timeout-concurrency.test.mjs` (7 prior tests
+plus 2 queue-budget tests).
+
+### Final D0a Windows workflow
+
+- **Run #34** — `pull_request`, PR #51, run ID `52567385957`, final code
+  HEAD `3dba2b0` — **completed / success**.
+- **Run #33** — `push` to `spike/d0a-tauri-sidecar-sqlite`, run ID
+  `52567378207`, same HEAD — **completed / success**.
+- Both jobs in each run succeeded:
+  - Sidecar tests + frontend build (Node 26.15.0, `windows-latest`) —
+    15/15 steps.
+  - Tauri Rust tests + Windows build (`windows-latest`) — 19/19 steps.
+
+Evidence downloaded from the final PR run #34:
+- `versions.txt`: Node `v26.15.0`, pnpm `12.29.0`, Windows Server
+  `10.0.26100.0`.
+- `sidecar-tests.log`: **47 tests, 47 pass, 0 fail**, duration
+  `5826.4427 ms`.
+- `rust-tests.log`: 4 tests, 4 passed, 0 failed, including the real sidecar
+  health/guides roundtrip.
+- `tauri-build.log`: `pnpm tauri build --no-bundle` completed successfully.
+- `build-artifacts.txt` and the downloaded artifact both contain
+  `stalcraft-d0a-poc.exe`, **8,849,408 bytes**.
+
+Final D0a artifacts (present and not expired at verification):
+- `d0a-sidecar-logs` — artifact id `18164232913`, 3,850 bytes.
+- `d0a-desktop-windows` — artifact id `18163623265`, 2,784,918 bytes.
+
+### Final repository CI
+
+**Run #444** — `pull_request`, PR #51, run ID `52567385893`, code HEAD
+`3dba2b0` — **completed / success, 11/11 jobs**:
+- Unit tests (no database)
+- Migrations check (PostgreSQL 18)
+- Typecheck and build
+- Integration tests (PostgreSQL 18)
+- Data-quality checks (PostgreSQL 18)
+- Commitlint (PR commits)
+- Prettier format check
+- Docker Compose smoke test
+- ESLint
+- E2E tests (Playwright + PostgreSQL 18)
+- Performance smoke (PostgreSQL 18)
+
+### PR #51 after the independent follow-up
+
+PR #51 remains **Open / Draft / Unmerged**. No force push or merge was
+performed. The branch contains 18 commits and 52 changed files; all changed
+paths remain within `experiments/d0-desktop-poc/**` and the dedicated
+`.github/workflows/d0a-desktop-poc.yml`. The `main` SHA is unchanged.
+ADR-0035 remains `proposed`; Gate B has not been granted.
 
 ## Residual notes and limitations
 
