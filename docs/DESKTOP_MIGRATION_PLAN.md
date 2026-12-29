@@ -180,9 +180,12 @@ auth переносится только как локальный owner bootstr
 
 ## Текущее состояние
 
-- main: d3922f51d262af8c3a24c662dcdf9e5b4a0758a4.
+- main: `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4` (не изменялся desktop-экспериментом).
 - Gate A: одобрен владельцем 2026-12-29; разрешён только изолированный D0 PoC.
-- Gate B: не выдан; ADR-0035 остаётся proposed.
+- Gate B: не выдан; ADR-0035 остаётся `proposed`.
 - PR #46: T-306, Draft, открыт и не объединён; его Next.js страницы не являются конечной desktop-реализацией.
-- PR #50: документационный Draft, открыт и не объединён. Актуальные проверки нужно оценивать только по текущему head PR; завершённые CI runs предыдущих коммитов не подтверждают последние изменения.
-- D0 implementation: разрешена, но ещё не начата. Продуктовый перенос не начат.
+- PR #50: документационный Draft, открыт и не объединён.
+- **D0a — реализован и проверен в PR #51** (`spike/d0a-tauri-sidecar-sqlite`, HEAD `18fe8a68458e65232516becba36e5cbe16957fdb`): sidecar — 47/47 тестов; Rust — 4/4; Windows Tauri build без bundle — успешен; PR workflow #56 и repository CI #456 — success (11/11). Артефакты проверены: `d0a-desktop-windows` (2 784 915 bytes) и `d0a-sidecar-logs` (3 848 bytes).
+- **D0a не является установщиком и не закрывает D0:** `bundle.active=false`, Node.js пока разрешается через `PATH`, test-only RPC методы остаются в PoC. NSIS `setup.exe`, bundled Node.js, clean Windows install, updater N→N+1, backup/restore и измерения D0b ещё не подтверждены.
+- **D0b — следующая часть этапа D0; реализация ещё не начата.** Для неё нужна отдельная ветка и отдельный Draft PR поверх проверенного D0a. Идентификатор этапа — именно `D0b`, не `T-307`: в `docs/TASKS.md` номер T-307 уже зарезервирован для матрицы `choice_consequence_revisions` (тип последствия ↔ целевая ревизия).
+- Продуктовый перенос в `apps/*` / `packages/*`, изменение схемы `main` и удаление legacy не начинались и до отдельного Gate B запрещены.
