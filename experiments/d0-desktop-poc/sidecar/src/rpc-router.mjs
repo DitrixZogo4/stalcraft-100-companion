@@ -212,13 +212,13 @@ export function createRpcRouter({
       );
       return;
     }
-    // A request is charged to the byte budget only when it must wait in the
-    // queue. A request that can start immediately consumes an in-flight slot,
-    // not queued capacity. Use subtraction to avoid overflowing an addition.
+    // A request that can start immediately consumes an in-flight slot and
+    // never enters the queue. For queued requests, enforce both the item count
+    // and the hard UTF-8 byte budget before reserving the id or storing params.
     const willQueue = pumping || inflight >= limits.maxInflight || queue.length > 0;
     if (
-      bytes > limits.maxQueuedBytes ||
-      (willQueue && queuedBytes > limits.maxQueuedBytes - bytes)
+      willQueue &&
+      (bytes > limits.maxQueuedBytes || queuedBytes > limits.maxQueuedBytes - bytes)
     ) {
       log("warn", "rpc_request_rejected", {
         id,
@@ -257,8 +257,13 @@ export function createRpcRouter({
       );
       return;
     }
+    const item = { id, method, params: params ?? {}, bytes };
+    if (!willQueue) {
+      start(item);
+      return;
+    }
     pendingIds.add(id);
-    queue.push({ id, method, params: params ?? {}, bytes });
+    queue.push(item);
     queuedBytes += bytes;
     updatePaused();
     pump();
