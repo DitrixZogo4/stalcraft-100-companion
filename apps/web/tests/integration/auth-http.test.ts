@@ -912,13 +912,12 @@ describe("private owner authentication over HTTP (Next.js 16 + PostgreSQL 18)", 
     expect(html).toContain('class="app-header"');
     expect(html).toContain("STALCRAFT 100% Companion");
     expect(html).toContain("Статус разработки");
-    expect(html).toContain(
-      "Базовая инфраструктура, источники и административное ревью утверждений уже работают",
-    );
-    expect(html).toContain("Этап 2 (источники, достоверность и импорт) завершён");
-    expect(html).toContain("В T-302 доступны первые приватные страницы заданий и цепочек");
+    expect(html).toContain("Этап 3: задания, диалоги и неизменяемые версии гайдов уже реализованы");
+    expect(html).toContain("Все опубликованные версии читаются из неизменяемого JSON snapshot");
+    expect(html).toContain("Опубликованные гайды");
     expect(html).toContain("В рамках T-206 проверена официальная база предметов EXBO");
     expect(html).toContain('href="/items"');
+    expect(html).toContain('href="/guides"');
     expect(html).not.toContain("Идёт этап 1");
     expect(html).toContain(OWNER_EMAIL);
     expect(html).toContain(OWNER_DISPLAY_NAME);

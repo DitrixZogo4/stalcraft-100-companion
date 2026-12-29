@@ -14,12 +14,26 @@ import {
   publishGuideVersion,
   submitGuideVersionForReview,
   verifyGuideVersionHash,
+  type GuideVersionItemInput,
 } from "../../src/index.ts";
 import { hashGuideContentSnapshot } from "../../src/guides/snapshot.ts";
 import { createTestClient, resetTestDatabase } from "../helpers.ts";
 
 let client: DbClient;
 let sourceId: string;
+
+function noteItem(note: string): GuideVersionItemInput {
+  return {
+    itemType: "note",
+    questRevisionId: null,
+    questStepRevisionId: null,
+    dialogueOptionRevisionId: null,
+    mapMarkerRevisionId: null,
+    collectibleRevisionId: null,
+    rewardCampaignRevisionId: null,
+    note,
+  };
+}
 
 beforeAll(async () => {
   client = await createTestClient();
@@ -346,14 +360,16 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
       changeEventId: null,
       changeSummary: "T-306 search fixture",
       contentSnapshot: snapshot,
-      items: [{ itemType: "note", note: "Ключ находится у старого моста." }],
+      items: [noteItem("Ключ находится у старого моста.")],
     });
     expect(draft.ok).toBe(true);
     if (!draft.ok) return;
-    expect(await submitGuideVersionForReview(client, guide.value.id, draft.value.id)).toMatchObject({
-      ok: true,
-      value: { status: "in_review" },
-    });
+    expect(await submitGuideVersionForReview(client, guide.value.id, draft.value.id)).toMatchObject(
+      {
+        ok: true,
+        value: { status: "in_review" },
+      },
+    );
     expect(await publishGuideVersion(client, guide.value.id, draft.value.id, null)).toMatchObject({
       ok: true,
       value: { status: "published" },
@@ -371,7 +387,7 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
         title: "Private draft only",
         items: [{ position: 0, itemType: "note", note: "secret draft phrase" }],
       },
-      items: [{ itemType: "note", note: "secret draft phrase" }],
+      items: [noteItem("secret draft phrase")],
     });
     expect(unpublished).toMatchObject({ ok: true, value: { versionNo: 2, status: "draft" } });
     expect(await listGuides(client, "secret draft phrase")).toEqual([]);
