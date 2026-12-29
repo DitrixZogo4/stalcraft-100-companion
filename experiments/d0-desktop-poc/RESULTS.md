@@ -321,6 +321,7 @@ is unchanged from the code HEAD `3dba2b0231319e7b7e57112cbe900cdd3e26353a`.
   - `d0a-desktop-windows` — artifact id `18164622292`, 2,784,916 bytes.
 
 Downloaded final-head artifacts independently confirm:
+
 - Node `v26.15.0`, pnpm `12.29.0`, Windows Server `10.0.26100.0`.
 - Sidecar tests: **47/47 pass**, 0 failures.
 - Rust tests: **4/4 pass**, including the real sidecar roundtrip.
