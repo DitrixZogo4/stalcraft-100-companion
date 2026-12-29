@@ -21,7 +21,7 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
   if (authError) return authError;
   const { slug, versionNo: rawVersionNo } = await context.params;
   if (!isGuideSlug(slug)) return sourcesErrorResponse(400, "invalid_guide_slug");
-  if (!/^[1-9]\\d{0,7}$/.test(rawVersionNo)) return sourcesErrorResponse(400, "invalid_version_no");
+  if (!/^[1-9]\d{0,7}$/.test(rawVersionNo)) return sourcesErrorResponse(400, "invalid_version_no");
   const body = await readJsonObjectBody(request);
   if (!body.ok) return body.response;
   if (!isCsrfValid(request, body.csrfToken)) return sourcesErrorResponse(403, "csrf");
