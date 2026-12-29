@@ -80,11 +80,31 @@ async function main() {
   if (!fs.existsSync(setupExePath)) throw new Error(`N+1 setup exe not found: ${setupExePath}`);
   const setupBytes = fs.readFileSync(setupExePath);
   const signature = fs.readFileSync(options.signature, "utf8").trim();
-  const tamperedSignature = signature.startsWith("A")
-    ? `B${signature.slice(1)}`
-    : `A${signature.slice(1)}`;
-  if (tamperedSignature === signature)
+  // Tauri wraps the minisign signature box as base64 in the .sig file. Tamper the
+  // actual cryptographic signature line inside the decoded box: changing only the
+  // "untrusted comment" bytes would leave the signature valid.
+  const tamperSignature = (sig) => {
+    let box = sig;
+    let encoded = false;
+    const decoded = Buffer.from(sig, "base64").toString("utf8");
+    if (decoded.includes("untrusted comment:")) {
+      box = decoded;
+      encoded = true;
+    }
+    const lines = box.split(/\r?\n/);
+    const targetIndex = lines.length >= 4 ? 1 : 0;
+    const line = lines[targetIndex] ?? "";
+    if (line.length < 8) throw new Error("unexpected signature format for tamper test");
+    const idx = Math.floor(line.length / 2);
+    const replacement = line[idx] === "A" ? "B" : "A";
+    lines[targetIndex] = `${line.slice(0, idx)}${replacement}${line.slice(idx + 1)}`;
+    const tampered = lines.join("\n");
+    return encoded ? Buffer.from(tampered, "utf8").toString("base64") : tampered;
+  };
+  const tamperedSignature = tamperSignature(signature);
+  if (tamperedSignature === signature) {
     throw new Error("failed to tamper signature for negative test");
+  }
 
   const manifestFor = (port, version, sig) => ({
     version,
