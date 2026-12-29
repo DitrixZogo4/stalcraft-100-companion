@@ -143,7 +143,77 @@ authoritative environment for `cargo test --locked` (4 tests) and
 
 ## CI results (`windows-latest`) — final verified HEAD
 
-FINAL_CI_PLACEHOLDER
+**Final code commit** (the commit carrying the lease-token, timeout-accounting
+and content-hash fixes): `96fe10b0e1f66370209e05d0b452fea397a5c0d1`.
+The commit on top of it only appends this RESULTS section (no code, test or
+workflow changes) and is re-verified by both workflows on the final HEAD; run
+IDs for that final HEAD are reported in the PR checks and the final report.
+
+### D0a Desktop PoC workflow
+
+- **Run #6** — `pull_request`, PR #51, run ID `52562430853`, head `96fe10b` —
+  **completed / success**:
+
+  | Job                                                           | Steps passed | Result  |
+  | ------------------------------------------------------------- | ------------ | ------- |
+  | Sidecar tests + frontend build (Node 26.15.0, windows-latest) | 15/15        | success |
+  | Tauri Rust tests + Windows build (windows-latest)             | 19/19        | success |
+
+- **Run #5** — `push` to `spike/d0a-tauri-sidecar-sqlite`, run ID `52562421887`,
+  same head `96fe10b` — **completed / success** (both jobs: 15/15 and 19/19
+  steps).
+- Artifacts (present, not expired at the time of verification):
+  - `d0a-sidecar-logs` — artifact id `18161827125`, 3,764 bytes.
+  - `d0a-desktop-windows` — artifact id `18162031947`, 2,784,915 bytes
+    (includes `stalcraft-d0a-poc.exe`).
+
+Evidence from the uploaded logs of run #6:
+
+- `d0a-sidecar-logs/versions.txt`: `v26.15.0`, `12.29.0`,
+  `Microsoft Windows NT 10.0.26100.0`.
+- `d0a-sidecar-logs/sidecar-tests.log`: `tests 45`, `pass 45`, `fail 0`,
+  `cancelled 0`, `skipped 0`, `duration_ms 5204.3289` (includes the new
+  `lease`, `timeout-concurrency` and `content_hash` regressions).
+- `d0a-sidecar-logs/frontend-build.log`: `tsc --noEmit && vite build` exit 0 —
+  Vite 6.4.6, `dist/index.html` 0.43 kB, css 4.91 kB, js 233.48 kB, built in
+  583 ms.
+- `d0a-desktop-windows/.../d0a-desktop-logs/versions.txt`: `v26.15.0`,
+  `12.29.0`, `rustc 1.101.0 (4fe83d837 2026-12-22)`,
+  `cargo 1.101.0 (6b5fa4792 2026-12-16)`.
+- `rust-tests.log`: `cargo test --locked` → `tests/sidecar_tests.rs`:
+  `running 4 tests` … `test result: ok. 4 passed; 0 failed; 0 ignored; 0
+measured; 0 filtered out; finished in 0.45s` — all four `ok`
+  (`fake_sidecar_rpc_roundtrip_and_error_shapes`,
+  `fake_sidecar_missing_entry_and_missing_node_fail_cleanly`,
+  `real_sidecar_roundtrip_health_and_guides`,
+  `fake_sidecar_crash_fails_pending_and_restarts_with_backoff`); test profile
+  compiled/finished in 30.47 s.
+- `tauri-build.log`: `pnpm tauri build --no-bundle` → `Finished release profile
+[optimized] target(s) in 58.97s`; `Built application at:
+…\experiments\d0-desktop-poc\src-tauri\target\release\stalcraft-d0a-poc.exe`.
+- `build-artifacts.txt` (inventory step): lists `stalcraft-d0a-poc.exe`,
+  `Length : 8849408`; the artifact zip contains
+  `stalcraft-d0a-poc.exe` (8,849,408 bytes).
+
+### Repository CI workflow (`CI`)
+
+- **Run #431** — `pull_request`, PR #51, run ID `52562430900`, head `96fe10b` —
+  **completed / success**, all 11 jobs **success**: Unit tests (no database),
+  Migrations check (PostgreSQL 18), Typecheck and build, Integration tests
+  (PostgreSQL 18), Data-quality checks (PostgreSQL 18), Commitlint (PR
+  commits), Prettier format check, Docker Compose smoke test, ESLint, E2E
+  tests (Playwright + PostgreSQL 18), Performance smoke (PostgreSQL 18).
+
+### PR #51 state after verification
+
+Open, Draft, unmerged. The final HEAD adds only this `RESULTS.md` update on top
+of the verified code commit `96fe10b0e1f66370209e05d0b452fea397a5c0d1`; both
+workflows re-run on the final HEAD and their results are recorded in the PR
+checks and the final report. Changed files: 52 — all inside
+`experiments/d0-desktop-poc/**` plus the dedicated
+`.github/workflows/d0a-desktop-poc.yml` from the initial PoC commit (this
+follow-up touched only `experiments/d0-desktop-poc/**`; the workflow is
+unchanged).
 
 ## Residual notes and limitations
 
