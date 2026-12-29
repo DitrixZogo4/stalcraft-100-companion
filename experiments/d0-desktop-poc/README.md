@@ -164,9 +164,12 @@ One UTF-8 JSON object per line; diagnostics never go to stdout.
 - **Request**: `{"id": <string|number>, "method": "<name>", "params": {...}}`
 - **Success**: `{"id":..., "ok":true, "result": ...}`
 - **Error**: `{"id":..., "ok":false, "error":{"code":"...","message":"...","details":{...}}}`
-- **Limits**: request line and response ≤ 4 MiB; FIFO queue up to 256 requests,
-  8 MiB queued bytes; up to 64 started handlers (`maxInflight`); stdin
-  (readline) paused at 1 MiB queued and resumed at 256 KiB; per-request
+- **Limits**: request line and response ≤ 4 MiB; FIFO queue up to 256 pending
+  requests (`maxQueue`) and a hard 8 MiB UTF-8 queued-byte budget
+  (`maxQueuedBytes`); a request that would exceed either queue cap is rejected
+  with `OVERLOADED` before it is queued or started. Stdin (readline) is paused
+  at 1 MiB queued bytes and resumed at 256 KiB; up to 64 started handlers
+  (`maxInflight`); per-request
   **response deadline** defaults to 10 s and can be lowered with
   `D0A_RPC_TIMEOUT_MS` (50..60000, exposed as `rpcTimeoutMs` in the ready
   handshake). Unknown methods → `METHOD_NOT_FOUND`; malformed frames →
@@ -332,10 +335,10 @@ clean exit, then kills. Tauri commands: `rpc(method, params)` (runs on
 ## Tests and the 16 bypass scenarios
 
 Run: `node --test sidecar/test` from `experiments/d0-desktop-poc` (or
-`pnpm sidecar:test`). Files (12, 45 tests): `guard.test.mjs` (7),
+`pnpm sidecar:test`). Files (12, 47 tests): `guard.test.mjs` (7),
 `sqlite-invariants.test.mjs` (10), `authorizer.test.mjs` (4),
 `commit-hook.test.mjs` (2), `lease.test.mjs` (5),
-`timeout-concurrency.test.mjs` (7), `limits-backpressure.test.mjs` (4),
+`timeout-concurrency.test.mjs` (9), `limits-backpressure.test.mjs` (4),
 `heartbeat.test.mjs` (1), `crash-restart.test.mjs` (1), `logging.test.mjs` (1),
 `shutdown.test.mjs` (2), `config-failure.test.mjs` (1).
 
@@ -348,7 +351,7 @@ Run: `node --test sidecar/test` from `experiments/d0-desktop-poc` (or
 | 5   | PII/secret logging                                                     | `logging.test.mjs`                                                                                                                              |
 | 6   | Crash-kill mid-transaction                                             | `crash-restart.test.mjs`                                                                                                                        |
 | 7   | Nested transaction lease / interleaving / stale handles                | `lease.test.mjs` (DbClient unit + RPC-level FIFO + raw actor token tests)                                                                       |
-| 8   | Bounded queue/backpressure, stdin pause/resume                         | `limits-backpressure.test.mjs` (queue overflow process test + router unit pause/resume)                                                         |
+| 8   | Bounded queue/backpressure, hard queued-byte cap, stdin pause/resume   | `limits-backpressure.test.mjs` (queue overflow + pause/resume) and `timeout-concurrency.test.mjs` (hard UTF-8 byte budget + burst admission)     |
 | 9   | Oversized request > 4 MiB                                              | `limits-backpressure.test.mjs` (plus malformed frames / invalid requests / timeout)                                                             |
 | 10  | Authorizer rejects PRAGMA/ATTACH/DROP/VACUUM in service mode           | `authorizer.test.mjs` (guard layer + engine layer via `test.probeAuthorizer`)                                                                   |
 | 11  | Integrity check after restart                                          | `crash-restart.test.mjs` (`PRAGMA integrity_check` = `ok`)                                                                                      |
@@ -368,6 +371,7 @@ real sidecar roundtrip test (skipped only if the sidecar entry is absent).
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1. Stale transaction handle could enter a later transaction | `lease.test.mjs`: "stale tx handle is closed after its transaction…" (save `tx1`, finish, use inside `tx2` → `DB_LEASE_EXPIRED`, tx2 data unchanged, tx2 commits; rollback also closes the handle); "DB actor rejects stale and foreign lease tokens directly on its protocol" (raw `txBegin` tokens A/B/C/D: no read/write/commit/rollback with stale/foreign/bogus/missing tokens, `DB_LEASE_EXPIRED`, `DB_LEASE_HELD`, `NESTED_TRANSACTION_LEASE`, rollback invalidation, rows intact); "parallel RPC FIFO with a failing transaction and stale token rejection through test.actorCall" (process-level FIFO + rollback + stale token via actor protocol)                                                                                                                                                                                                        |
 | 2. Timeout released capacity while work continued           | `timeout-concurrency.test.mjs`: `maxInflight=1` never-settling handler blocks the next request until real settlement; `maxInflight=2` + 20 queued requests after timeouts never exceed real concurrency 2 and preserve FIFO; queue overflow → `OVERLOADED` and overloaded requests never start; late completion releases the slot exactly once and a delayed write executes/commits once (no automatic retry, no second response); graceful router `stop()`/`drain()` waits for timed-out handlers; duplicate id rejected while handler still active; process-level chain `timeout → late write commits → slot released → next transaction succeeds` (sidecar with `D0A_RPC_TIMEOUT_MS=400`); updated `limits-backpressure.test.mjs` asserts timed-out handler keeps slot/id (`inflight=1`, `activeIds=1`, `running=1`, `timedOutPending=1`) and `cancelled:false` |
+| 4. `maxQueuedBytes` declared but not enforced                | `timeout-concurrency.test.mjs`: hard UTF-8 byte admission cap when a request would exceed remaining queued bytes; burst test sends multiple JSONL frames in one write and verifies queuedBytes stays within budget, excess requests get `OVERLOADED` and rejected IDs are reusable |
 | 3. `content_hash` not verified against the snapshot         | `sqlite-invariants.test.mjs`: "content_hash deferred check: real SHA-256 passes, malformed and wrong-snapshot digests are rejected even for drafts" (`sha256:x`, other-snapshot digest, uppercase hex, missing prefix, empty → `CONSTRAINT_VIOLATION` / `guide_version_content_hash_match` / `deferred:true` / `pgCode:23514`, rollback; real digest passes draft→in_review→published); "content_hash check blocks direct-SQL in_review/publish transactions and rolls them back fully" (raw actor transaction with false digest cannot move to `in_review`; publish + outdated switch roll back atomically; token stale; `PRAGMA integrity_check` = `ok`; next correct operation succeeds); service identity test in vertical slice; `commit-hook.test.mjs` raw actor chain                                                                                       |
 
 ## CI (`.github/workflows/d0a-desktop-poc.yml`)
