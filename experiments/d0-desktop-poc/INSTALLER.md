@@ -123,15 +123,22 @@ Updater behaviour (`StalcraftCompanion.exe --headless update <manifest-url>`):
    `{ok:true, updated:false, reason:"no_update_or_downgrade_rejected"}`.
 2. For an offered update: `backups.create {kind:"pre-update"}` through the
    running sidecar, then a fail-closed sidecar shutdown before the installer is
-   launched. The updater requires `manager.shutdown_confirmed()==true` and a
-   fully valid `shutdown_complete` ack: `ok`, `dbClosed`, `checkpointed`,
-   `drained`, `rollbackAttempted=false` or `rollbackSucceeded=true`, no
-   `closeError`/`rollbackError`/`checkpointError`, empty `errors`. Only then it
-   prints `{ok:true, updated:true, stage:"installing", preUpdateBackup,
-sidecarShutdown}` and calls `download_and_install`. Any other ack (or
+   launched. The updater requires `manager.shutdown_confirmed()==true` and the
+   complete mandatory `shutdown_complete` schema: exact `true` for `ok`,
+   `dbClosed`, `checkpointed`, `drained`, `actorOk`; mandatory booleans
+   `rollbackAttempted`, `rollbackSucceeded`, `rolledBack` which must all be
+   `false` or all `true`; mandatory `closeError`, `rollbackError`,
+   `checkpointError` present and `null`; mandatory strictly empty `errors`
+   array; mandatory `checkpoint` object with `busy == 0` and
+   `checkpointed == log` (unsigned integers). Missing, wrong-type, contradictory
+   or error-carrying ACKs are rejected. Only a fully valid ACK prints
+   `{ok:true, updated:true, stage:"installing", preUpdateBackup,
+sidecarShutdown}` and calls `download_and_install`. Any other ACK (or
    missing/unsuccessful shutdown) returns `PRE_UPDATE_SHUTDOWN_FAILED` without
    calling `download_and_install`, launching NSIS, or changing the installed
-   version; the database and pre-update backup remain intact.
+   version; the database and pre-update backup remain intact. The Rust suite
+   exercises 48 invalid ACK cases plus no-ACK through this real control path,
+   all with zero install-closure calls.
 3. Signature verification uses the compiled public key; a tampered signature
    returns `UPDATE_INSTALL_FAILED` (`The signature verification failed`) and
    leaves N installed with data intact (CI also creates a post-rejection
@@ -163,7 +170,7 @@ contents: read`. One `windows-latest` job performs the 17 check groups:
 2. sidecar tests (65, including fail-closed shutdown + DB actor fault tests);
 3. IPC/shutdown regression tests (inside sidecar + Rust tests);
 4. frontend typecheck/build (`tsc --noEmit && vite build`);
-5. Rust tests (`cargo test --locked`, 13 tests, including negative ack and updater control-path fail-closed tests);
+5. Rust tests (`cargo test --locked`, 13 tests, including 48 invalid strict-schema ACK cases, real production-bundle schema check and updater control-path fail-closed cases);
 6. NSIS build (`pnpm tauri build`, real bundle, setup.exe + updater `.sig`);
 7. setup.exe presence/collection (`scripts/collect-bundle.mjs`);
 8. bundled Node presence inside installed layout + installed sidecar guard;

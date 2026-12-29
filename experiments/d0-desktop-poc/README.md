@@ -34,11 +34,17 @@ JSONL stdio RPC), persistent user storage under
   `closed/rollbackAttempted/rollbackSucceeded/checkpointed/closeError/ok` plus
   per-stage errors). Node emits `shutdown_complete.ok=true` only when drained,
   rollback (if attempted), checkpoint, close and actor checks all succeeded;
-  partial success exits non-zero. Rust strictly validates `ok`, `dbClosed`,
-  `checkpointed`, `drained`, rollback consistency and absence of errors before
-  setting `shutdown_confirmed`; invalid/incomplete acks are kept for
-  diagnostics, logged as `sidecar_shutdown_rejected` (never success), stop the
-  wait immediately and leave state `shutdown_failed`. New RPCs are rejected
+  partial success exits non-zero. Rust enforces the complete mandatory ACK
+  schema before setting `shutdown_confirmed`: exact `true` for `ok`, `dbClosed`,
+  `checkpointed`, `drained` and `actorOk`; mandatory booleans
+  `rollbackAttempted`, `rollbackSucceeded`, `rolledBack` that must be all
+  `false` or all `true`; mandatory `closeError`/`rollbackError`/
+  `checkpointError` present and exactly `null`; mandatory strictly empty
+  `errors` array; and mandatory `checkpoint` object with `busy == 0`,
+  `checkpointed == log`, both unsigned integers. Missing fields are never
+  skipped as optional. Invalid/incomplete acks are kept for diagnostics, logged
+  as `sidecar_shutdown_rejected` (never success), stop the wait immediately and
+  leave state `shutdown_failed`. New RPCs are rejected
   while shutting down; stdin is closed after active writers release it; kill
   happens only on grace expiry or after an explicit rejection.
 - **Hardened IPC** — 4 MiB UTF-8 limit per JSONL line excluding LF, checked by
@@ -67,11 +73,13 @@ JSONL stdio RPC), persistent user storage under
   verification; real N=0.1.0 → N+1=0.2.0 update verified in CI with an
   ephemeral test key: tampered signature rejected, downgrade rejected,
   pre-update backup created. Before `download_and_install` the updater requires
-  `manager.shutdown_confirmed()` and a fully valid shutdown ack (`ok`,
-  `dbClosed`, `checkpointed`, `drained`, rollback succeeded if attempted, no
-  errors); otherwise it returns `PRE_UPDATE_SHUTDOWN_FAILED` without launching
-  the installer and keeps the current version, database and backup. Guides,
-  media, content and backups are preserved across a successful update.
+  `manager.shutdown_confirmed()` and a fully valid strict-schema shutdown ACK
+  (all mandatory true flags, consistent rollback flags, null error fields,
+  empty `errors`, complete `checkpoint` metadata with `busy==0` and
+  `checkpointed==log`); otherwise it returns `PRE_UPDATE_SHUTDOWN_FAILED`
+  without launching the installer and keeps the current version, database and
+  backup. Guides, media, content and backups are preserved across a successful
+  update.
 - **Performance suite** — 30 cold starts, restart probe, load test (100 guides,
   500 versions, 32 clients: 24 readers + 8 writers), heartbeat latency during
   backup/export/verify/restore; results as CSV/JSON (see `RESULTS.md`).
@@ -292,13 +300,19 @@ manifest format, signing limitations and CI artifacts.
   roundtrip/shutdown confirmation/crash-restart/missing node, request size
   boundary, bounded stdout parser protocol violations + secret-free logs,
   shutdown budget/no-ack kill (`shutdown_failed`), sanitize allowlist, strict
-  shutdown-ack validator, negative/incomplete ack rejection via fake sidecar
-  (11 cases, raw ack preserved, no success log), accepting a valid ack with
+  shutdown-ack schema validator (mandatory fields, wrong types, inconsistent
+  rollback flags, checkpoint metadata), negative/incomplete/wrong-type ACK
+  rejection via fake sidecar (**48 cases**: each checks `shutdown_confirmed=false`,
+  `shutdown_rejected=true`, state `shutdown_failed`, raw ACK preserved, no
+  success log, `sidecar_shutdown_rejected` present), accepting a valid ACK with
   successful rollback, updater control path failing closed with zero install
-  closure calls for 11 bad acks + no-ack, positive updater control path with
-  exactly one install call after a valid ack, plus real production-bundle
-  integration (bundled `node.exe`, storage layout, backups/restore, complete
-  shutdown ack/WAL truncation, sanitized logs, restart persistence).
+  closure calls, `PRE_UPDATE_SHUTDOWN_FAILED`, unchanged version and unconfirmed
+  shutdown for **48 invalid ACKs + missing ACK (49 cases)**, positive updater
+  control path with exactly one install call after a complete valid ACK, plus
+  real production-bundle integration (real staged Node bundle asserts the full
+  strict schema and `validate_shutdown_ack(...) == Ok(())`; bundled `node.exe`,
+  storage layout, backups/restore, complete ACK/WAL truncation, sanitized logs,
+  restart persistence).
 - **CI**: D0b workflow runs all of the above plus real installer/updater/
   performance E2E on hosted `windows-latest`.
 
