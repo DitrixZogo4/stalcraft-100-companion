@@ -297,7 +297,7 @@ Final D0a artifacts (present and not expired at verification):
 ### PR #51 after the independent follow-up
 
 PR #51 remains **Open / Draft / Unmerged**. No force push or merge was
-performed. The branch contains 24 commits and 52 changed files; all changed
+performed. The branch contains 52 changed files; all changed
 paths remain within `experiments/d0-desktop-poc/**` and the dedicated
 `.github/workflows/d0a-desktop-poc.yml`. The `main` SHA is unchanged.
 ADR-0035 remains `proposed`; Gate B has not been granted.
@@ -328,8 +328,7 @@ Downloaded final-head artifacts independently confirm:
 - `pnpm tauri build --no-bundle`: success.
 - `stalcraft-d0a-poc.exe`: **8,849,408 bytes**, present in the Windows artifact.
 
-PR #51 at this final HEAD remains Open / Draft / Unmerged, with 24 commits and
-52 changed files. Base `main` remains `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`.
+PR #51 at this final HEAD remains Open / Draft / Unmerged, with 52 changed files. Base `main` remains `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`.
 No application modules were moved, no merge was performed, ADR-0035 remains
 `proposed`, and Gate B has not been granted.
 
