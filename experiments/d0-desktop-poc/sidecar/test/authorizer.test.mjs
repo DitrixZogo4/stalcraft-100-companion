@@ -118,6 +118,7 @@ test("authorizer rejections leave the connection pragmas and schema untouched", 
     })
   ).rows.map((r) => r.name);
   assert.deepEqual(tables, [
+    "app_meta",
     "guide_version_items",
     "guide_version_items_no_delete",
     "guide_version_items_no_update",

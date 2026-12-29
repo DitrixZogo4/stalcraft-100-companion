@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    stalcraft_d0a_poc_lib::run()
+    stalcraft_companion_lib::run()
 }

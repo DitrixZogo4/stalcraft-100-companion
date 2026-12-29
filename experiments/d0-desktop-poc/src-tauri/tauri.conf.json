@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Stalcraft D0a PoC",
-  "version": "0.0.0",
-  "identifier": "com.stalcraft100.d0a.poc",
+  "productName": "Stalcraft Companion",
+  "version": "0.1.0",
+  "identifier": "com.stalcraft100.companion",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:5173",
@@ -10,23 +10,34 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "Stalcraft Desktop — D0a PoC",
-        "width": 1200,
-        "height": 840,
-        "minWidth": 900,
-        "minHeight": 640
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
     }
   },
   "bundle": {
-    "active": false,
-    "targets": "all",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"]
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "resources": ["resources/node", "resources/sidecar"],
+    "windows": {
+      "webviewInstallMode": { "type": "embedBootstrapper", "silent": true },
+      "nsis": {
+        "installMode": "currentUser",
+        "compression": "lzma",
+        "startMenuFolder": "Stalcraft Companion",
+        "displayLanguageSelector": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhEQTU3NzFEQThCQ0YzQTUKUldTbDg3eW9IWGVsallOWm5ZVE1kUkdFeVU4RnFjWDhnNWdsVWY1NXN0ZmR2dmdhVUx1a3o5MVYK",
+      "endpoints": [
+        "https://github.com/DitrixZogo4/stalcraft-100-companion/releases/latest/download/latest.json"
+      ],
+      "windows": { "installMode": "quiet" }
+    }
   }
 }

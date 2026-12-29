@@ -112,7 +112,9 @@ test("logs stay structured and free of request payload data; stdout is protocol-
       assert.equal(message.nonJson, undefined);
       assert.equal("event" in message, false, "logs must never be written to stdout");
       assert.ok(
-        message.type === "ready" || ("id" in message && "ok" in message),
+        message.type === "ready" ||
+          message.type === "shutdown_complete" ||
+          ("id" in message && "ok" in message),
         `unexpected stdout message: ${JSON.stringify(message)}`,
       );
     }

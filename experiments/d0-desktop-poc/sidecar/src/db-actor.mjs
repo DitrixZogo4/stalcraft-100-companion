@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
-import { Database, constants as sqliteConstants } from "node:sqlite";
+import { Database, backup as sqliteBackup, constants as sqliteConstants } from "node:sqlite";
 import { AppError } from "./errors.mjs";
 import { assertServiceSql } from "./sql-guard.mjs";
 import { MIGRATIONS } from "./migrations.mjs";
@@ -8,25 +11,33 @@ import { runBeforeCommitChecks } from "./deferred-checks.mjs";
 
 /**
  * DB actor worker: the only thread that ever touches the SQLite connection.
- * It serializes every statement/transaction request, enforces the service SQL
- * guard plus an engine-level authorizer in service mode, runs deferred checks
- * before COMMIT, and keeps transaction control exclusively internal.
+ * It serializes every statement/transaction/backup/restore request through a
+ * single promise chain, enforces the service SQL guard plus an engine-level
+ * authorizer in service mode, validates actor-owned transaction lease tokens,
+ * runs deferred checks before COMMIT, and keeps transaction control exclusively
+ * internal. Backups use the SQLite online backup API; restore swaps a validated
+ * staging file while keeping the original database on any failure.
  */
 
 if (!parentPort) {
   throw new Error("db-actor.mjs must be started as a worker thread");
 }
 const port = parentPort;
+const WORKER_DB_PATH = typeof workerData?.dbPath === "string" ? workerData.dbPath : null;
+const BACKUPS_DIR =
+  typeof workerData?.backupsDir === "string" && workerData.backupsDir.length > 0
+    ? workerData.backupsDir
+    : WORKER_DB_PATH
+      ? path.join(path.dirname(WORKER_DB_PATH), "backups")
+      : null;
 
 /** @type {Database | null} */
 let db = null;
 let internalMode = true;
 /**
- * Actor-owned transaction lease. The token is generated here in the DB actor
- * for every BEGIN (explicit txBegin or auto-wrapped write), returned to the
- * caller only for explicit transactions, required on every scoped statement
- * and on COMMIT/ROLLBACK, and cleared as soon as the transaction ends (commit,
- * rollback or failed commit).
+ * Actor-owned transaction lease. Token is generated here for every BEGIN
+ * (explicit txBegin or auto-wrapped write), required on every scoped statement
+ * and COMMIT/ROLLBACK, and cleared when the transaction ends.
  * @type {{ token: string } | null}
  */
 let activeLease = null;
@@ -39,17 +50,18 @@ const ALLOWED_ACTIONS = new Set([
   sqliteConstants.SQLITE_UPDATE,
   sqliteConstants.SQLITE_DELETE,
 ]);
-
 const DENIED_FUNCTIONS = new Set(["load_extension"]);
-
 const SQLITE_OK = sqliteConstants.SQLITE_OK;
 const SQLITE_DENY = sqliteConstants.SQLITE_DENY;
 
-/**
- * Engine-level authorizer. In service mode only reads, DML and ordinary
- * functions are allowed; transaction control, PRAGMA, ATTACH/DETACH, DDL and
- * VACUUM are denied by SQLite itself ("not authorized").
- */
+const REQUIRED_TABLES = [
+  "guides",
+  "guide_version_items",
+  "guide_versions",
+  "schema_migrations",
+  "source_revisions",
+];
+
 function authorizer(action, arg1, arg2) {
   if (internalMode) return SQLITE_OK;
   if (!ALLOWED_ACTIONS.has(action)) return SQLITE_DENY;
@@ -69,11 +81,6 @@ function withInternal(fn) {
   }
 }
 
-/**
- * Maps node:sqlite / AppError failures into the stable RPC error shape.
- * @param {unknown} error
- * @returns {AppError}
- */
 function mapError(error) {
   if (error instanceof AppError) return error;
   const record = /** @type {{ errcode?: unknown, errstr?: unknown, message?: unknown }} */ (
@@ -109,10 +116,6 @@ function mapError(error) {
   return new AppError("SQLITE_ERROR", message, meta);
 }
 
-/**
- * @param {unknown} params
- * @returns {(string | number | bigint | null)[]}
- */
 function normalizeParams(params) {
   if (params === undefined || params === null) return [];
   if (!Array.isArray(params)) throw new AppError("INVALID_INPUT", "params must be an array");
@@ -131,11 +134,6 @@ function normalizeParams(params) {
   });
 }
 
-/**
- * @param {string} sql
- * @param {unknown} params
- * @returns {{ rows: Record<string, unknown>[], changes: number }}
- */
 function execPrepared(sql, params) {
   const bound = normalizeParams(params);
   const stmt = db.prepare(sql);
@@ -173,8 +171,154 @@ function readPragmasInternal() {
   });
 }
 
-function applyMigrations() {
-  return withInternal(() => {
+function stampForFile(date = new Date()) {
+  const pad = (value, width = 2) => String(value).padStart(width, "0");
+  return (
+    `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}` +
+    `-${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}` +
+    `-${pad(date.getUTCMilliseconds(), 3)}`
+  );
+}
+
+function sha256File(filePath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+/**
+ * Validates a SQLite backup file with a separate read-only connection:
+ * PRAGMA integrity_check must be exactly ["ok"], required tables must exist.
+ * Never touches the main connection.
+ */
+function validateBackupFile(filePath) {
+  if (typeof filePath !== "string" || filePath.length === 0 || filePath.length > 2000) {
+    throw new AppError("INVALID_INPUT", "backup path must be a non-empty string");
+  }
+  const resolved = path.resolve(filePath);
+  if (!fs.existsSync(resolved)) throw new AppError("NOT_FOUND", "backup file does not exist");
+  let checkDb = null;
+  try {
+    checkDb = new Database(resolved, { readOnly: true, timeout: 1000 });
+    const integrityRows = checkDb
+      .prepare("PRAGMA integrity_check")
+      .all()
+      .map((row) => String(Object.values(row)[0]));
+    if (integrityRows.length !== 1 || integrityRows[0] !== "ok") {
+      throw new AppError(
+        "BACKUP_INVALID",
+        `integrity_check failed: ${integrityRows.slice(0, 3).join("; ")}`,
+      );
+    }
+    const tables = new Set(
+      checkDb
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all()
+        .map((row) => String(row.name)),
+    );
+    const missing = REQUIRED_TABLES.filter((name) => !tables.has(name));
+    if (missing.length > 0) {
+      throw new AppError(
+        "BACKUP_INVALID",
+        `backup is missing required tables: ${missing.join(", ")}`,
+      );
+    }
+    const count = (table) => Number(checkDb.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n);
+    const schemaVersionRow = checkDb
+      .prepare("SELECT MAX(version) AS v FROM schema_migrations")
+      .get();
+    const schemaVersion = schemaVersionRow?.v === null ? 0 : Number(schemaVersionRow?.v ?? 0);
+    const maxKnownVersion = MIGRATIONS[MIGRATIONS.length - 1].version;
+    if (schemaVersion < 1 || schemaVersion > maxKnownVersion) {
+      throw new AppError("BACKUP_INVALID", `unsupported backup schema version: ${schemaVersion}`);
+    }
+    return {
+      integrity: "ok",
+      integrityResult: integrityRows,
+      schemaVersion,
+      guidesCount: count("guides"),
+      versionsCount: count("guide_versions"),
+      bytes: fs.statSync(resolved).size,
+      sha256: sha256File(resolved),
+    };
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError(
+      "BACKUP_INVALID",
+      `cannot read backup as SQLite database: ${error?.message ?? error}`,
+      {
+        sqliteCode: error?.errcode ?? null,
+      },
+    );
+  } finally {
+    try {
+      checkDb?.close();
+    } catch {
+      // ignore close errors on invalid files
+    }
+  }
+}
+
+/**
+ * Online backup through the SQLite backup API from the main connection to a
+ * destination path. Must be called outside any active transaction. The
+ * destination is normalized to a single-file DELETE-journal DB and validated.
+ */
+async function performBackup(destPath) {
+  if (activeLease) {
+    throw new AppError("DB_BUSY", "backup must run outside an active transaction");
+  }
+  if (!db) throw new AppError("DB_CLOSED", "database connection is closed");
+  if (typeof destPath !== "string" || destPath.length === 0 || destPath.length > 2000) {
+    throw new AppError("INVALID_INPUT", "backup destination path must be a non-empty string");
+  }
+  const resolved = path.resolve(destPath);
+  try {
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    for (const suffix of ["", "-wal", "-shm"]) {
+      try {
+        fs.rmSync(`${resolved}${suffix}`, { force: true });
+      } catch {
+        // destination cleanup; backup will overwrite the main file
+      }
+    }
+    await sqliteBackup(db, resolved);
+    // Normalize the destination to a single self-contained file (no -wal/-shm).
+    let clean = null;
+    try {
+      clean = new Database(resolved);
+      clean.exec("PRAGMA journal_mode = DELETE");
+      clean.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      try {
+        clean?.close();
+      } catch {
+        // ignore
+      }
+    }
+    for (const suffix of ["-wal", "-shm"]) {
+      try {
+        fs.rmSync(`${resolved}${suffix}`, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+    const validation = validateBackupFile(resolved);
+    return {
+      path: resolved,
+      bytes: validation.bytes,
+      sha256: validation.sha256,
+      integrity: "ok",
+      guidesCount: validation.guidesCount,
+      versionsCount: validation.versionsCount,
+      schemaVersion: validation.schemaVersion,
+      createdAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    throw mapError(error);
+  }
+}
+
+async function applyMigrations() {
+  return withInternal(async () => {
     const hasTable = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
       .get();
@@ -186,7 +330,27 @@ function applyMigrations() {
       : [];
     const pending = MIGRATIONS.filter((migration) => !applied.includes(migration.version));
     const newlyApplied = [];
+    let preMigrationBackup = null;
     if (pending.length > 0) {
+      // Existing database upgrading from an older schema: back up before migrating.
+      if (applied.length > 0 && BACKUPS_DIR) {
+        try {
+          fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+          const dest = path.join(BACKUPS_DIR, `pre-migration-${stampForFile()}.db`);
+          const info = await performBackup(dest);
+          preMigrationBackup = {
+            fileName: path.basename(dest),
+            bytes: info.bytes,
+            sha256: info.sha256,
+          };
+        } catch (error) {
+          throw new AppError(
+            "MIGRATION_BACKUP_FAILED",
+            `pre-migration backup failed; migrations were not applied: ${error?.message ?? error}`,
+            { code: error?.code },
+          );
+        }
+      }
       db.exec("BEGIN IMMEDIATE");
       try {
         for (const migration of pending) {
@@ -211,14 +375,19 @@ function applyMigrations() {
         (v) => applied.includes(v) || newlyApplied.includes(v),
       ),
       newlyApplied,
+      preMigrationBackup,
     };
   });
 }
 
-function openDatabase() {
-  const dbPath = workerData?.dbPath;
+/**
+ * Opens (or reopens) the SQLite connection at `dbPath`, applies baseline
+ * pragmas, installs the authorizer + casefold UDF and optionally runs
+ * migrations. Used both at startup and after a restore swap.
+ */
+async function openAndPrepare(dbPath, { runMigrations = true } = {}) {
   if (typeof dbPath !== "string" || dbPath.length === 0)
-    throw new AppError("CONFIG_ERROR", "workerData.dbPath is required");
+    throw new AppError("CONFIG_ERROR", "dbPath is required");
   db = new Database(dbPath, {
     enableForeignKeyConstraints: true,
     timeout: 5000,
@@ -229,14 +398,17 @@ function openDatabase() {
   db.function("casefold", { deterministic: true, varargs: true }, (value) =>
     value === null || value === undefined ? null : String(value).toLowerCase(),
   );
-  withInternal(() => {
+  internalMode = true;
+  try {
     db.exec("PRAGMA journal_mode = WAL");
     db.exec("PRAGMA foreign_keys = ON");
     db.exec("PRAGMA recursive_triggers = ON");
     db.exec("PRAGMA busy_timeout = 5000");
     db.exec("PRAGMA synchronous = FULL");
     db.exec("PRAGMA trusted_schema = OFF");
-  });
+  } finally {
+    // authorizer is not installed yet during baseline pragmas
+  }
   db.setAuthorizer(authorizer);
   const pragmas = readPragmasInternal();
   const expected = {
@@ -261,7 +433,7 @@ function openDatabase() {
       { pragmas },
     );
   }
-  const migrations = applyMigrations();
+  const migrations = runMigrations ? await applyMigrations() : { applied: [], newlyApplied: [] };
   internalMode = false;
   let sqliteVersion = "unknown";
   try {
@@ -270,25 +442,19 @@ function openDatabase() {
   } catch {
     // keep "unknown"
   }
-  return { dbPath, pragmas, migrations, sqliteVersion };
+  return { dbPath, backupsDir: BACKUPS_DIR, pragmas, migrations, sqliteVersion };
 }
 
-/**
- * @param {string} message
- * @param {string} reason
- * @param {Record<string, unknown>} [extra]
- */
+async function openDatabase() {
+  if (typeof workerData?.dbPath !== "string" || workerData.dbPath.length === 0)
+    throw new AppError("CONFIG_ERROR", "workerData.dbPath is required");
+  return openAndPrepare(workerData.dbPath, { runMigrations: true });
+}
+
 function leaseExpired(message, reason, extra = {}) {
   return new AppError("DB_LEASE_EXPIRED", message, { reason, ...extra });
 }
 
-/**
- * Validates a lease token against the actor-owned active lease. This check
- * lives inside the DB actor, so a stale handle or a foreign token is rejected
- * even when the client-side guard is bypassed.
- * @param {unknown} leaseToken
- * @param {string} operation
- */
 function requireActiveLease(leaseToken, operation) {
   if (typeof leaseToken !== "string" || leaseToken.length === 0) {
     throw leaseExpired(`${operation} requires a transaction lease token`, "missing_lease_token");
@@ -307,11 +473,10 @@ function requireActiveLease(leaseToken, operation) {
   }
 }
 
-function handleExecService(msg) {
+async function handleExecService(msg) {
   const { kind } = assertServiceSql(msg.sql);
   const params = normalizeParams(msg.params);
 
-  // A tx-scoped flag without a token is never accepted (old protocol shape).
   if (msg.tx === true && (msg.leaseToken === undefined || msg.leaseToken === null)) {
     throw leaseExpired(
       "transaction-scoped statement without a lease token is rejected",
@@ -319,20 +484,17 @@ function handleExecService(msg) {
     );
   }
 
-  // Lease-scoped statement: the actor itself must see this exact token as active.
   if (msg.leaseToken !== undefined && msg.leaseToken !== null) {
     requireActiveLease(msg.leaseToken, "transaction statement");
     return execPrepared(msg.sql, params);
   }
 
-  // Standalone statement: must not join or disturb an active transaction.
   if (activeLease) {
     throw new AppError("DB_LEASE_HELD", "a transaction lease is currently held by another request");
   }
   if (kind === "read") return execPrepared(msg.sql, params);
 
   // Auto-wrapped write transaction: BEGIN, statement, deferred checks, COMMIT.
-  // Its lease token is actor-internal and never exposed to any client.
   withInternal(() => db.exec("BEGIN IMMEDIATE"));
   activeLease = { token: `autowrap:${randomUUID()}` };
   try {
@@ -374,7 +536,6 @@ function txCommit(msg) {
     } catch {
       // ignore rollback failure, original error wins
     }
-    // Token is invalid after both successful and failed commit attempts.
     activeLease = null;
     throw error;
   }
@@ -424,7 +585,131 @@ function getPragmas() {
   return { pragmas: readPragmasInternal() };
 }
 
-function closeDatabase() {
+async function backupOp(msg) {
+  const result = await performBackup(msg.destPath);
+  return result;
+}
+
+async function validateFileOp(msg) {
+  return validateBackupFile(msg.path);
+}
+
+/**
+ * Swaps a validated staging backup into the live database path inside the
+ * actor. The main connection is closed first; the original file is moved
+ * aside and restored if reopening/migrating/integrity checking the new file
+ * fails. A clean WAL checkpoint happens on reopen.
+ */
+async function restoreFromStagingOp(msg) {
+  if (activeLease) {
+    throw new AppError("DB_BUSY", "restore must run outside an active transaction");
+  }
+  if (!db || !WORKER_DB_PATH) throw new AppError("DB_CLOSED", "database is not open");
+  const stagingPath = path.resolve(String(msg.stagingPath ?? ""));
+  if (!stagingPath || !fs.existsSync(stagingPath)) {
+    throw new AppError("NOT_FOUND", "restore staging file does not exist");
+  }
+  // Validate the staging file BEFORE closing the live connection; on failure
+  // the live database is untouched and remains usable.
+  const stagingValidation = validateBackupFile(stagingPath);
+  const dbPath = WORKER_DB_PATH;
+  const rollbackPath = `${dbPath}.restore-original`;
+  let movedOriginal = false;
+  try {
+    withInternal(() => {
+      try {
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      } catch {
+        // checkpoint best effort before closing
+      }
+    });
+    db.close();
+    db = null;
+    for (const suffix of ["-wal", "-shm"]) {
+      try {
+        fs.rmSync(`${dbPath}${suffix}`, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+    for (const leftover of [rollbackPath, `${rollbackPath}-wal`, `${rollbackPath}-shm`]) {
+      try {
+        fs.rmSync(leftover, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+    if (fs.existsSync(dbPath)) {
+      fs.renameSync(dbPath, rollbackPath);
+      movedOriginal = true;
+    }
+    fs.copyFileSync(stagingPath, dbPath);
+    const reopened = await openAndPrepare(dbPath, { runMigrations: true });
+    const check = integrityCheck();
+    if (!check.ok) {
+      throw new AppError(
+        "RESTORE_FAILED",
+        `integrity_check failed after restore: ${check.result.slice(0, 3).join("; ")}`,
+      );
+    }
+    // Success: the previous database file is no longer needed (safety backup is in backups/).
+    if (movedOriginal) {
+      try {
+        fs.rmSync(rollbackPath, { force: true });
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+    const post = validateBackupFile(dbPath);
+    return {
+      restored: true,
+      integrity: "ok",
+      schemaVersion: post.schemaVersion,
+      guidesCount: post.guidesCount,
+      versionsCount: post.versionsCount,
+      migrationsApplied: reopened.migrations.newlyApplied,
+      stagingSchemaVersion: stagingValidation.schemaVersion,
+    };
+  } catch (error) {
+    // Restore the original database file and reopen it; the caller keeps its data.
+    try {
+      if (db) {
+        db.close();
+        db = null;
+      }
+    } catch {
+      // ignore
+    }
+    for (const suffix of ["", "-wal", "-shm"]) {
+      try {
+        fs.rmSync(`${dbPath}${suffix}`, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+    if (movedOriginal && fs.existsSync(rollbackPath)) {
+      try {
+        fs.renameSync(rollbackPath, dbPath);
+      } catch {
+        // best effort below
+      }
+    }
+    try {
+      await openAndPrepare(dbPath, { runMigrations: false });
+    } catch {
+      // If even the original cannot be reopened, leave db null; subsequent ops fail cleanly.
+    }
+    if (error instanceof AppError) throw error;
+    throw new AppError(
+      "RESTORE_FAILED",
+      `restore failed, original database restored: ${error?.message ?? error}`,
+    );
+  }
+}
+
+async function closeDatabase() {
+  if (!db) return { closed: true, rolledBack: false, checkpointed: false };
+  let rolledBack = false;
   if (activeLease) {
     try {
       withInternal(() => db.exec("ROLLBACK"));
@@ -432,15 +717,34 @@ function closeDatabase() {
       // best effort
     }
     activeLease = null;
+    rolledBack = true;
   }
-  if (db) {
-    db.close();
-    db = null;
+  let checkpointed = false;
+  let checkpointResult = null;
+  try {
+    checkpointResult = withInternal(() => {
+      const row = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+      return row ? Object.assign({}, row) : null;
+    });
+    if (checkpointResult) {
+      checkpointed =
+        Number(checkpointResult.busy ?? 0) === 0 &&
+        Number(checkpointResult.checkpointed ?? 0) === Number(checkpointResult.log ?? 0);
+    }
+  } catch {
+    // checkpoint failure must not prevent closing
   }
-  return { closed: true };
+  db.close();
+  db = null;
+  return {
+    closed: true,
+    rolledBack,
+    checkpointed,
+    checkpoint: checkpointResult,
+  };
 }
 
-function handleMessage(msg) {
+async function handleMessage(msg) {
   if (!msg || typeof msg !== "object")
     throw new AppError("INVALID_INPUT", "worker message must be an object");
   switch (msg.op) {
@@ -460,6 +764,12 @@ function handleMessage(msg) {
       return integrityCheck();
     case "getPragmas":
       return getPragmas();
+    case "backup":
+      return backupOp(msg);
+    case "validateFile":
+      return validateFileOp(msg);
+    case "restoreFromStaging":
+      return restoreFromStagingOp(msg);
     case "close":
       return closeDatabase();
     default:
@@ -467,9 +777,27 @@ function handleMessage(msg) {
   }
 }
 
-let startup;
 try {
-  startup = openDatabase();
+  const startup = await openDatabase();
+  let chain = Promise.resolve();
+  port.on("message", (msg) => {
+    chain = chain.then(async () => {
+      const id = msg?.id ?? null;
+      try {
+        const result = await handleMessage(msg);
+        port.postMessage({ id, ok: true, result });
+        if (msg?.op === "close") port.close();
+      } catch (error) {
+        const mapped = mapError(error);
+        port.postMessage({
+          id,
+          ok: false,
+          error: { code: mapped.code, message: mapped.message, details: mapped.details ?? null },
+        });
+      }
+    });
+  });
+  port.postMessage({ type: "ready", result: { ...startup, pid: process.pid } });
 } catch (error) {
   const mapped = mapError(error);
   port.postMessage({
@@ -478,23 +806,4 @@ try {
   });
   process.exitCode = 1;
   port.close();
-}
-
-if (startup) {
-  port.on("message", (msg) => {
-    const id = msg?.id ?? null;
-    try {
-      const result = handleMessage(msg);
-      port.postMessage({ id, ok: true, result });
-      if (msg.op === "close") port.close();
-    } catch (error) {
-      const mapped = mapError(error);
-      port.postMessage({
-        id,
-        ok: false,
-        error: { code: mapped.code, message: mapped.message, details: mapped.details ?? null },
-      });
-    }
-  });
-  port.postMessage({ type: "ready", result: { ...startup, pid: process.pid } });
 }

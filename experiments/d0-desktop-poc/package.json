@@ -1,7 +1,7 @@
 {
   "name": "stalcraft-d0a-desktop-poc",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,6 +9,9 @@
     "preview": "vite preview",
     "sidecar:start": "node sidecar/src/index.mjs",
     "sidecar:test": "node --test sidecar/test",
+    "d0b:fetch-node": "node scripts/fetch-node.mjs",
+    "d0b:stage": "node scripts/stage-sidecar.mjs",
+    "d0b:guard": "node scripts/check-prod-bundle.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

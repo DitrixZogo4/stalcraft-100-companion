@@ -1,0 +1,257 @@
+name: D0b Windows Installer
+
+on:
+  push:
+    branches:
+      - spike/d0b-windows-installer
+    paths:
+      - "experiments/d0-desktop-poc/**"
+      - ".github/workflows/d0b-windows-installer.yml"
+  pull_request:
+    branches:
+      - spike/d0a-tauri-sidecar-sqlite
+    paths:
+      - "experiments/d0-desktop-poc/**"
+      - ".github/workflows/d0b-windows-installer.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: d0b-windows-installer-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-installer:
+    name: Windows installer build, install, updater N->N+1 and performance (windows-latest, hosted)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: experiments/d0-desktop-poc
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm (version from root packageManager)
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: package.json
+
+      - name: Setup Node 26.15.0 (tooling/CI only; product uses bundled node.exe)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.15.0"
+          cache: pnpm
+          cache-dependency-path: experiments/d0-desktop-poc/pnpm-lock.yaml
+
+      - name: Setup Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: experiments/d0-desktop-poc/src-tauri -> target
+
+      - name: Prepare artifact and log directories
+        shell: pwsh
+        run: |
+          $art = Join-Path $env:RUNNER_TEMP "d0b-artifacts"
+          New-Item -ItemType Directory -Force -Path $art, (Join-Path $art "logs"), (Join-Path $art "reports"), (Join-Path $art "performance"), (Join-Path $art "sidecar-logs"), (Join-Path $art "versions") | Out-Null
+          "D0B_ARTIFACTS=$art" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "D0B_TEST_KEY_DIR=$(Join-Path $env:RUNNER_TEMP 'd0b-test-signing')" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "D0B_TAURI_TEST_CONFIG=$(Join-Path $env:RUNNER_TEMP 'd0b-tauri-test-config.json')" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Install dependencies from frozen lockfile
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\pnpm-install.log")
+          exit $LASTEXITCODE
+
+      - name: "Check 1/17: tool versions and official Node.js 26.15.0 SHA-256 verification"
+        shell: pwsh
+        run: |
+          $v = Join-Path $env:D0B_ARTIFACTS "versions\versions.txt"
+          "node (CI tooling): $(node --version)" | Tee-Object -FilePath $v
+          "pnpm: $(pnpm --version)" | Tee-Object -FilePath $v -Append
+          "rustc: $(rustc --version)" | Tee-Object -FilePath $v -Append
+          "cargo: $(cargo --version)" | Tee-Object -FilePath $v -Append
+          "os: $([System.Environment]::OSVersion.VersionString)" | Tee-Object -FilePath $v -Append
+          "runner-image: $($env:ImageOS) $($env:ImageVersion)" | Tee-Object -FilePath $v -Append
+          "hosted-runner-note: windows-latest is a GitHub-hosted build VM, NOT a clean Windows 11 VM" | Tee-Object -FilePath $v -Append
+          if (Test-Path "C:\Program Files (x86)\Microsoft\EdgeWebView\Application") {
+            "webview2-runtime-dir: $((Get-ChildItem 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application' -Directory | Select-Object -ExpandProperty Name) -join ', ')" | Tee-Object -FilePath $v -Append
+          } else {
+            "webview2-runtime-dir: not found" | Tee-Object -FilePath $v -Append
+          }
+          node scripts/fetch-node.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "versions\node-fetch.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item scripts/node-runtime.json (Join-Path $env:D0B_ARTIFACTS "versions\node-runtime.json") -Force
+          (Get-FileHash "src-tauri\resources\node\node.exe" -Algorithm SHA256).Hash.ToLower() | Tee-Object -FilePath $v -Append
+
+      - name: "Check 4/17: frontend typecheck + build"
+        shell: pwsh
+        run: |
+          pnpm build 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\frontend-build.log")
+          exit $LASTEXITCODE
+
+      - name: "Check 2, 3/17: sidecar tests (IPC limits, shutdown, backup/restore, lease, timeout, content hash)"
+        shell: pwsh
+        run: |
+          node --test --test-reporter=spec "sidecar/test" 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\sidecar-tests.log")
+          exit $LASTEXITCODE
+
+      - name: "Checks 8, 9/17: stage production sidecar bundle and run test-only RPC guard"
+        shell: pwsh
+        run: |
+          node scripts/stage-sidecar.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\stage-sidecar.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Join-Path $env:D0B_ARTIFACTS "reports\prod-bundle-report.json"
+          node scripts/check-prod-bundle.mjs --report $report 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\prod-bundle-guard.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: "Check 5/17: Rust tests (supervisor IPC limits, shutdown, sanitized logs, production bundle integration)"
+        working-directory: experiments/d0-desktop-poc/src-tauri
+        shell: pwsh
+        run: |
+          cargo test --locked 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\rust-tests.log")
+          exit $LASTEXITCODE
+
+      - name: Generate ephemeral CI test signing key (test signing only; NOT production signing)
+        shell: pwsh
+        run: |
+          $keyDir = $env:D0B_TEST_KEY_DIR
+          New-Item -ItemType Directory -Force -Path $keyDir | Out-Null
+          $env:CI = "true"
+          pnpm exec tauri signer generate -w (Join-Path $keyDir "test.key") --ci 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\test-signer-generate.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path (Join-Path $keyDir "test.key.pub"))) { throw "test signing public key was not generated" }
+          $pub = (Get-Content (Join-Path $keyDir "test.key.pub") -Raw).Trim()
+          $override = @{
+            plugins = @{
+              updater = @{
+                pubkey = $pub
+                endpoints = @("https://github.com/DitrixZogo4/stalcraft-100-companion/releases/latest/download/latest.json")
+                dangerousInsecureTransportProtocol = $true
+                windows = @{ installMode = "quiet" }
+              }
+            }
+          } | ConvertTo-Json -Depth 10 -Compress
+          Set-Content -Path $env:D0B_TAURI_TEST_CONFIG -Value $override -Encoding utf8
+          "TAURI_SIGNING_PRIVATE_KEY=$(Join-Path $keyDir 'test.key')" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CI_TEST_SIGNING_PUBLIC_KEY=$pub" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CI test signing key generated (ephemeral, public key: $pub). Production signing secret is NOT used in this workflow." | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "versions\signing.txt")
+
+      - name: "Check 6, 7/17: NSIS build N=0.1.0 with real bundle (setup.exe + signed updater artifact)"
+        shell: pwsh
+        run: |
+          pnpm tauri build --config $env:D0B_TAURI_TEST_CONFIG 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\tauri-build-0.1.0.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $outDir = Join-Path $env:D0B_ARTIFACTS "installer-0.1.0"
+          node scripts/collect-bundle.mjs --version 0.1.0 --out-dir $outDir 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\collect-0.1.0.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = Join-Path $outDir "StalcraftCompanion-setup.exe"
+          if (-not (Test-Path $setup)) { throw "setup.exe was not produced" }
+          if (-not (Test-Path "$setup.sig")) { throw "updater signature .sig for N=0.1.0 was not produced" }
+          Copy-Item $setup (Join-Path $env:D0B_ARTIFACTS "StalcraftCompanion-setup.exe") -Force
+          Copy-Item "$setup.sig" (Join-Path $env:D0B_ARTIFACTS "StalcraftCompanion-setup.exe.sig") -Force
+
+      - name: "Checks 10-14/17: install, clean-PATH launch via bundled Node, guide, restart, uninstall/reinstall, backup/restore"
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:D0B_ARTIFACTS "installer-0.1.0\StalcraftCompanion-setup.exe"
+          node scripts/d0b-installer-e2e.mjs --setup $setup --expected-version 0.1.0 --reset --report (Join-Path $env:D0B_ARTIFACTS "reports\installer-test-report.json") --backup-report (Join-Path $env:D0B_ARTIFACTS "reports\backup-restore-report.json") 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\installer-e2e.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path "$env:LOCALAPPDATA\StalcraftCompanion\logs") {
+            Copy-Item "$env:LOCALAPPDATA\StalcraftCompanion\logs\*.log" (Join-Path $env:D0B_ARTIFACTS "sidecar-logs") -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: "Check 15/17: build N+1=0.2.0 (test-signed) for real updater N->N+1"
+        shell: pwsh
+        run: |
+          node scripts/set-version.mjs 0.2.0 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\set-version-0.2.0.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm tauri build --config $env:D0B_TAURI_TEST_CONFIG 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\tauri-build-0.2.0.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $outDir = Join-Path $env:D0B_ARTIFACTS "installer-0.2.0"
+          node scripts/collect-bundle.mjs --version 0.2.0 --out-dir $outDir 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\collect-0.2.0.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path (Join-Path $outDir "StalcraftCompanion-setup.exe.sig"))) { throw "updater signature .sig for N+1=0.2.0 was not produced" }
+
+      - name: "Check 15/17: updater E2E — bad signature rejected, N->N+1 applied, data kept, downgrade rejected"
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Stalcraft Companion\*.exe" | Where-Object { $_.Name -notlike 'uninstall*' } | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $exe) { throw "installed executable not found" }
+          node scripts/d0b-updater-e2e.mjs --exe $exe --update-dir (Join-Path $env:D0B_ARTIFACTS "installer-0.2.0") --signature (Join-Path $env:D0B_ARTIFACTS "installer-0.2.0\StalcraftCompanion-setup.exe.sig") --report (Join-Path $env:D0B_ARTIFACTS "reports\updater-report.json") --expected-current 0.1.0 --target-version 0.2.0 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\updater-e2e.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path "$env:LOCALAPPDATA\StalcraftCompanion\logs") {
+            Copy-Item "$env:LOCALAPPDATA\StalcraftCompanion\logs\*.log" (Join-Path $env:D0B_ARTIFACTS "sidecar-logs") -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: "Check 16/17: performance suite (cold start x30, restart, load 100/500/32 clients, heartbeat during backup/import)"
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Stalcraft Companion\*.exe" | Where-Object { $_.Name -notlike 'uninstall*' } | Select-Object -First 1 -ExpandProperty FullName
+          node scripts/d0b-perf.mjs --exe $exe --node "$env:LOCALAPPDATA\Stalcraft Companion\resources\node\node.exe" --sidecar "$env:LOCALAPPDATA\Stalcraft Companion\resources\sidecar\index.mjs" --output-dir (Join-Path $env:D0B_ARTIFACTS "performance") --report (Join-Path $env:D0B_ARTIFACTS "reports\performance-report.json") 2>&1 | Tee-Object -FilePath (Join-Path $env:D0B_ARTIFACTS "logs\performance.log")
+          exit $LASTEXITCODE
+
+      - name: "Check 17/17: checksums, sizes, installed tree and summary"
+        if: always()
+        shell: pwsh
+        run: |
+          $art = $env:D0B_ARTIFACTS
+          if (Test-Path "$env:LOCALAPPDATA\Stalcraft Companion") {
+            Get-ChildItem "$env:LOCALAPPDATA\Stalcraft Companion" -Recurse -File | Select-Object FullName, Length | Format-Table -AutoSize | Out-File (Join-Path $art "versions\installed-tree.txt")
+          }
+          if (Test-Path "$env:LOCALAPPDATA\StalcraftCompanion") {
+            Get-ChildItem "$env:LOCALAPPDATA\StalcraftCompanion" -Recurse -File | Select-Object FullName, Length | Format-Table -AutoSize | Out-File (Join-Path $art "versions\storage-tree.txt")
+          }
+          $summary = @()
+          Get-ChildItem $art -Recurse -File | Where-Object { $_.FullName -notmatch '\\logs\\|\\sidecar-logs\\' -and $_.Name -ne "SHA256SUMS.txt" } | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            $summary += "$hash  $($_.FullName.Substring($art.Length + 1).Replace('\','/'))  [$($_.Length) bytes]"
+          }
+          $summary | Set-Content (Join-Path $art "SHA256SUMS.txt") -Encoding ascii
+          $summary | Select-Object -First 60
+          $md = @("# D0b Windows Installer report (hosted windows-latest; NOT a clean Windows 11 VM)", "")
+          $info = Join-Path $art "installer-0.1.0\installer-info.json"
+          if (Test-Path $info) {
+            $i = Get-Content $info -Raw | ConvertFrom-Json
+            $md += "- setup.exe (N=0.1.0): $($i.sizeBytes) bytes ($($i.sizeMiB) MiB), SHA-256 ``$($i.sha256)``"
+          }
+          $n1 = Join-Path $art "installer-0.2.0\installer-info.json"
+          if (Test-Path $n1) {
+            $i2 = Get-Content $n1 -Raw | ConvertFrom-Json
+            $md += "- setup.exe (N+1=0.2.0, test-signed): $($i2.sizeBytes) bytes ($($i2.sizeMiB) MiB), SHA-256 ``$($i2.sha256)``"
+          }
+          $nodeInfo = Join-Path $art "versions\node-runtime.json"
+          if (Test-Path $nodeInfo) {
+            $n = Get-Content $nodeInfo -Raw | ConvertFrom-Json
+            $md += "- Node.js $($n.version) win-x64 archive SHA-256 ``$($n.archiveSha256)``; node.exe SHA-256 ``$($n.nodeExeSha256)`` ($($n.nodeExeBytes) bytes); official SHASUMS256 match: $($n.officialShasumsMatch)"
+          }
+          foreach ($report in @("installer-test-report.json", "backup-restore-report.json", "updater-report.json", "performance-report.json", "prod-bundle-report.json")) {
+            $p = Join-Path $art "reports\$report"
+            if (Test-Path $p) {
+              $r = Get-Content $p -Raw | ConvertFrom-Json
+              $md += "- ${report}: ok=$($r.ok)"
+            } else {
+              $md += "- ${report}: NOT PRODUCED"
+            }
+          }
+          $md += "- Production update signing secret: NOT CONFIGURED (no production private key in repo/CI). N->N+1 used an ephemeral CI test signing key — NOT production signing."
+          $md += "- Clean Windows 11 VM install/run: NOT VERIFIED (hosted windows-latest has preinstalled tooling)."
+          $md += "- WebView2 absence behavior: NOT VERIFIED (installer embeds bootstrapper; runner has WebView2 runtime)."
+          $md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload D0b artifacts (installer, logs, reports, performance, checksums)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: d0b-windows-artifacts
+          path: ${{ runner.temp }}/d0b-artifacts
+          if-no-files-found: warn

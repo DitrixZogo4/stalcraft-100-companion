@@ -1,31 +1,34 @@
-import readline from "node:readline";
 import { AppError, toAppError } from "./errors.mjs";
 import { logEvent } from "./logger.mjs";
 
 /**
- * JSONL stdio RPC router.
+ * JSONL stdio RPC router (D0b hardened input/output framing).
  *
- * Framing: one JSON object per line on stdin/stdout, UTF-8.
+ * Framing: one JSON object per line on stdin/stdout, UTF-8, LF-terminated.
  * Request:  {"id": <string|number>, "method": "<name>", "params": {...}}
  * Response: {"id": ..., "ok": true, "result": ...}
  *           {"id": ..., "ok": false, "error": {"code","message","details"?}}
+ *
+ * Input framing is a bounded streaming splitter: bytes are counted before a
+ * line is assembled. A line may contain at most maxRequestBytes UTF-8 bytes
+ * excluding the terminating LF; as soon as the limit is crossed the partial
+ * line is dropped (no unbounded buffer growth), one REQUEST_TOO_LARGE error is
+ * emitted and the remainder of that oversized line is discarded up to the next
+ * LF, after which normal framing resumes. A request without terminating LF is
+ * never executed; at stdin EOF it produces INVALID_REQUEST (missing_lf).
  *
  * Limits: request/response 4 MiB, bounded queue and in-flight count with
  * backpressure (stdin is paused while too many bytes are queued), per-request
  * response deadline. Unknown methods / invalid frames produce structured errors.
  *
- * REQUEST_TIMEOUT semantics (important):
- * - The timeout is a *response deadline*, not a cancellation. When it fires the
- *   router sends exactly one REQUEST_TIMEOUT error response to the caller
- *   (details.cancelled = false), while the handler keeps running.
- * - A timed-out handler keeps its in-flight slot, its active request id and its
- *   `running` entry until its promise actually settles. The next queued request
- *   is not started until then, so real concurrency never exceeds maxInflight,
- *   even after a burst of timeouts.
- * - A late result/error from a timed-out handler is suppressed (at most one
- *   response per request; the router logs `rpc_late_settle` instead). There are
- *   no automatic retries: a timed-out write can still commit later, so callers
- *   must not blindly retry non-idempotent operations.
+ * REQUEST_TIMEOUT semantics (response deadline, not cancellation):
+ * - When the timeout fires the router sends exactly one REQUEST_TIMEOUT error
+ *   response (details.cancelled = false) while the handler keeps running.
+ * - A timed-out handler keeps its in-flight slot, active id and running entry
+ *   until its promise really settles; queued requests start only when a slot is
+ *   genuinely free, so real concurrency never exceeds maxInflight.
+ * - Late results/errors are suppressed (at most one response per request; the
+ *   router logs `rpc_late_settle` instead). There are no automatic retries.
  */
 export const PROTOCOL_VERSION = 1;
 
@@ -47,6 +50,7 @@ export const DEFAULT_LIMITS = Object.freeze({
  *   handlers: Record<string, (params: any, meta: { id: string | number, method: string }) => unknown>,
  *   limits?: Partial<typeof DEFAULT_LIMITS>,
  *   logger?: ((level: string, event: string, fields?: Record<string, unknown>) => void) | null,
+ *   onInputEnd?: () => void,
  * }} RouterOptions
  */
 
@@ -56,6 +60,7 @@ export function createRpcRouter({
   handlers,
   limits: limitOverrides = {},
   logger = logEvent,
+  onInputEnd = null,
 }) {
   const limits = { ...DEFAULT_LIMITS, ...limitOverrides };
   if (!Number.isInteger(limits.timeoutMs) || limits.timeoutMs < 50)
@@ -64,22 +69,25 @@ export function createRpcRouter({
     limits.maxQueuedBytes = DEFAULT_LIMITS.maxQueuedBytes;
   /** @type {Array<{ id: string | number, method: string, params: unknown, bytes: number }>} */
   const queue = [];
-  /** Ids of handlers currently running (including timed-out handlers that have not settled). */
   const activeIds = new Set();
-  /** Ids of queued + active requests; an id stays reserved until its handler really settles. */
   const pendingIds = new Set();
   /** @type {Set<Promise<unknown>>} */
   const running = new Set();
-  /** Started handlers whose promise has not settled yet (timed-out handlers included). */
   let inflight = 0;
-  /** Handlers that already received a REQUEST_TIMEOUT response but are still running. */
   let timedOutPending = 0;
   let queuedBytes = 0;
   let paused = false;
   let stopped = false;
+  let inputEnded = false;
   let pumping = false;
 
-  const rl = readline.createInterface({ input, crlfDelay: Infinity, terminal: false });
+  // Streaming input state (bounded).
+  /** @type {Buffer[]} */
+  let parts = [];
+  let lineBytes = 0;
+  let discarding = false;
+  /** @type {Buffer | null} */
+  let carry = null;
 
   function log(level, event, fields) {
     if (logger) logger(level, event, fields);
@@ -126,22 +134,127 @@ export function createRpcRouter({
     sendResponse({ id: id ?? null, ok: false, error: errorPayload(error) });
   }
 
+  function flushCarrySoon() {
+    queueMicrotask(() => {
+      if (stopped || paused || !carry) return;
+      const next = carry;
+      carry = null;
+      handleData(next);
+    });
+  }
+
   function updatePaused() {
     if (stopped) return;
-    if (!paused && queuedBytes >= limits.pauseBytes && typeof rl.pause === "function") {
-      rl.pause();
+    if (!paused && queuedBytes >= limits.pauseBytes && typeof input.pause === "function") {
+      input.pause();
       paused = true;
-    } else if (paused && queuedBytes <= limits.resumeBytes && typeof rl.resume === "function") {
-      rl.resume();
+    } else if (paused && queuedBytes <= limits.resumeBytes && typeof input.resume === "function") {
+      input.resume();
       paused = false;
+      if (carry) flushCarrySoon();
     }
   }
 
-  function handleLine(rawLine) {
+  function handleData(chunk) {
+    if (stopped || inputEnded) return;
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+    let offset = 0;
+    while (offset < buf.length) {
+      if (paused) {
+        const remaining = buf.subarray(offset);
+        carry = carry && carry.length > 0 ? Buffer.concat([carry, remaining]) : remaining;
+        return;
+      }
+      const lf = buf.indexOf(0x0a, offset);
+      const end = lf === -1 ? buf.length : lf;
+      const segLen = end - offset;
+      if (discarding) {
+        // Drop the rest of an oversized line without buffering it.
+        if (lf !== -1) {
+          discarding = false;
+          parts = [];
+          lineBytes = 0;
+        }
+      } else if (lineBytes + segLen > limits.maxRequestBytes) {
+        const seenBytes = lineBytes + segLen;
+        parts = [];
+        lineBytes = 0;
+        discarding = lf === -1;
+        log("warn", "rpc_request_rejected", {
+          code: "REQUEST_TOO_LARGE",
+          bytes: seenBytes,
+          limit: limits.maxRequestBytes,
+        });
+        sendError(
+          null,
+          new AppError(
+            "REQUEST_TOO_LARGE",
+            `request line is ${seenBytes} bytes; limit is ${limits.maxRequestBytes}`,
+            { bytes: seenBytes, limit: limits.maxRequestBytes },
+          ),
+        );
+      } else if (segLen > 0) {
+        parts.push(buf.subarray(offset, end));
+        lineBytes += segLen;
+      }
+
+      if (lf === -1) break;
+
+      if (!discarding) {
+        let lineBuf = parts.length === 1 ? parts[0] : Buffer.concat(parts, lineBytes);
+        const totalBytes = lineBytes;
+        parts = [];
+        lineBytes = 0;
+        // Tolerate CRLF: strip one trailing CR before parsing (the CR still counted toward the limit).
+        if (lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d) {
+          lineBuf = lineBuf.subarray(0, lineBuf.length - 1);
+        }
+        handleLine(lineBuf.toString("utf8"), totalBytes);
+      } else {
+        discarding = false;
+        parts = [];
+        lineBytes = 0;
+      }
+      offset = lf + 1;
+    }
+  }
+
+  function handleInputEnd() {
+    if (inputEnded) return;
+    inputEnded = true;
+    if (paused) paused = false;
+    const hasPartial = parts.length > 0 || lineBytes > 0 || (carry !== null && carry.length > 0);
+    const partialBytes = lineBytes + (carry ? carry.length : 0);
+    parts = [];
+    lineBytes = 0;
+    carry = null;
+    const wasDiscarding = discarding;
+    discarding = false;
+    if (hasPartial && !wasDiscarding) {
+      log("warn", "rpc_request_rejected", {
+        code: "INVALID_REQUEST",
+        reason: "missing_lf",
+        bytes: partialBytes,
+      });
+      sendError(
+        null,
+        new AppError(
+          "INVALID_REQUEST",
+          "request line is missing the terminating LF; request was not executed",
+          {
+            reason: "missing_lf",
+            bytes: partialBytes,
+          },
+        ),
+      );
+    }
+    if (onInputEnd) onInputEnd();
+  }
+
+  function handleLine(line, knownBytes = null) {
     if (stopped) return;
-    const line = typeof rawLine === "string" ? rawLine : String(rawLine);
     if (line.trim().length === 0) return;
-    const bytes = Buffer.byteLength(line, "utf8");
+    const bytes = knownBytes === null ? Buffer.byteLength(line, "utf8") : knownBytes;
     if (bytes > limits.maxRequestBytes) {
       log("warn", "rpc_request_rejected", { code: "REQUEST_TOO_LARGE", bytes });
       sendError(
@@ -158,7 +271,7 @@ export function createRpcRouter({
     try {
       parsed = JSON.parse(line);
     } catch {
-      log("warn", "rpc_request_rejected", { code: "INVALID_JSON" });
+      log("warn", "rpc_request_rejected", { code: "INVALID_JSON", bytes });
       sendError(null, new AppError("INVALID_JSON", "request line is not valid JSON"));
       return;
     }
@@ -197,9 +310,6 @@ export function createRpcRouter({
       sendError(id, new AppError("INVALID_REQUEST", "params must be a JSON object when present"));
       return;
     }
-    // An id stays reserved while its request is queued or running, including
-    // after a timeout. A duplicate id is rejected without touching the original
-    // request (id=null response, so it cannot be mistaken for the original's reply).
     if (pendingIds.has(id)) {
       log("warn", "rpc_request_rejected", { id, method, code: "DUPLICATE_REQUEST_ID" });
       sendError(
@@ -212,9 +322,9 @@ export function createRpcRouter({
       );
       return;
     }
-    // A request that can start immediately consumes an in-flight slot and
-    // never enters the queue. For queued requests, enforce both the item count
-    // and the hard UTF-8 byte budget before reserving the id or storing params.
+    // A request that can start immediately consumes an in-flight slot and never
+    // enters the queue. For queued requests enforce the item count and the hard
+    // UTF-8 byte budget before reserving the id or storing params.
     const willQueue = pumping || inflight >= limits.maxInflight || queue.length > 0;
     if (
       willQueue &&
@@ -297,7 +407,6 @@ export function createRpcRouter({
     /** @type {ReturnType<typeof setTimeout> | null} */
     let timer = null;
 
-    // Sends at most one response per request; later calls are ignored.
     const respond = (response, level = "info") => {
       if (responded) return false;
       responded = true;
@@ -312,7 +421,6 @@ export function createRpcRouter({
       return true;
     };
 
-    // Real slot release happens exactly once, when the handler promise settles.
     const releaseSlot = () => {
       if (released) return;
       released = true;
@@ -351,8 +459,6 @@ export function createRpcRouter({
       if (responded || released) return;
       timedOut = true;
       timedOutPending += 1;
-      // Only the response is sent here. The slot, active id and running entry
-      // stay occupied until the handler promise settles.
       respond(
         {
           id: item.id,
@@ -381,7 +487,6 @@ export function createRpcRouter({
         timer = null;
       }
       const wasTimedOut = timedOut;
-      // No-op when the timeout already answered; suppresses late responses.
       produceResponse();
       if (wasTimedOut) {
         timedOutPending = Math.max(0, timedOutPending - 1);
@@ -413,20 +518,23 @@ export function createRpcRouter({
     );
   }
 
-  rl.on("line", handleLine);
-  rl.on("error", (error) =>
+  input.on("data", handleData);
+  input.on("end", handleInputEnd);
+  input.on("error", (error) =>
     log("error", "stdin_error", { message: String(error?.message ?? error) }),
   );
 
   return {
-    /** Stops reading new requests (already queued requests are rejected; running handlers finish). */
+    /** Stops reading new requests (queued requests are rejected; running handlers finish). */
     stop() {
       if (stopped) return;
       stopped = true;
-      try {
-        rl.close();
-      } catch {
-        // already closed
+      if (typeof input.pause === "function") {
+        try {
+          input.pause();
+        } catch {
+          // ignore
+        }
       }
       const dropped = queue.splice(0, queue.length);
       queuedBytes = 0;
@@ -437,16 +545,9 @@ export function createRpcRouter({
           new AppError("SHUTTING_DOWN", "sidecar is shutting down; queued request was not started"),
         );
       }
-      if (paused && typeof rl.resume === "function") {
-        paused = false;
-        try {
-          rl.resume();
-        } catch {
-          // ignore
-        }
-      }
+      paused = false;
     },
-    /** Resolves when every queued request was handled and every started handler (including timed-out ones) has settled. */
+    /** Resolves when every queued request was handled and every started handler has settled. */
     async drain() {
       for (;;) {
         if (queue.length === 0 && running.size === 0) return;

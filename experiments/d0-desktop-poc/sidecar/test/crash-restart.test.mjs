@@ -74,7 +74,7 @@ test("SIGKILL mid-transaction: restart recovers, rolls back uncommitted work, in
     const ready = await second.waitReady();
     assert.deepEqual(
       ready.migrations,
-      { applied: [1], newlyApplied: [] },
+      { applied: [1, 2], newlyApplied: [], preMigrationBackup: null },
       "migrations are already applied on restart",
     );
     assert.equal(ready.pragmas.journal_mode, "wal");

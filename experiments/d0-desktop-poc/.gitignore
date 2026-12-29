@@ -1,6 +1,9 @@
-# Isolated experiment: dependencies, build outputs and Rust target stay out of git.
+# Isolated experiment: dependencies, build outputs, fetched Node runtime and Rust target stay out of git.
 node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/
+src-tauri/resources/node/node.exe
+src-tauri/resources/sidecar/
+artifacts/
 *.log

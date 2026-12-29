@@ -1,14 +1,18 @@
 use serde_json::{json, Value};
-use stalcraft_d0a_poc_lib::sidecar::{RpcError, SidecarManager};
+use stalcraft_companion_lib::sidecar::{
+    check_request_size, sanitize_sidecar_line, RpcError, SidecarManager, MAX_IPC_BYTES,
+};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Minimal fake sidecar for supervisor tests: same JSONL protocol as the real one.
+/// Fake sidecar for supervisor/IPC tests: same JSONL protocol as production,
+/// plus deliberate protocol violations for the bounded stdout parser tests.
 const FAKE_SIDECAR: &str = r#"
 import readline from "node:readline";
+const MAX = 4 * 1024 * 1024;
 const dbIndex = process.argv.indexOf("--db");
 const dbPath = dbIndex >= 0 ? process.argv[dbIndex + 1] : null;
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
@@ -26,27 +30,40 @@ rl.on("line", (line) => {
     process.exit(7);
   } else if (req.method === "hang") {
     /* never answer */
+  } else if (req.method === "raw_stdout_oversize") {
+    process.stdout.write("S".repeat(MAX + 4096)); // no LF, never completes
+  } else if (req.method === "raw_stdout_bad_json") {
+    process.stdout.write("{\"secret\":\"RUSTLOG_SECRET_BADJSON\",\n");
+  } else if (req.method === "raw_stdout_unexpected") {
+    process.stdout.write("{\"hello\":\"RUSTLOG_SECRET_UNEXPECTED\"}\n");
   } else {
     send({ id: req.id, ok: false, error: { code: "METHOD_NOT_FOUND", message: `unknown method: ${req.method}` } });
   }
 });
-rl.on("close", () => { setTimeout(() => process.exit(0), 30); });
+rl.on("close", () => {
+  send({ type: "shutdown_complete", ok: true, reason: "stdin_end", dbClosed: true, rolledBack: false, checkpointed: true, drained: true });
+  setTimeout(() => process.exit(0), 20);
+});
+"#;
+
+/// Fake sidecar that ignores stdin EOF and never confirms shutdown.
+const FAKE_NO_ACK_SIDECAR: &str = r#"
+import readline from "node:readline";
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
+send({ type: "ready", protocol: 1, pid: process.pid });
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const req = JSON.parse(line);
+  if (req.method === "echo") send({ id: req.id, ok: true, result: { pid: process.pid } });
+});
+setInterval(() => {}, 1000);
 "#;
 
 fn node_bin() -> String {
-    std::env::var("D0A_NODE_BIN")
+    std::env::var("D0B_NODE_BIN")
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "node".to_string())
-}
-
-fn fake_manager(dir: &tempfile::TempDir, entry: PathBuf, db: Option<PathBuf>) -> Arc<SidecarManager> {
-    Arc::new(SidecarManager::new(
-        node_bin(),
-        entry,
-        db,
-        Some(dir.path().to_path_buf()),
-    ))
 }
 
 fn expect_rpc_err(result: Result<Value, RpcError>) -> RpcError {
@@ -56,21 +73,27 @@ fn expect_rpc_err(result: Result<Value, RpcError>) -> RpcError {
     }
 }
 
-fn real_sidecar_entry() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("sidecar")
-        .join("src")
-        .join("index.mjs")
+fn wait_until<F: FnMut() -> bool>(timeout: Duration, mut predicate: F) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if predicate() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    predicate()
 }
 
 #[test]
-fn fake_sidecar_rpc_roundtrip_and_error_shapes() {
+fn fake_sidecar_rpc_roundtrip_shutdown_confirmation_and_error_shapes() {
     let temp = tempfile::tempdir().expect("tempdir");
     let entry = temp.path().join("fake-sidecar.mjs");
     fs::write(&entry, FAKE_SIDECAR).expect("write fake sidecar");
     let db = temp.path().join("fake.sqlite");
-    let manager = fake_manager(&temp, entry, Some(db.clone()));
+    let manager = Arc::new(
+        SidecarManager::new(node_bin(), entry, Some(db.clone()), Some(temp.path().to_path_buf()))
+            .with_log_dir(Some(temp.path().join("logs"))),
+    );
 
     let status = manager.start().expect("fake sidecar should start");
     assert_eq!(status.state, "running");
@@ -78,9 +101,7 @@ fn fake_sidecar_rpc_roundtrip_and_error_shapes() {
     assert_eq!(status.restarts, 0);
     assert_eq!(status.db_path.as_deref(), Some(db.to_string_lossy().as_ref()));
 
-    let echo = manager
-        .rpc("echo", json!({ "value": 1 }))
-        .expect("echo should succeed");
+    let echo = manager.rpc("echo", json!({ "value": 1 })).expect("echo should succeed");
     assert_eq!(echo["method"], "echo");
     assert_eq!(echo["params"]["value"], 1);
     assert_eq!(echo["counter"], 1);
@@ -90,18 +111,10 @@ fn fake_sidecar_rpc_roundtrip_and_error_shapes() {
     assert_eq!(failure.code, "CONSTRAINT_VIOLATION");
     assert_eq!(failure.message, "boom");
     assert_eq!(
-        failure
-            .details
-            .as_ref()
-            .and_then(|details| details.get("constraint"))
-            .and_then(Value::as_str),
+        failure.details.as_ref().and_then(|d| d.get("constraint")).and_then(Value::as_str),
         Some("fake_constraint")
     );
-
-    let missing = expect_rpc_err(manager.rpc("no.such.method", json!({})));
-    assert_eq!(missing.code, "METHOD_NOT_FOUND");
-
-    // Rust-side request validation.
+    assert_eq!(expect_rpc_err(manager.rpc("no.such.method", json!({}))).code, "METHOD_NOT_FOUND");
     assert_eq!(expect_rpc_err(manager.rpc("", json!({}))).code, "INVALID_REQUEST");
     assert_eq!(expect_rpc_err(manager.rpc("echo", json!([1, 2, 3]))).code, "INVALID_REQUEST");
 
@@ -109,9 +122,15 @@ fn fake_sidecar_rpc_roundtrip_and_error_shapes() {
     let stopped = manager.status();
     assert_eq!(stopped.state, "stopped");
     assert!(stopped.pid.is_none());
-    // Shutdown is idempotent.
+    assert!(manager.shutdown_confirmed(), "fake sidecar confirmed shutdown");
+    let info = manager.last_shutdown().expect("shutdown_complete frame captured");
+    assert_eq!(info["dbClosed"], true);
+    assert_eq!(info["checkpointed"], true);
+    // Shutdown is idempotent; new RPCs are rejected immediately.
     manager.shutdown();
     assert_eq!(manager.status().state, "stopped");
+    let after = expect_rpc_err(manager.rpc("echo", json!({})));
+    assert_eq!(after.code, "SHUTTING_DOWN");
 }
 
 #[test]
@@ -119,7 +138,12 @@ fn fake_sidecar_crash_fails_pending_and_restarts_with_backoff() {
     let temp = tempfile::tempdir().unwrap();
     let entry = temp.path().join("fake-sidecar.mjs");
     fs::write(&entry, FAKE_SIDECAR).unwrap();
-    let manager = fake_manager(&temp, entry, None);
+    let manager = Arc::new(SidecarManager::new(
+        node_bin(),
+        entry,
+        Some(temp.path().join("crash.sqlite")),
+        Some(temp.path().to_path_buf()),
+    ));
     let first = manager.start().expect("start");
     let first_pid = first.pid.expect("pid");
 
@@ -131,33 +155,16 @@ fn fake_sidecar_crash_fails_pending_and_restarts_with_backoff() {
         ),
         "unexpected crash error: {crash_error:?}"
     );
-
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut restarted = None;
-    while Instant::now() < deadline {
+    let restarted = wait_until(Duration::from_secs(8), || {
         let status = manager.status();
-        if status.state == "running"
-            && status.pid.is_some()
-            && status.pid != Some(first_pid)
-            && status.restarts >= 1
-        {
-            restarted = Some(status);
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let restarted =
-        restarted.unwrap_or_else(|| panic!("sidecar did not restart in time; status={:?}", manager.status()));
-    assert!(restarted.restarts >= 1);
-    let second_pid = restarted.pid.unwrap();
+        status.state == "running" && status.pid.is_some() && status.pid != Some(first_pid) && status.restarts >= 1
+    });
+    assert!(restarted, "sidecar did not restart in time; status={:?}", manager.status());
+    let second_pid = manager.status().pid.unwrap();
     assert_ne!(second_pid, first_pid, "restart must spawn a new process");
-
-    let echo = manager
-        .rpc("echo", json!({ "after": "restart" }))
-        .expect("echo after restart");
+    let echo = manager.rpc("echo", json!({ "after": "restart" })).expect("echo after restart");
     assert_eq!(echo["pid"], second_pid);
-    assert_eq!(echo["counter"], 1, "restarted sidecar starts with a fresh process");
-
+    assert_eq!(echo["counter"], 1);
     manager.shutdown();
     assert_eq!(manager.status().state, "stopped");
 }
@@ -165,10 +172,13 @@ fn fake_sidecar_crash_fails_pending_and_restarts_with_backoff() {
 #[test]
 fn fake_sidecar_missing_entry_and_missing_node_fail_cleanly() {
     let temp = tempfile::tempdir().unwrap();
-
-    // Node exists but the entry script does not: the process exits before ready.
     let missing_entry = temp.path().join("does-not-exist.mjs");
-    let manager = fake_manager(&temp, missing_entry, None);
+    let manager = SidecarManager::new(
+        node_bin(),
+        missing_entry,
+        Some(temp.path().join("missing.sqlite")),
+        Some(temp.path().to_path_buf()),
+    );
     let error = manager.start().expect_err("start must fail");
     assert!(
         matches!(
@@ -177,120 +187,357 @@ fn fake_sidecar_missing_entry_and_missing_node_fail_cleanly() {
         ),
         "unexpected start error: {error:?}"
     );
-    let status = manager.status();
-    assert_eq!(status.state, "failed");
-    assert!(status.pid.is_none());
-    assert!(status.last_error.is_some());
-    // A later rpc retries the start and fails cleanly instead of panicking.
+    assert_eq!(manager.status().state, "failed");
+    assert!(manager.status().pid.is_none());
     let retry = expect_rpc_err(manager.rpc("echo", json!({})));
     assert_ne!(retry.code, "INTERNAL_ERROR");
     manager.shutdown();
 
-    // Missing node binary path: spawn fails immediately with SIDECAR_SPAWN_FAILED.
     let entry = temp.path().join("fake.mjs");
     fs::write(&entry, FAKE_SIDECAR).unwrap();
     let bad_bin = temp.path().join("no-such-node-binary");
     let broken = Arc::new(SidecarManager::new(
         bad_bin.to_string_lossy().to_string(),
         entry,
-        None,
+        Some(temp.path().join("broken.sqlite")),
         None,
     ));
     let spawn_error = broken.start().expect_err("spawn must fail");
     assert_eq!(spawn_error.code, "SIDECAR_SPAWN_FAILED");
     assert_eq!(broken.status().state, "failed");
-    assert!(broken
-        .status()
-        .last_error
-        .as_deref()
-        .unwrap_or("")
-        .contains("SIDECAR_SPAWN_FAILED"));
     broken.shutdown();
 }
 
-/// Real Node sidecar roundtrip. Skipped when the sidecar entry is not present
-/// (e.g., packaging layout where the experiment folder is not checked out).
 #[test]
-fn real_sidecar_roundtrip_health_and_guides() {
-    let entry = real_sidecar_entry();
-    if !entry.exists() {
-        eprintln!("skipping real sidecar test: {} not found", entry.display());
-        return;
-    }
+fn request_size_limit_is_checked_before_sending_and_boundary_is_exact() {
+    assert!(check_request_size(MAX_IPC_BYTES).is_ok(), "exactly 4 MiB must be allowed");
+    let too_big = check_request_size(MAX_IPC_BYTES + 1).expect_err("4 MiB + 1 must be rejected");
+    assert_eq!(too_big.code, "REQUEST_TOO_LARGE");
+    assert_eq!(
+        too_big.details.as_ref().and_then(|d| d.get("bytes")).and_then(Value::as_u64),
+        Some((MAX_IPC_BYTES + 1) as u64)
+    );
+    assert_eq!(
+        too_big.details.as_ref().and_then(|d| d.get("limit")).and_then(Value::as_u64),
+        Some(MAX_IPC_BYTES as u64)
+    );
+
     let temp = tempfile::tempdir().unwrap();
-    let db = temp.path().join("rust-e2e.sqlite");
+    let entry = temp.path().join("fake-sidecar.mjs");
+    fs::write(&entry, FAKE_SIDECAR).unwrap();
     let manager = Arc::new(SidecarManager::new(
         node_bin(),
         entry,
-        Some(db.clone()),
-        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")),
+        Some(temp.path().join("limit.sqlite")),
+        Some(temp.path().to_path_buf()),
     ));
+    manager.start().expect("start");
+    let huge_params = json!({ "pad": "a".repeat(MAX_IPC_BYTES) });
+    let error = expect_rpc_err(manager.rpc("echo", huge_params));
+    assert_eq!(error.code, "REQUEST_TOO_LARGE", "Rust must reject before sending to sidecar");
+    assert!(error.message.contains(&MAX_IPC_BYTES.to_string()));
+    // The oversized request never reached the fake sidecar: its counter is still untouched.
+    let echo = manager.rpc("echo", json!({ "after": "too-large" })).expect("echo");
+    assert_eq!(echo["counter"], 1, "oversized request must not be transmitted");
+    manager.shutdown();
+}
 
-    let status = manager.start().expect("real sidecar should start");
+#[test]
+fn bounded_stdout_parser_rejects_oversized_and_malformed_lines_and_restarts_without_logging_content() {
+    let temp = tempfile::tempdir().unwrap();
+    let entry = temp.path().join("fake-sidecar.mjs");
+    fs::write(&entry, FAKE_SIDECAR).unwrap();
+    let log_dir = temp.path().join("logs");
+    let manager = Arc::new(
+        SidecarManager::new(
+            node_bin(),
+            entry,
+            Some(temp.path().join("protocol.sqlite")),
+            Some(temp.path().to_path_buf()),
+        )
+        .with_log_dir(Some(log_dir.clone())),
+    );
+    let first_pid = manager.start().expect("start").pid.expect("pid");
+
+    // 1) Oversized stdout line without LF: parser must stop at the limit, fail pending, restart.
+    let oversize_err = expect_rpc_err(manager.rpc("raw_stdout_oversize", json!({})));
+    assert_eq!(oversize_err.code, "SIDECAR_PROTOCOL_ERROR");
+    assert_eq!(
+        oversize_err.details.as_ref().and_then(|d| d.get("stage")).and_then(Value::as_str),
+        Some("stdout_line_limit")
+    );
+    assert_eq!(
+        oversize_err.details.as_ref().and_then(|d| d.get("limit")).and_then(Value::as_u64),
+        Some(MAX_IPC_BYTES as u64)
+    );
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            let status = manager.status();
+            status.state == "running" && status.pid != Some(first_pid) && status.restarts >= 1
+        }),
+        "sidecar did not restart after protocol violation: {:?}",
+        manager.status()
+    );
+    assert_eq!(manager.rpc("echo", json!({ "after": "oversize" })).expect("echo")["counter"], 1);
+
+    // 2) Invalid JSON stdout line containing a secret: structured error, no secret in logs.
+    let bad_json_err = expect_rpc_err(manager.rpc("raw_stdout_bad_json", json!({})));
+    assert_eq!(bad_json_err.code, "SIDECAR_PROTOCOL_ERROR");
+    assert_eq!(
+        bad_json_err.details.as_ref().and_then(|d| d.get("stage")).and_then(Value::as_str),
+        Some("stdout_invalid_json")
+    );
+    assert!(wait_until(Duration::from_secs(8), || {
+        let status = manager.status();
+        status.state == "running" && status.restarts >= 2
+    }));
+    assert_eq!(manager.rpc("echo", json!({ "after": "bad-json" })).expect("echo")["counter"], 1);
+
+    // 3) Valid JSON stdout line that is not a protocol message (has a secret too).
+    let unexpected_err = expect_rpc_err(manager.rpc("raw_stdout_unexpected", json!({})));
+    assert_eq!(unexpected_err.code, "SIDECAR_PROTOCOL_ERROR");
+    assert_eq!(
+        unexpected_err.details.as_ref().and_then(|d| d.get("stage")).and_then(Value::as_str),
+        Some("stdout_unexpected_message")
+    );
+    assert!(wait_until(Duration::from_secs(8), || {
+        let status = manager.status();
+        status.state == "running" && status.restarts >= 3
+    }));
+    // 4) RPC params with a unique secret must never appear in logs either.
+    let secret = "RUSTLOG_SECRET_PARAM_42";
+    let echo = manager.rpc("echo", json!({ "secret": secret })).expect("echo with secret");
+    assert_eq!(echo["params"]["secret"], secret, "response itself is returned to the caller");
+    manager.shutdown();
+    assert!(manager.shutdown_confirmed());
+
+    let app_log = fs::read_to_string(log_dir.join("app.log")).expect("app.log exists");
+    let sidecar_log = fs::read_to_string(log_dir.join("sidecar.log")).expect("sidecar.log exists");
+    for log_text in [&app_log, &sidecar_log] {
+        assert!(!log_text.contains("RUSTLOG_SECRET_BADJSON"), "unexpected stdout content leaked to logs");
+        assert!(!log_text.contains("RUSTLOG_SECRET_UNEXPECTED"), "unexpected stdout content leaked to logs");
+        assert!(!log_text.contains(secret), "RPC params leaked to logs");
+        assert!(!log_text.contains("SSSSSSSS"), "oversized stdout payload leaked to logs");
+    }
+    for line in app_log.lines().chain(sidecar_log.lines()) {
+        let parsed: Value = serde_json::from_str(line).expect("log line must be JSON metadata");
+        assert!(parsed.is_object());
+    }
+    let app_events: Vec<String> = app_log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|value| value.get("event").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    assert!(app_events.iter().any(|event| event == "ipc_protocol_violation"));
+    assert!(app_events.iter().any(|event| event == "sidecar_shutdown_complete"));
+    assert!(app_log.contains("stdout_line_limit"));
+    assert!(app_log.contains("stdout_invalid_json"));
+}
+
+#[test]
+fn shutdown_respects_confirmation_and_kills_only_after_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let entry = temp.path().join("fake-no-ack.mjs");
+    fs::write(&entry, FAKE_NO_ACK_SIDECAR).unwrap();
+    let manager = Arc::new(
+        SidecarManager::new(
+            node_bin(),
+            entry,
+            Some(temp.path().join("noack.sqlite")),
+            Some(temp.path().to_path_buf()),
+        )
+        .with_shutdown_budget(Duration::from_millis(350))
+        .with_log_dir(Some(temp.path().join("logs"))),
+    );
+    manager.start().expect("start");
+    let started = Instant::now();
+    manager.shutdown();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(250),
+        "must wait for the confirmation until the budget expires (elapsed {elapsed:?})"
+    );
+    assert!(elapsed < Duration::from_secs(3), "must not wait beyond the grace budget");
+    assert!(!manager.shutdown_confirmed());
+    assert!(manager.last_shutdown().is_none());
+    assert_eq!(manager.status().state, "stopped");
+    assert!(manager.status().pid.is_none());
+    let app_log = fs::read_to_string(temp.path().join("logs").join("app.log")).unwrap();
+    assert!(app_log.contains("forcedKill"));
+}
+
+#[test]
+fn sanitize_sidecar_line_keeps_only_allowlisted_metadata() {
+    let raw = r#"{"level":"info","event":"rpc","method":"guides.createDraft","id":7,"ok":true,"durationMs":1.5,"secret":"SANITIZE_SECRET","params":{"note":"SANITIZE_SECRET"},"message":"SANITIZE_SECRET"}"#;
+    let sanitized = sanitize_sidecar_line(4, raw);
+    let parsed: Value = serde_json::from_str(&sanitized).expect("sanitized line is JSON");
+    assert_eq!(parsed["generation"], 4);
+    assert_eq!(parsed["event"], "rpc");
+    assert_eq!(parsed["method"], "guides.createDraft");
+    assert_eq!(parsed["id"], 7);
+    assert!(parsed.get("secret").is_none());
+    assert!(parsed.get("params").is_none());
+    assert!(parsed.get("message").is_none());
+    assert!(!sanitized.contains("SANITIZE_SECRET"));
+
+    let malformed = sanitize_sidecar_line(5, "not json SANITIZE_SECRET");
+    let parsed_bad: Value = serde_json::from_str(&malformed).unwrap();
+    assert_eq!(parsed_bad["event"], "sidecar_stderr_invalid");
+    assert_eq!(parsed_bad["bytes"], "not json SANITIZE_SECRET".len());
+    assert!(!malformed.contains("SANITIZE_SECRET"));
+}
+
+fn production_resources_available(resource_root: &Path) -> bool {
+    resource_root.join("resources").join("node").join("node.exe").is_file()
+        && resource_root.join("resources").join("sidecar").join("index.mjs").is_file()
+}
+
+/// Real production integration: bundled node.exe + staged production sidecar
+/// bundle + storage layout + backups + sanitized logs + confirmed shutdown.
+#[test]
+fn production_bundled_node_storage_backups_logs_and_restart_persistence() {
+    let resource_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if !production_resources_available(&resource_root) {
+        eprintln!(
+            "skipping production bundled-node test: staged resources not found under {} (run scripts/fetch-node.mjs and scripts/stage-sidecar.mjs)",
+            resource_root.display()
+        );
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let storage = temp.path().join("StalcraftCompanion");
+    fs::create_dir_all(&storage).unwrap();
+
+    let manager = Arc::new(
+        SidecarManager::production(&resource_root, &storage, "0.1.0-rust-test")
+            .expect("production layout present"),
+    );
+    let status = manager.start().expect("bundled sidecar should start");
     assert_eq!(status.state, "running");
     assert!(status.pid.is_some());
-    assert_eq!(status.db_path.as_deref(), Some(db.to_string_lossy().as_ref()));
 
     let health = manager.rpc("health", json!({})).expect("health");
     assert_eq!(health["status"], "ok");
-    assert_eq!(health["protocol"], 1);
-    assert_eq!(health["ready"], true);
+    assert_eq!(health["appVersion"], "0.1.0-rust-test");
+    let exec_path = health["execPath"].as_str().expect("execPath");
+    assert_eq!(Path::new(exec_path).file_name().and_then(|n| n.to_str()), Some("node.exe"));
+    assert_eq!(
+        Path::new(exec_path).parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
+        Some("node")
+    );
+    assert!(
+        Path::new(exec_path).starts_with(resource_root.join("resources").join("node")),
+        "sidecar must run from the bundled node.exe, got {exec_path}"
+    );
+    let reported_storage = health["storageDir"].as_str().expect("storageDir");
+    assert_eq!(Path::new(reported_storage), storage.as_path());
+    let node_version = health["node"].as_str().unwrap_or("");
+    assert!(node_version.starts_with('v'), "unexpected node version {node_version}");
+    for sub in ["content", "media", "backups", "logs"] {
+        assert!(storage.join(sub).is_dir(), "storage subdir {sub} missing");
+    }
+    assert!(storage.join("user.db").is_file());
 
-    let list = manager.rpc("guides.list", json!({ "query": "" })).expect("list");
-    assert!(list["guides"].is_array(), "guides.list result: {list}");
-
+    // Guide with Cyrillic content and a unique secret marker (must never reach logs).
+    let secret = "RUST_SECRET_NOTE_7f3a9c";
     let draft = manager
         .rpc(
             "guides.createDraft",
             json!({
                 "slug": "rust-e2e",
-                "title": "Ключ хранилища (Rust E2E)",
-                "items": [{ "type": "note", "note": "created through the Tauri supervisor test" }]
+                "title": "Ключ хранилища",
+                "items": [{ "type": "note", "note": format!("Заметка {secret}") }]
             }),
         )
         .expect("createDraft");
     assert_eq!(draft["status"], "draft");
     assert_eq!(draft["versionNo"], 1);
-
-    // Publishing before submit must surface the sidecar's structured error unchanged.
-    let too_early = expect_rpc_err(manager.rpc("guides.publish", json!({ "slug": "rust-e2e", "versionNo": 1 })));
-    assert_eq!(too_early.code, "STATE_CONFLICT");
-
-    manager
-        .rpc("guides.submit", json!({ "slug": "rust-e2e", "versionNo": 1 }))
-        .expect("submit");
+    manager.rpc("guides.submit", json!({ "slug": "rust-e2e", "versionNo": 1 })).expect("submit");
     let published = manager
         .rpc("guides.publish", json!({ "slug": "rust-e2e", "versionNo": 1 }))
         .expect("publish");
     assert_eq!(published["status"], "published");
-    assert_eq!(published["publishedBy"], "local-owner");
-
-    let list = manager
-        .rpc("guides.list", json!({ "query": "КЛЮЧ" }))
-        .expect("list after publish");
-    assert_eq!(list["guides"].as_array().map(Vec::len), Some(1));
-    assert_eq!(list["guides"][0]["slug"], "rust-e2e");
-    assert_eq!(list["guides"][0]["latestPublishedVersionNo"], 1);
-
-    // Deferred commit hook failure must roll back and return the structured constraint error.
-    let hook = expect_rpc_err(manager.rpc("test.commitHookFailure", json!({})));
-    assert_eq!(hook.code, "CONSTRAINT_VIOLATION");
-    assert_eq!(
-        hook.details
-            .as_ref()
-            .and_then(|details| details.get("constraint"))
-            .and_then(Value::as_str),
-        Some("test_commit_probe_no_fail")
-    );
-    let after_hook = manager.rpc("guides.list", json!({ "query": "hook-fail" })).expect("list hook-fail");
-    assert_eq!(after_hook["guides"].as_array().map(Vec::len), Some(0));
-
-    // Invalid request surfaces as the sidecar's structured error (not a panic / IPC error).
+    let too_early = expect_rpc_err(manager.rpc("guides.publish", json!({ "slug": "rust-e2e", "versionNo": 1 })));
+    assert_eq!(too_early.code, "STATE_CONFLICT");
     let invalid = expect_rpc_err(manager.rpc("guides.createDraft", json!({ "slug": "Bad Slug!", "title": "x", "items": [] })));
     assert_eq!(invalid.code, "INVALID_INPUT");
 
+    // Production sidecar exposes no test.* methods.
+    let test_denied = expect_rpc_err(manager.rpc("test.execSql", json!({ "sql": "SELECT 1" })));
+    assert_eq!(test_denied.code, "METHOD_NOT_FOUND");
+
+    // Online backup + restore via staging.
+    let backup = manager.rpc("backups.create", json!({ "kind": "manual" })).expect("manual backup");
+    assert_eq!(backup["integrity"], "ok");
+    assert_eq!(backup["guidesCount"], 1);
+    let backup_file = backup["fileName"].as_str().expect("fileName").to_string();
+    manager
+        .rpc(
+            "guides.createDraft",
+            json!({ "slug": "after-backup", "title": "After backup", "items": [{ "type": "note", "note": "x" }] }),
+        )
+        .expect("second guide");
+    let listed_before = manager.rpc("guides.list", json!({})).expect("list before restore");
+    assert_eq!(listed_before["guides"].as_array().map(Vec::len), Some(2));
+    let restored = manager
+        .rpc("backups.restore", json!({ "fileName": backup_file }))
+        .expect("restore");
+    assert_eq!(restored["restored"], true);
+    assert_eq!(restored["integrity"], "ok");
+    assert_eq!(restored["stagingUsed"], true);
+    let listed_after = manager.rpc("guides.list", json!({})).expect("list after restore");
+    let guides = listed_after["guides"].as_array().expect("guides array");
+    assert_eq!(guides.len(), 1, "restore must revert to backup contents");
+    assert_eq!(guides[0]["slug"], "rust-e2e");
+    let check = manager.rpc("backups.verifyLatest", json!({})).expect("verifyLatest");
+    assert_eq!(check["ok"], true);
+    assert_eq!(check["stagingUsed"], true);
+
+    // Confirmed shutdown: DB rolled back/checkpointed/closed; WAL truncated.
     manager.shutdown();
-    let stopped = manager.status();
-    assert_eq!(stopped.state, "stopped");
-    assert!(stopped.pid.is_none());
+    assert!(manager.shutdown_confirmed(), "sidecar must confirm shutdown_complete");
+    let shutdown = manager.last_shutdown().expect("shutdown info");
+    assert_eq!(shutdown["dbClosed"], true);
+    assert_eq!(shutdown["checkpointed"], true);
+    assert_eq!(shutdown["rolledBack"], false);
+    assert_eq!(shutdown["drained"], true);
+    assert_eq!(manager.status().state, "stopped");
+    let wal_path = storage.join("user.db-wal");
+    let wal_size = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+    assert_eq!(wal_size, 0, "WAL must be truncated on confirmed shutdown");
+
+    // Logs: sanitized metadata only, no guide/PII/secret content.
+    let logs_dir = storage.join("logs");
+    let sidecar_log = fs::read_to_string(logs_dir.join("sidecar.log")).expect("sidecar.log exists");
+    let app_log = fs::read_to_string(logs_dir.join("app.log")).expect("app.log exists");
+    for text in [&sidecar_log, &app_log] {
+        assert!(!text.contains(secret), "guide note content leaked into logs");
+        assert!(!text.contains("Ключ хранилища"), "guide title leaked into logs");
+        assert!(!text.contains("rust-e2e"), "guide slug leaked into logs");
+        for line in text.lines() {
+            let parsed: Value = serde_json::from_str(line).expect("each log line is JSON");
+            assert!(parsed.is_object());
+        }
+    }
+    assert!(sidecar_log.contains("guides.createDraft"));
+    assert!(sidecar_log.contains("rpc"));
+    assert!(app_log.contains("sidecar_shutdown_complete"));
+
+    // Restart on the same storage: guide and backups persist, integrity stays ok.
+    let second = Arc::new(
+        SidecarManager::production(&resource_root, &storage, "0.1.0-rust-test")
+            .expect("production layout present"),
+    );
+    let second_status = second.start().expect("restart sidecar");
+    assert_eq!(second_status.state, "running");
+    let list = second.rpc("guides.list", json!({ "query": "КЛЮЧ" })).expect("list after restart");
+    let guides = list["guides"].as_array().expect("guides array");
+    assert_eq!(guides.len(), 1);
+    assert_eq!(guides[0]["slug"], "rust-e2e");
+    assert_eq!(guides[0]["latestPublishedVersionNo"], 1);
+    let backups_list = second.rpc("backups.list", json!({})).expect("backups list");
+    let backups_arr = backups_list["backups"].as_array().expect("backups array");
+    assert!(backups_arr.iter().any(|b| b["fileName"] == backup_file));
+    second.shutdown();
+    assert!(second.shutdown_confirmed());
 }

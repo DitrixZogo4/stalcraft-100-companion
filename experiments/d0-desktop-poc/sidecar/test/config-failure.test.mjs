@@ -106,7 +106,11 @@ test("invalid DB configuration fails clearly before ready; a fresh path afterwar
       const ready = await fourth.waitReady();
       assert.equal(ready.type, "ready");
       assert.equal(ready.dbPath, goodPath);
-      assert.deepEqual(ready.migrations, { applied: [1], newlyApplied: [1] });
+      assert.deepEqual(ready.migrations, {
+        applied: [1, 2],
+        newlyApplied: [1, 2],
+        preMigrationBackup: null,
+      });
       assert.deepEqual(ready.pragmas, {
         journal_mode: "wal",
         foreign_keys: 1,

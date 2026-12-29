@@ -1,3 +1,4 @@
+import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AppError, toAppError } from "./errors.mjs";
@@ -18,9 +19,14 @@ import { assertServiceSql } from "./sql-guard.mjs";
 const txStorage = new AsyncLocalStorage();
 
 export class DbClient {
-  /** @param {{ dbPath: string }} options */
-  constructor({ dbPath }) {
+  /** @param {{ dbPath: string, backupsDir?: string }} options */
+  constructor({ dbPath, backupsDir }) {
     this.dbPath = dbPath;
+    this.backupsDir =
+      backupsDir ??
+      (dbPath && dbPath !== ":memory:"
+        ? path.join(path.dirname(path.resolve(dbPath)), "backups")
+        : null);
     this.worker = null;
     this.pending = new Map();
     this.nextId = 1;
@@ -37,7 +43,7 @@ export class DbClient {
   async open() {
     if (this.worker) throw new AppError("ALREADY_OPEN", "DB client is already open");
     const worker = new Worker(new URL("./db-actor.mjs", import.meta.url), {
-      workerData: { dbPath: this.dbPath },
+      workerData: { dbPath: this.dbPath, backupsDir: this.backupsDir },
     });
     this.worker = worker;
     worker.on("message", (msg) => this._onMessage(msg));
@@ -282,10 +288,43 @@ export class DbClient {
     return this._call(op, payload);
   }
 
-  async close() {
-    if (!this.worker || this.closed) return;
+  /**
+   * Online SQLite backup to `destPath` through the DB actor. Holds the FIFO
+   * lease gate, so it never runs inside an active transaction.
+   */
+  async backupTo(destPath) {
+    const release = await this._acquire();
     try {
-      await this._call("close");
+      return await this._call("backup", { destPath });
+    } finally {
+      release();
+    }
+  }
+
+  /** Validates a backup file with a separate read-only connection in the actor. */
+  async validateBackupFile(filePath) {
+    return this._call("validateFile", { path: filePath });
+  }
+
+  /** Atomic staging-file restore inside the DB actor (holds the lease gate). */
+  async restoreFromStaging(stagingPath) {
+    const release = await this._acquire();
+    try {
+      return await this._call("restoreFromStaging", { stagingPath });
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Graceful close: the actor rolls back any active lease, runs a safe
+   * WAL checkpoint (TRUNCATE), closes SQLite and returns close metadata.
+   */
+  async close() {
+    if (!this.worker || this.closed) return null;
+    let info = null;
+    try {
+      info = await this._call("close");
     } catch {
       // worker may already be gone
     }
@@ -295,5 +334,6 @@ export class DbClient {
     } catch {
       // ignore
     }
+    return info;
   }
 }
