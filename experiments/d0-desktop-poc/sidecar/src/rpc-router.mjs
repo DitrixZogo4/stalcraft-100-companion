@@ -60,6 +60,8 @@ export function createRpcRouter({
   const limits = { ...DEFAULT_LIMITS, ...limitOverrides };
   if (!Number.isInteger(limits.timeoutMs) || limits.timeoutMs < 50)
     limits.timeoutMs = DEFAULT_LIMITS.timeoutMs;
+  if (!Number.isSafeInteger(limits.maxQueuedBytes) || limits.maxQueuedBytes < 0)
+    limits.maxQueuedBytes = DEFAULT_LIMITS.maxQueuedBytes;
   /** @type {Array<{ id: string | number, method: string, params: unknown, bytes: number }>} */
   const queue = [];
   /** Ids of handlers currently running (including timed-out handlers that have not settled). */
@@ -210,14 +212,47 @@ export function createRpcRouter({
       );
       return;
     }
-    if (queue.length >= limits.maxQueue) {
+    // A request is charged to the byte budget only when it must wait in the
+    // queue. A request that can start immediately consumes an in-flight slot,
+    // not queued capacity. Use subtraction to avoid overflowing an addition.
+    const willQueue = pumping || inflight >= limits.maxInflight || queue.length > 0;
+    if (
+      willQueue &&
+      (bytes > limits.maxQueuedBytes || queuedBytes > limits.maxQueuedBytes - bytes)
+    ) {
+      log("warn", "rpc_request_rejected", {
+        id,
+        method,
+        code: "OVERLOADED",
+        reason: "max_queued_bytes",
+        queuedBytes,
+        requestBytes: bytes,
+        maxQueuedBytes: limits.maxQueuedBytes,
+      });
+      sendError(
+        id,
+        new AppError(
+          "OVERLOADED",
+          `request would exceed the queued byte budget (${limits.maxQueuedBytes} bytes); retry later`,
+          {
+            reason: "max_queued_bytes",
+            queue: queue.length,
+            queuedBytes,
+            requestBytes: bytes,
+            maxQueuedBytes: limits.maxQueuedBytes,
+          },
+        ),
+      );
+      return;
+    }
+    if (willQueue && queue.length >= limits.maxQueue) {
       log("warn", "rpc_request_rejected", { id, method, code: "OVERLOADED" });
       sendError(
         id,
         new AppError(
           "OVERLOADED",
           `request queue is full (${limits.maxQueue} pending); retry later`,
-          { queue: queue.length },
+          { reason: "max_queue", queue: queue.length, maxQueue: limits.maxQueue },
         ),
       );
       return;
