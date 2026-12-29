@@ -297,7 +297,7 @@ Final D0a artifacts (present and not expired at verification):
 ### PR #51 after the independent follow-up
 
 PR #51 remains **Open / Draft / Unmerged**. No force push or merge was
-performed. The branch contains 18 commits and 52 changed files; all changed
+performed. The branch contains 23 commits and 52 changed files; all changed
 paths remain within `experiments/d0-desktop-poc/**` and the dedicated
 `.github/workflows/d0a-desktop-poc.yml`. The `main` SHA is unchanged.
 ADR-0035 remains `proposed`; Gate B has not been granted.
