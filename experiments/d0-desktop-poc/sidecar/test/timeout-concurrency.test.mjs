@@ -664,10 +664,7 @@ test("maxQueuedBytes is a hard UTF-8 byte budget even when maxQueue has room", a
   const maxQueuedBytes = firstBytes + secondBytes - 1;
   assert.ok(firstBytes <= maxQueuedBytes);
   assert.ok(secondBytes <= maxQueuedBytes);
-  assert.ok(
-    firstBytes > JSON.stringify(first).length,
-    "fixture must exercise UTF-8 byte length",
-  );
+  assert.ok(firstBytes > JSON.stringify(first).length, "fixture must exercise UTF-8 byte length");
 
   const h = createHarness(
     {
@@ -698,9 +695,7 @@ test("maxQueuedBytes is a hard UTF-8 byte budget even when maxQueue has room", a
       method: "quick",
       params: { name: "immediate", pad: "é".repeat(100) },
     };
-    assert.ok(
-      Buffer.byteLength(JSON.stringify(immediate), "utf8") > maxQueuedBytes,
-    );
+    assert.ok(Buffer.byteLength(JSON.stringify(immediate), "utf8") > maxQueuedBytes);
     h.send(immediate);
     await h.wait(() => h.responsesFor("immediate-large").length === 1);
     assert.equal(h.responsesFor("immediate-large")[0].ok, true);
@@ -730,11 +725,7 @@ test("maxQueuedBytes is a hard UTF-8 byte budget even when maxQueue has room", a
     );
 
     const stats = h.router.stats();
-    assert.equal(
-      stats.queued,
-      1,
-      "maxQueue has ample room; byte budget is the rejection cause",
-    );
+    assert.equal(stats.queued, 1, "maxQueue has ample room; byte budget is the rejection cause");
     assert.equal(stats.queuedBytes, firstBytes);
     assert.ok(stats.queuedBytes <= maxQueuedBytes);
 
@@ -765,9 +756,7 @@ test("maxQueuedBytes remains bounded when multiple UTF-8 frames arrive in one in
     method: "quick",
     params: { name: "burst-" + index, pad: "Ж".repeat(32) },
   }));
-  const sizes = requests.map((request) =>
-    Buffer.byteLength(JSON.stringify(request), "utf8"),
-  );
+  const sizes = requests.map((request) => Buffer.byteLength(JSON.stringify(request), "utf8"));
   const maxQueuedBytes = sizes[0] + sizes[1] - 1;
   assert.ok(sizes.every((size) => size <= maxQueuedBytes));
 
@@ -799,15 +788,15 @@ test("maxQueuedBytes remains bounded when multiple UTF-8 frames arrive in one in
     // Send every JSONL frame in one write so pause/resume alone cannot be
     // mistaken for a hard memory bound. The byte admission check must reject
     // each frame that would exceed the configured budget.
-    h.input.write(
-      requests.map((request) => JSON.stringify(request)).join("\n") + "\n",
-    );
+    h.input.write(requests.map((request) => JSON.stringify(request)).join("\n") + "\n");
     await h.wait(() =>
-      requests.slice(1).every((request) =>
-        h.responsesFor(request.id).some(
-          (response) => response.ok === false && response.error.code === "OVERLOADED",
+      requests
+        .slice(1)
+        .every((request) =>
+          h
+            .responsesFor(request.id)
+            .some((response) => response.ok === false && response.error.code === "OVERLOADED"),
         ),
-      ),
     );
 
     const stats = h.router.stats();
