@@ -644,3 +644,165 @@ test("process-level chain: timeout response → late write commits once → slot
     sidecar.cleanup();
   }
 });
+
+
+
+test("maxQueuedBytes is a hard UTF-8 byte budget even when maxQueue has room", async () => {
+  const gate = deferred();
+  const started = [];
+  let holdStarted = false;
+  const first = {
+    id: "bytes-q1",
+    method: "quick",
+    params: { name: "first", pad: "é".repeat(24) },
+  };
+  const second = {
+    id: "bytes-q2",
+    method: "quick",
+    params: { name: "second", pad: "é".repeat(24) },
+  };
+  const firstBytes = Buffer.byteLength(JSON.stringify(first), "utf8");
+  const secondBytes = Buffer.byteLength(JSON.stringify(second), "utf8");
+  const maxQueuedBytes = firstBytes + secondBytes - 1;
+  assert.ok(firstBytes <= maxQueuedBytes);
+  assert.ok(secondBytes <= maxQueuedBytes);
+  assert.ok(firstBytes > JSON.stringify(first).length, "fixture must exercise UTF-8 byte length");
+
+  const h = createHarness(
+    {
+      ...ROOMY,
+      maxInflight: 1,
+      maxQueue: 20,
+      maxQueuedBytes,
+      pauseBytes: maxQueuedBytes + 1,
+      resumeBytes: 0,
+      timeoutMs: 2000,
+    },
+    {
+      hold: () => {
+        holdStarted = true;
+        return gate.promise;
+      },
+      quick: (params) => {
+        started.push(params.name);
+        return { name: params.name };
+      },
+    },
+  );
+  try {
+    h.send({ id: "hold-bytes", method: "hold", params: {} });
+    await h.wait(() => holdStarted);
+
+    // First frame fits; the second frame individually fits but would exceed
+    // the remaining byte budget when added to the already queued first frame.
+    h.send(first);
+    h.send(second);
+    await h.wait(() => h.responsesFor("bytes-q2").length === 1);
+
+    const rejected = h.responsesFor("bytes-q2")[0];
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error.code, "OVERLOADED");
+    assert.equal(rejected.error.details.reason, "max_queued_bytes");
+    assert.equal(rejected.error.details.queuedBytes, firstBytes);
+    assert.equal(rejected.error.details.requestBytes, secondBytes);
+    assert.equal(rejected.error.details.maxQueuedBytes, maxQueuedBytes);
+    assert.deepEqual(started, [], "queued work must not start while the only slot is occupied");
+
+    const stats = h.router.stats();
+    assert.equal(stats.queued, 1, "maxQueue has ample room; byte budget is the rejection cause");
+    assert.equal(stats.queuedBytes, firstBytes);
+    assert.ok(stats.queuedBytes <= maxQueuedBytes);
+
+    gate.resolve({ released: true });
+    await h.wait(() => h.responsesFor("hold-bytes").length === 1);
+    await h.wait(() => h.responsesFor("bytes-q1").length === 1);
+    assert.deepEqual(started, ["first"]);
+    assert.equal(h.responsesFor("bytes-q1")[0].ok, true);
+    assert.equal(h.responsesFor("bytes-q2")[0].error.code, "OVERLOADED");
+
+    // A rejected request never reserves its ID and can be retried after capacity frees.
+    h.send(second);
+    await h.wait(() => h.responsesFor("bytes-q2").some((response) => response.ok));
+    assert.deepEqual(started, ["first", "second"]);
+    assert.equal(h.router.stats().queuedBytes, 0);
+  } finally {
+    h.router.stop();
+    h.rl.close();
+  }
+});
+
+test("maxQueuedBytes remains bounded when multiple UTF-8 frames arrive in one input burst", async () => {
+  const gate = deferred();
+  const started = [];
+  let holdStarted = false;
+  const requests = Array.from({ length: 5 }, (_, index) => ({
+    id: "burst-" + index,
+    method: "quick",
+    params: { name: "burst-" + index, pad: "Ж".repeat(32) },
+  }));
+  const sizes = requests.map((request) => Buffer.byteLength(JSON.stringify(request), "utf8"));
+  const maxQueuedBytes = sizes[0] + sizes[1] - 1;
+  assert.ok(sizes.every((size) => size <= maxQueuedBytes));
+
+  const h = createHarness(
+    {
+      ...ROOMY,
+      maxInflight: 1,
+      maxQueue: 20,
+      maxQueuedBytes,
+      pauseBytes: maxQueuedBytes + 1,
+      resumeBytes: 0,
+      timeoutMs: 2000,
+    },
+    {
+      hold: () => {
+        holdStarted = true;
+        return gate.promise;
+      },
+      quick: (params) => {
+        started.push(params.name);
+        return { name: params.name };
+      },
+    },
+  );
+  try {
+    h.send({ id: "burst-hold", method: "hold", params: {} });
+    await h.wait(() => holdStarted);
+
+    // Send every JSONL frame in one write so pause/resume alone cannot be
+    // mistaken for a hard memory bound. The byte admission check must reject
+    // each frame that would exceed the configured budget.
+    h.input.write(requests.map((request) => JSON.stringify(request)).join("\n") + "\n");
+    await h.wait(() =>
+      requests.slice(1).every((request) =>
+        h.responsesFor(request.id).some(
+          (response) => response.ok === false && response.error.code === "OVERLOADED",
+        ),
+      ),
+    );
+
+    const stats = h.router.stats();
+    assert.equal(stats.queued, 1);
+    assert.equal(stats.queuedBytes, sizes[0]);
+    assert.ok(stats.queuedBytes <= maxQueuedBytes);
+    assert.deepEqual(started, []);
+    for (const request of requests.slice(1)) {
+      const response = h.responsesFor(request.id)[0];
+      assert.equal(response.error.details.reason, "max_queued_bytes");
+      assert.ok(response.error.details.queuedBytes + response.error.details.requestBytes > maxQueuedBytes);
+    }
+
+    gate.resolve({ released: true });
+    await h.wait(() => h.responsesFor("burst-hold").length === 1);
+    await h.wait(() => h.responsesFor(requests[0].id).length === 1);
+    assert.deepEqual(started, ["burst-0"]);
+    assert.equal(h.router.stats().queuedBytes, 0);
+    for (const request of requests.slice(1)) {
+      assert.equal(h.responsesFor(request.id).length, 1);
+      assert.equal(h.responsesFor(request.id)[0].error.code, "OVERLOADED");
+    }
+  } finally {
+    h.router.stop();
+    h.rl.close();
+  }
+});
