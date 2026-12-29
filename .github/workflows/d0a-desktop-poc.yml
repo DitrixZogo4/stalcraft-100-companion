@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   sidecar:
@@ -63,14 +63,6 @@ jobs:
           pnpm install --frozen-lockfile 2>&1 | Tee-Object -FilePath (Join-Path $env:logDir "pnpm-install.log")
           exit $LASTEXITCODE
 
-      # TEMPORARY: capture exact Prettier 3.10.3 output for RESULTS.md, then remove this step.
-      - name: Capture Prettier-formatted RESULTS (temporary)
-        shell: pwsh
-        run: |
-          pnpm dlx prettier@3.10.3 --write RESULTS.md
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item RESULTS.md (Join-Path $env:logDir "RESULTS.formatted.md")
-
       - name: Sidecar tests (node --test — SQLite invariants + 16 bypass scenarios)
         shell: pwsh
         run: |
@@ -101,6 +93,24 @@ jobs:
           name: d0a-sidecar-logs
           path: ${{ runner.temp }}/d0a-sidecar-logs
           if-no-files-found: warn
+
+      # TEMPORARY: format and commit the results file, then restore contents: read.
+      - name: Format and commit RESULTS (temporary)
+        if: success()
+        shell: pwsh
+        run: |
+          pnpm dlx prettier@3.10.3 --write RESULTS.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add RESULTS.md
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "style(experiments): format D0a results"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git push origin HEAD:spike/d0a-tauri-sidecar-sqlite
+            exit $LASTEXITCODE
+          }
 
   desktop-windows:
     name: Tauri Rust tests + Windows build (windows-latest)
