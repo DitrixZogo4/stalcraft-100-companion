@@ -63,6 +63,19 @@ jobs:
           pnpm install --frozen-lockfile 2>&1 | Tee-Object -FilePath (Join-Path $env:logDir "pnpm-install.log")
           exit $LASTEXITCODE
 
+      # TEMPORARY FORMAT PREVIEW: remove after copying Prettier's exact output into the branch.
+      - name: Capture Prettier-formatted source files (temporary audit helper)
+        shell: pwsh
+        run: |
+          pnpm dlx prettier@3.10.3 --write README.md sidecar/test/timeout-concurrency.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $formattedDir = Join-Path $env:logDir "formatted"
+          New-Item -ItemType Directory -Force -Path $formattedDir | Out-Null
+          Copy-Item README.md (Join-Path $formattedDir "README.md")
+          Copy-Item sidecar/test/timeout-concurrency.test.mjs (Join-Path $formattedDir "timeout-concurrency.test.mjs")
+          Get-FileHash README.md, sidecar/test/timeout-concurrency.test.mjs -Algorithm SHA256 |
+            Format-Table -AutoSize | Out-File -FilePath (Join-Path $formattedDir "SHA256SUMS.txt")
+
       - name: Sidecar tests (node --test — SQLite invariants + 16 bypass scenarios)
         shell: pwsh
         run: |
