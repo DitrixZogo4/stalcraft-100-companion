@@ -1,0 +1,10 @@
+# This experiment is intentionally NOT part of the root pnpm workspace
+# (root pnpm-workspace.yaml only includes apps/* and packages/*).
+# It keeps its own lockfile; esbuild is the only dependency allowed to run an
+# install script (Vite bundler binary). `allowBuilds` is the pnpm 11/12 setting
+# that replaced onlyBuiltDependencies.
+packages:
+  - "."
+
+allowBuilds:
+  esbuild: true

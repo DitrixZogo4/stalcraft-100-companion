@@ -1,0 +1,188 @@
+name: D0a Desktop PoC
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "experiments/d0-desktop-poc/**"
+      - ".github/workflows/d0a-desktop-poc.yml"
+  push:
+    branches:
+      - spike/d0a-tauri-sidecar-sqlite
+    paths:
+      - "experiments/d0-desktop-poc/**"
+      - ".github/workflows/d0a-desktop-poc.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: d0a-desktop-poc-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  sidecar:
+    name: Sidecar tests + frontend build (Node 26.15.0, windows-latest)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: experiments/d0-desktop-poc
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm (version from root packageManager)
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node 26.15.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.15.0"
+          cache: pnpm
+          cache-dependency-path: experiments/d0-desktop-poc/pnpm-lock.yaml
+
+      - name: Prepare log directory
+        shell: pwsh
+        run: |
+          $logDir = Join-Path $env:RUNNER_TEMP "d0a-sidecar-logs"
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+          "logDir=$logDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Tool versions
+        shell: pwsh
+        run: |
+          node --version | Tee-Object -FilePath (Join-Path $env:logDir "versions.txt")
+          pnpm --version | Tee-Object -FilePath (Join-Path $env:logDir "versions.txt") -Append
+          [System.Environment]::OSVersion.VersionString | Tee-Object -FilePath (Join-Path $env:logDir "versions.txt") -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install dependencies from the isolated lockfile
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile 2>&1 | Tee-Object -FilePath (Join-Path $env:logDir "pnpm-install.log")
+          exit $LASTEXITCODE
+
+      - name: Sidecar tests (node --test — SQLite invariants + 16 bypass scenarios)
+        shell: pwsh
+        run: |
+          node --test --test-reporter=spec "sidecar/test" 2>&1 | Tee-Object -FilePath (Join-Path $env:logDir "sidecar-tests.log")
+          exit $LASTEXITCODE
+
+      - name: Typecheck and build frontend (tsc + vite)
+        shell: pwsh
+        run: |
+          pnpm build 2>&1 | Tee-Object -FilePath (Join-Path $env:logDir "frontend-build.log")
+          exit $LASTEXITCODE
+
+      - name: Frontend build output
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path dist) {
+            Get-ChildItem dist -Recurse -File | Select-Object FullName, Length | Format-Table -AutoSize |
+              Out-File -FilePath (Join-Path $env:logDir "frontend-dist.txt")
+          } else {
+            "dist directory missing" | Out-File -FilePath (Join-Path $env:logDir "frontend-dist.txt")
+          }
+
+      - name: Upload sidecar + frontend logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: d0a-sidecar-logs
+          path: ${{ runner.temp }}/d0a-sidecar-logs
+          if-no-files-found: warn
+
+  desktop-windows:
+    name: Tauri Rust tests + Windows build (windows-latest)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: experiments/d0-desktop-poc
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm (version from root packageManager)
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node 26.15.0
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.15.0"
+          cache: pnpm
+          cache-dependency-path: experiments/d0-desktop-poc/pnpm-lock.yaml
+
+      - name: Setup Rust toolchain (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: experiments/d0-desktop-poc/src-tauri -> target
+
+      - name: Prepare log directory
+        shell: pwsh
+        run: |
+          $logDir = Join-Path $env:RUNNER_TEMP "d0a-desktop-logs"
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+          "logDir=$logDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Tool versions
+        shell: pwsh
+        run: |
+          node --version | Tee-Object -FilePath (Join-Path $env:logDir "versions.txt")
+          pnpm --version | Tee-Object -FilePath (Join-Path $env:logDir "versions.txt") -Append
+          rustc --version | Tee-Object -FilePath (Join-Path $env:logDir "versions.txt") -Append
+          cargo --version | Tee-Object -FilePath (Join-Path $env:logDir "versions.txt") -Append
+
+      - name: Install dependencies from the isolated lockfile
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile 2>&1 | Tee-Object -FilePath (Join-Path $env:logDir "pnpm-install.log")
+          exit $LASTEXITCODE
+
+      - name: Build frontend (Tauri frontendDist = ../dist)
+        shell: pwsh
+        run: |
+          pnpm build 2>&1 | Tee-Object -FilePath (Join-Path $env:logDir "frontend-build.log")
+          exit $LASTEXITCODE
+
+      - name: Rust tests (sidecar supervisor + real sidecar roundtrip)
+        working-directory: experiments/d0-desktop-poc/src-tauri
+        shell: pwsh
+        run: |
+          cargo test --locked 2>&1 | Tee-Object -FilePath (Join-Path $env:logDir "rust-tests.log")
+          exit $LASTEXITCODE
+
+      - name: Tauri Windows build (no installer bundle)
+        working-directory: experiments/d0-desktop-poc
+        shell: pwsh
+        run: |
+          pnpm tauri build --no-bundle 2>&1 | Tee-Object -FilePath (Join-Path $env:logDir "tauri-build.log")
+          exit $LASTEXITCODE
+
+      - name: Build artifacts
+        if: always()
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:logDir "build-artifacts.txt"
+          $exe = "experiments/d0-desktop-poc/src-tauri/target/release/stalcraft-d0a-poc.exe"
+          if (Test-Path $exe) {
+            Get-Item $exe | Select-Object FullName, Length, LastWriteTime | Format-List | Out-File -FilePath $out
+          } else {
+            "expected exe not found: $exe" | Out-File -FilePath $out
+          }
+
+      - name: Upload desktop logs and built exe
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: d0a-desktop-windows
+          path: |
+            ${{ runner.temp }}/d0a-desktop-logs
+            experiments/d0-desktop-poc/src-tauri/target/release/stalcraft-d0a-poc.exe
+          if-no-files-found: warn
