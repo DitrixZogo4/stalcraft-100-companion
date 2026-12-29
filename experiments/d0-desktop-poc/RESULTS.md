@@ -304,21 +304,21 @@ ADR-0035 remains `proposed`; Gate B has not been granted.
 
 ## Final documentation-only verification — final PR HEAD
 
-**Final PR HEAD:** `71dd9d58f7fd86ff60eff65d396003c27b5d1f55`. This final
+**Final PR HEAD:** `1e45091d07452b5130a7f528d35837f3c5efb6c0`. This final
 commit only refreshes the PR inventory in this document; the D0a implementation
 is unchanged from the code HEAD `3dba2b0231319e7b7e57112cbe900cdd3e26353a`.
 
-- **D0a Desktop PoC #45** — PR run ID `52569488607`, final PR HEAD
+- **D0a Desktop PoC #54** — PR run ID `52571359377`, final PR HEAD
   `71dd9d5` — completed / success. Sidecar/frontend job: 15/15 steps;
   Rust/Tauri Windows job: 19/19 steps.
-- **D0a Desktop PoC #44** — push run ID `52569478369`, same final HEAD —
+- **D0a Desktop PoC #53** — push run ID `52571351168`, same final HEAD —
   completed / success.
-- **Repository CI #450** — run ID `52569488587`, same final HEAD —
+- **Repository CI #455** — run ID `52571359383`, same final HEAD —
   completed / success, all 11/11 jobs, including Prettier format check,
   Integration tests and Docker Compose smoke test.
 - Artifacts from PR run #45 (present and not expired at verification):
-  - `d0a-sidecar-logs` — artifact id `18165447439`, 3,854 bytes.
-  - `d0a-desktop-windows` — artifact id `18164622292`, 2,784,916 bytes.
+  - `d0a-sidecar-logs` — artifact id `18165294219`, 3,844 bytes.
+  - `d0a-desktop-windows` — artifact id `18166197000`, 2,784,915 bytes.
 
 Downloaded final-head artifacts independently confirm:
 
