@@ -1,0 +1,121 @@
+name: D0 Acceptance Closure
+
+on:
+  push:
+    branches:
+      - spike/d0-acceptance-closure
+    paths:
+      - "experiments/d0-desktop-poc/**"
+      - ".github/workflows/d0-acceptance.yml"
+  pull_request:
+    branches:
+      - spike/d0b-windows-installer
+    paths:
+      - "experiments/d0-desktop-poc/**"
+      - ".github/workflows/d0-acceptance.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: d0-acceptance-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-acceptance:
+    name: D0 acceptance comparisons and import heartbeat (windows-latest, hosted)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: experiments/d0-desktop-poc
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 26.15.0 (tooling and benchmark runtime)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.15.0"
+
+      - name: Prepare acceptance artifact and work directories
+        shell: pwsh
+        run: |
+          $art = Join-Path $env:RUNNER_TEMP "d0-acceptance-artifacts"
+          $work = Join-Path $env:RUNNER_TEMP "d0-acceptance-work"
+          New-Item -ItemType Directory -Force -Path $art, (Join-Path $art "logs"), $work | Out-Null
+          "D0_ACCEPTANCE_ARTIFACTS=$art" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "D0_ACCEPTANCE_WORK=$work" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: "Check 1/7: fetch official Node.js 26.15.0 and verify SHA-256"
+        shell: pwsh
+        run: |
+          node scripts/fetch-node.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "logs\fetch-node.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $node = "src-tauri\resources\node\node.exe"
+          "fetched-node.exe bytes=$((Get-Item $node).Length) sha256=$((Get-FileHash $node -Algorithm SHA256).Hash.ToLower())" | Tee-Object -FilePath (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "logs\fetch-node.log") -Append
+          exit 0
+
+      - name: "Check 2/7: sidecar regression tests and production bundle guard"
+        shell: pwsh
+        run: |
+          node --test --test-reporter=spec "sidecar/test" 2>&1 | Tee-Object -FilePath (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "logs\sidecar-tests.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/stage-sidecar.mjs 2>&1 | Tee-Object -FilePath (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "logs\stage-sidecar.log")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/check-prod-bundle.mjs --report (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "prod-bundle-report.json") 2>&1 | Tee-Object -FilePath (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "logs\prod-bundle-guard.log")
+          exit $LASTEXITCODE
+
+      - name: "Check 3/7: heartbeat during 100 guides / 500 versions import and parse"
+        shell: pwsh
+        run: |
+          node scripts/acceptance/run-import-parse-heartbeat.mjs --output-dir $env:D0_ACCEPTANCE_ARTIFACTS --work-dir (Join-Path $env:D0_ACCEPTANCE_WORK "import") 2>&1 | Tee-Object -FilePath (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "logs\heartbeat-import-parse.log")
+          exit $LASTEXITCODE
+
+      - name: "Check 4/7: SQLite driver comparison node:sqlite vs better-sqlite3 13.2.0"
+        shell: pwsh
+        run: |
+          node scripts/acceptance/run-sqlite-driver-benchmark.mjs --output-dir $env:D0_ACCEPTANCE_ARTIFACTS --work-dir (Join-Path $env:D0_ACCEPTANCE_WORK "sqlite") 2>&1 | Tee-Object -FilePath (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "logs\sqlite-driver-comparison.log")
+          exit $LASTEXITCODE
+
+      - name: "Check 5/7: packaging comparison Node SEA / @yao-pkg/pkg 6.27.0 / node.exe + resources"
+        shell: pwsh
+        run: |
+          node scripts/acceptance/run-packaging-comparison.mjs --output-dir $env:D0_ACCEPTANCE_ARTIFACTS --work-dir (Join-Path $env:D0_ACCEPTANCE_WORK "packaging") 2>&1 | Tee-Object -FilePath (Join-Path $env:D0_ACCEPTANCE_ARTIFACTS "logs\packaging-comparison.log")
+          exit $LASTEXITCODE
+
+      - name: "Check 6/7: acceptance checksums and step summary"
+        if: always()
+        shell: pwsh
+        run: |
+          $art = $env:D0_ACCEPTANCE_ARTIFACTS
+          if (-not (Test-Path $art)) { return }
+          $lines = @()
+          Get-ChildItem $art -Recurse -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object FullName | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            $rel = $_.FullName.Substring($art.Length + 1).Replace('\','/')
+            $lines += "$hash  $rel  [$($_.Length) bytes]"
+          }
+          $lines | Set-Content (Join-Path $art "SHA256SUMS.txt") -Encoding ascii
+          $lines | Select-Object -First 80
+          $md = @("# D0 acceptance closure (hosted windows-latest; NOT a clean Windows 11 VM)", "")
+          foreach ($name in @("heartbeat-import-parse-summary.json", "sqlite-driver-comparison.json", "packaging-comparison.json", "prod-bundle-report.json")) {
+            $p = Join-Path $art $name
+            if (Test-Path $p) {
+              $j = Get-Content $p -Raw | ConvertFrom-Json
+              $md += "- ${name}: ok=$($j.ok)"
+            } else {
+              $md += "- ${name}: NOT PRODUCED"
+            }
+          }
+          $md += "- Clean Windows 11 VM/Sandbox: NOT VERIFIED / BLOCKED (hosted runner is Windows Server 2025; see acceptance/CLEAN_WINDOWS_VM_RUNBOOK.md)."
+          $md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: "Check 7/7: upload acceptance artifacts (reports, logs, checksums)"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: d0-acceptance-artifacts
+          path: ${{ runner.temp }}/d0-acceptance-artifacts
+          if-no-files-found: warn
