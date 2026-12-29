@@ -323,9 +323,11 @@ fn status_from(inner: &Inner) -> SidecarStatus {
     }
 }
 
-/// Strict validation of the sidecar `shutdown_complete` acknowledgement.
-/// Any missing/false mandatory flag, failed/inconsistent rollback state, or
-/// recorded close-stage error rejects the whole acknowledgement.
+/// Strict fail-closed validation of the sidecar `shutdown_complete` ack.
+/// Every field is part of the mandatory schema: optional/missing fields are
+/// rejected, rollback flags must be mutually consistent, error fields must be
+/// present and null, `errors` must be a strictly empty array, and `checkpoint`
+/// must be an object with `busy == 0` and `checkpointed == log`.
 pub fn validate_shutdown_ack(payload: &Value) -> Result<(), &'static str> {
     let Some(object) = payload.as_object() else {
         return Err("ack_not_object");
@@ -340,6 +342,7 @@ pub fn validate_shutdown_ack(payload: &Value) -> Result<(), &'static str> {
     require_true("dbClosed", "ack_db_closed_not_true")?;
     require_true("checkpointed", "ack_checkpointed_not_true")?;
     require_true("drained", "ack_drained_not_true")?;
+    require_true("actorOk", "ack_actor_ok_not_true")?;
 
     let rollback_attempted = match object.get("rollbackAttempted") {
         Some(Value::Bool(value)) => *value,
@@ -349,35 +352,66 @@ pub fn validate_shutdown_ack(payload: &Value) -> Result<(), &'static str> {
         Some(Value::Bool(value)) => *value,
         _ => return Err("ack_rollback_succeeded_missing_or_invalid"),
     };
+    let rolled_back = match object.get("rolledBack") {
+        Some(Value::Bool(value)) => *value,
+        _ => return Err("ack_rolled_back_missing_or_invalid"),
+    };
     if rollback_attempted && !rollback_succeeded {
         return Err("ack_rollback_failed");
     }
-    if rollback_succeeded && !rollback_attempted {
+    if rollback_attempted != rollback_succeeded || rollback_attempted != rolled_back {
         return Err("ack_rollback_inconsistent");
     }
-    if let Some(rolled_back) = object.get("rolledBack") {
-        let rolled_back = rolled_back.as_bool().ok_or("ack_rolled_back_invalid")?;
-        if rolled_back != rollback_succeeded {
-            return Err("ack_rolled_back_inconsistent");
-        }
-    }
-    for (key, reason) in [
-        ("closeError", "ack_close_error_present"),
-        ("rollbackError", "ack_rollback_error_present"),
-        ("checkpointError", "ack_checkpoint_error_present"),
+
+    for (key, missing_reason, present_reason) in [
+        ("closeError", "ack_close_error_missing", "ack_close_error_present"),
+        (
+            "rollbackError",
+            "ack_rollback_error_missing",
+            "ack_rollback_error_present",
+        ),
+        (
+            "checkpointError",
+            "ack_checkpoint_error_missing",
+            "ack_checkpoint_error_present",
+        ),
     ] {
-        if let Some(value) = object.get(key) {
-            if !value.is_null() {
-                return Err(reason);
-            }
+        match object.get(key) {
+            Some(Value::Null) => {}
+            Some(_) => return Err(present_reason),
+            None => return Err(missing_reason),
         }
     }
-    if let Some(errors) = object.get("errors") {
-        match errors {
-            Value::Array(items) if items.is_empty() => {}
-            Value::Array(_) => return Err("ack_errors_present"),
-            _ => return Err("ack_errors_invalid"),
-        }
+    match object.get("errors") {
+        Some(Value::Array(items)) if items.is_empty() => {}
+        Some(Value::Array(_)) => return Err("ack_errors_present"),
+        Some(_) => return Err("ack_errors_not_array"),
+        None => return Err("ack_errors_missing"),
+    }
+
+    let Some(checkpoint) = object.get("checkpoint") else {
+        return Err("ack_checkpoint_missing");
+    };
+    let Some(checkpoint) = checkpoint.as_object() else {
+        return Err("ack_checkpoint_not_object");
+    };
+    let busy = match checkpoint.get("busy").and_then(Value::as_u64) {
+        Some(value) => value,
+        None => return Err("ack_checkpoint_busy_invalid"),
+    };
+    if busy != 0 {
+        return Err("ack_checkpoint_busy_not_zero");
+    }
+    let checkpointed = match checkpoint.get("checkpointed").and_then(Value::as_u64) {
+        Some(value) => value,
+        None => return Err("ack_checkpoint_checkpointed_invalid"),
+    };
+    let log = match checkpoint.get("log").and_then(Value::as_u64) {
+        Some(value) => value,
+        None => return Err("ack_checkpoint_log_invalid"),
+    };
+    if checkpointed != log {
+        return Err("ack_checkpoint_incomplete");
     }
     Ok(())
 }

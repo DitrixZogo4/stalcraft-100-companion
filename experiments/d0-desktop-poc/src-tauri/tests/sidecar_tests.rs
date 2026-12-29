@@ -547,7 +547,27 @@ fn production_bundled_node_storage_backups_logs_and_restart_persistence() {
     assert_eq!(shutdown["drained"], true);
     assert_eq!(shutdown["actorOk"], true);
     assert_eq!(shutdown["closeError"], Value::Null);
+    assert_eq!(shutdown["rollbackError"], Value::Null);
+    assert_eq!(shutdown["checkpointError"], Value::Null);
     assert_eq!(shutdown["errors"], json!([]));
+    let checkpoint = shutdown["checkpoint"]
+        .as_object()
+        .expect("real production ack must include checkpoint metadata");
+    assert_eq!(checkpoint.get("busy").and_then(Value::as_u64), Some(0));
+    let checkpointed = checkpoint
+        .get("checkpointed")
+        .and_then(Value::as_u64)
+        .expect("checkpointed count must be an unsigned number");
+    let log = checkpoint
+        .get("log")
+        .and_then(Value::as_u64)
+        .expect("checkpoint log count must be an unsigned number");
+    assert_eq!(checkpointed, log);
+    assert_eq!(
+        validate_shutdown_ack(&shutdown),
+        Ok(()),
+        "real production Node ack must satisfy the strict Rust schema"
+    );
     assert_eq!(manager.status().state, "stopped");
     let wal_path = storage.join("user.db-wal");
     let wal_size = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
@@ -612,26 +632,67 @@ fn valid_shutdown_ack() -> Value {
 fn negative_ack_cases() -> Vec<(&'static str, Value, &'static str)> {
     let mut cases = Vec::new();
 
+    // Required true flags: false/missing/wrong type.
     let mut ack = valid_shutdown_ack();
     ack["ok"] = json!(false);
     cases.push(("ok_false", ack, "ack_ok_not_true"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["ok"] = json!("true");
+    cases.push(("ok_wrong_type", ack, "ack_ok_not_true"));
 
     let mut ack = valid_shutdown_ack();
     ack["dbClosed"] = json!(false);
     cases.push(("db_closed_false", ack, "ack_db_closed_not_true"));
 
     let mut ack = valid_shutdown_ack();
+    ack["dbClosed"] = json!(1);
+    cases.push(("db_closed_wrong_type", ack, "ack_db_closed_not_true"));
+
+    let mut ack = valid_shutdown_ack();
     ack["checkpointed"] = json!(false);
     cases.push(("checkpointed_false", ack, "ack_checkpointed_not_true"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpointed"] = json!("true");
+    cases.push(("checkpointed_wrong_type", ack, "ack_checkpointed_not_true"));
 
     let mut ack = valid_shutdown_ack();
     ack["drained"] = json!(false);
     cases.push(("drained_false", ack, "ack_drained_not_true"));
 
     let mut ack = valid_shutdown_ack();
-    ack["rollbackAttempted"] = json!(true);
-    ack["rollbackSucceeded"] = json!(false);
-    cases.push(("rollback_failed", ack, "ack_rollback_failed"));
+    ack["drained"] = json!(0);
+    cases.push(("drained_wrong_type", ack, "ack_drained_not_true"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["actorOk"] = json!(false);
+    cases.push(("actor_ok_false", ack, "ack_actor_ok_not_true"));
+
+    let mut ack = valid_shutdown_ack();
+    ack.as_object_mut().unwrap().remove("actorOk");
+    cases.push(("actor_ok_missing", ack, "ack_actor_ok_not_true"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["actorOk"] = json!("true");
+    cases.push(("actor_ok_wrong_type", ack, "ack_actor_ok_not_true"));
+
+    // Rollback booleans must all exist and be mutually consistent.
+    let mut ack = valid_shutdown_ack();
+    ack.as_object_mut().unwrap().remove("rollbackAttempted");
+    cases.push((
+        "rollback_attempted_missing",
+        ack,
+        "ack_rollback_attempted_missing_or_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["rollbackAttempted"] = json!("false");
+    cases.push((
+        "rollback_attempted_wrong_type",
+        ack,
+        "ack_rollback_attempted_missing_or_invalid",
+    ));
 
     let mut ack = valid_shutdown_ack();
     ack.as_object_mut().unwrap().remove("rollbackSucceeded");
@@ -642,11 +703,47 @@ fn negative_ack_cases() -> Vec<(&'static str, Value, &'static str)> {
     ));
 
     let mut ack = valid_shutdown_ack();
-    ack.as_object_mut().unwrap().remove("rollbackAttempted");
+    ack["rollbackSucceeded"] = json!(0);
     cases.push((
-        "rollback_attempted_missing",
+        "rollback_succeeded_wrong_type",
         ack,
-        "ack_rollback_attempted_missing_or_invalid",
+        "ack_rollback_succeeded_missing_or_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack.as_object_mut().unwrap().remove("rolledBack");
+    cases.push((
+        "rolled_back_missing",
+        ack,
+        "ack_rolled_back_missing_or_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["rolledBack"] = json!("false");
+    cases.push((
+        "rolled_back_wrong_type",
+        ack,
+        "ack_rolled_back_missing_or_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["rollbackAttempted"] = json!(true);
+    ack["rollbackSucceeded"] = json!(false);
+    cases.push(("rollback_failed", ack, "ack_rollback_failed"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["rollbackAttempted"] = json!(true);
+    ack["rollbackSucceeded"] = json!(false);
+    ack["rolledBack"] = json!(true);
+    cases.push(("rollback_failed_but_rolled_back", ack, "ack_rollback_failed"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["rollbackAttempted"] = json!(true);
+    ack["rollbackSucceeded"] = json!(true);
+    cases.push((
+        "rollback_succeeded_but_not_rolled_back",
+        ack,
+        "ack_rollback_inconsistent",
     ));
 
     let mut ack = valid_shutdown_ack();
@@ -654,12 +751,164 @@ fn negative_ack_cases() -> Vec<(&'static str, Value, &'static str)> {
     cases.push(("rollback_inconsistent", ack, "ack_rollback_inconsistent"));
 
     let mut ack = valid_shutdown_ack();
-    ack["errors"] = json!([{ "stage": "checkpoint", "code": "SQLITE_IOERR" }]);
-    cases.push(("errors_present", ack, "ack_errors_present"));
+    ack["rolledBack"] = json!(true);
+    cases.push((
+        "rollback_not_attempted_but_rolled_back",
+        ack,
+        "ack_rollback_inconsistent",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["rollbackSucceeded"] = json!(true);
+    ack["rolledBack"] = json!(true);
+    cases.push((
+        "rollback_not_attempted_but_succeeded_and_rolled_back",
+        ack,
+        "ack_rollback_inconsistent",
+    ));
+
+    // Error fields must be present and strictly null.
+    let mut ack = valid_shutdown_ack();
+    ack.as_object_mut().unwrap().remove("closeError");
+    cases.push(("close_error_missing", ack, "ack_close_error_missing"));
 
     let mut ack = valid_shutdown_ack();
     ack["closeError"] = json!({ "stage": "close", "code": "SQLITE_IOERR", "message": "boom", "sqliteCode": 10 });
     cases.push(("close_error_present", ack, "ack_close_error_present"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["closeError"] = json!("");
+    cases.push(("close_error_wrong_type", ack, "ack_close_error_present"));
+
+    let mut ack = valid_shutdown_ack();
+    ack.as_object_mut().unwrap().remove("rollbackError");
+    cases.push(("rollback_error_missing", ack, "ack_rollback_error_missing"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["rollbackError"] = json!("SQLITE_IOERR");
+    cases.push(("rollback_error_present", ack, "ack_rollback_error_present"));
+
+    let mut ack = valid_shutdown_ack();
+    ack.as_object_mut().unwrap().remove("checkpointError");
+    cases.push((
+        "checkpoint_error_missing",
+        ack,
+        "ack_checkpoint_error_missing",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpointError"] = json!(false);
+    cases.push((
+        "checkpoint_error_present",
+        ack,
+        "ack_checkpoint_error_present",
+    ));
+
+    // errors must exist and be an empty array.
+    let mut ack = valid_shutdown_ack();
+    ack.as_object_mut().unwrap().remove("errors");
+    cases.push(("errors_missing", ack, "ack_errors_missing"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["errors"] = json!(null);
+    cases.push(("errors_null", ack, "ack_errors_not_array"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["errors"] = json!({});
+    cases.push(("errors_wrong_type", ack, "ack_errors_not_array"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["errors"] = json!([{ "stage": "checkpoint", "code": "SQLITE_IOERR" }]);
+    cases.push(("errors_present", ack, "ack_errors_present"));
+
+    // checkpoint object and every metadata field are mandatory.
+    let mut ack = valid_shutdown_ack();
+    ack.as_object_mut().unwrap().remove("checkpoint");
+    cases.push(("checkpoint_missing", ack, "ack_checkpoint_missing"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"] = json!(null);
+    cases.push(("checkpoint_null", ack, "ack_checkpoint_not_object"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"] = json!([0, 0, 0]);
+    cases.push(("checkpoint_wrong_type", ack, "ack_checkpoint_not_object"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"].as_object_mut().unwrap().remove("busy");
+    cases.push((
+        "checkpoint_busy_missing",
+        ack,
+        "ack_checkpoint_busy_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"]["busy"] = json!("0");
+    cases.push((
+        "checkpoint_busy_wrong_type",
+        ack,
+        "ack_checkpoint_busy_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"]["busy"] = json!(-1);
+    cases.push((
+        "checkpoint_busy_negative",
+        ack,
+        "ack_checkpoint_busy_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"]["busy"] = json!(1);
+    cases.push((
+        "checkpoint_busy_nonzero",
+        ack,
+        "ack_checkpoint_busy_not_zero",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"].as_object_mut().unwrap().remove("checkpointed");
+    cases.push((
+        "checkpoint_checkpointed_missing",
+        ack,
+        "ack_checkpoint_checkpointed_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"]["checkpointed"] = json!(true);
+    cases.push((
+        "checkpoint_checkpointed_wrong_type",
+        ack,
+        "ack_checkpoint_checkpointed_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"].as_object_mut().unwrap().remove("log");
+    cases.push((
+        "checkpoint_log_missing",
+        ack,
+        "ack_checkpoint_log_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"]["log"] = json!("0");
+    cases.push((
+        "checkpoint_log_wrong_type",
+        ack,
+        "ack_checkpoint_log_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"] = json!({ "busy": 0, "log": 2, "checkpointed": 1 });
+    cases.push(("checkpoint_mismatch", ack, "ack_checkpoint_incomplete"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"] = json!({ "busy": 0, "log": 1, "checkpointed": 2 });
+    cases.push((
+        "checkpoint_mismatch_other_direction",
+        ack,
+        "ack_checkpoint_incomplete",
+    ));
 
     cases.push((
         "incomplete_ack",
@@ -712,17 +961,39 @@ fn validate_shutdown_ack_rejects_non_object_and_inconsistent_rollback_flags() {
 
     let mut ack = valid_shutdown_ack();
     ack["rolledBack"] = json!(true);
-    assert_eq!(validate_shutdown_ack(&ack), Err("ack_rolled_back_inconsistent"));
+    assert_eq!(validate_shutdown_ack(&ack), Err("ack_rollback_inconsistent"));
 
     let mut ack = valid_shutdown_ack();
     ack["rolledBack"] = json!("false");
-    assert_eq!(validate_shutdown_ack(&ack), Err("ack_rolled_back_invalid"));
+    assert_eq!(
+        validate_shutdown_ack(&ack),
+        Err("ack_rolled_back_missing_or_invalid")
+    );
 
     let mut ack = valid_shutdown_ack();
     ack["errors"] = json!("none");
-    assert_eq!(validate_shutdown_ack(&ack), Err("ack_errors_invalid"));
+    assert_eq!(validate_shutdown_ack(&ack), Err("ack_errors_not_array"));
+
+    let mut ack = valid_shutdown_ack();
+    ack.as_object_mut().unwrap().remove("actorOk");
+    assert_eq!(validate_shutdown_ack(&ack), Err("ack_actor_ok_not_true"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"]["busy"] = json!(1);
+    assert_eq!(validate_shutdown_ack(&ack), Err("ack_checkpoint_busy_not_zero"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpoint"]["checkpointed"] = json!(1);
+    assert_eq!(validate_shutdown_ack(&ack), Err("ack_checkpoint_incomplete"));
 
     assert_eq!(validate_shutdown_ack(&valid_shutdown_ack()), Ok(()));
+
+    let mut rollback_ack = valid_shutdown_ack();
+    rollback_ack["rollbackAttempted"] = json!(true);
+    rollback_ack["rollbackSucceeded"] = json!(true);
+    rollback_ack["rolledBack"] = json!(true);
+    rollback_ack["checkpoint"] = json!({ "busy": 0, "log": 7, "checkpointed": 7 });
+    assert_eq!(validate_shutdown_ack(&rollback_ack), Ok(()));
 }
 
 #[test]

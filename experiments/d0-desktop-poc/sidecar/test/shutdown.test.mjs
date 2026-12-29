@@ -54,6 +54,10 @@ test("graceful shutdown while idle: exit code 0, structured shutdown logs, stdou
     assert.equal(shutdown.rollbackError, null);
     assert.equal(shutdown.checkpointError, null);
     assert.deepEqual(shutdown.errors, []);
+    assert.equal(shutdown.checkpoint.busy, 0);
+    assert.equal(typeof shutdown.checkpoint.log, "number");
+    assert.equal(typeof shutdown.checkpoint.checkpointed, "number");
+    assert.equal(shutdown.checkpoint.checkpointed, shutdown.checkpoint.log);
     assert.equal(
       sidecar.stdoutLines.some((message) => message.nonJson !== undefined),
       false,

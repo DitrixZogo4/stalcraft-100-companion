@@ -195,6 +195,11 @@ test("normal shutdown drains, checkpoints WAL and leaves a clean single-file dat
     assert.equal(confirmation.rollbackError, null);
     assert.equal(confirmation.checkpointError, null);
     assert.deepEqual(confirmation.errors, []);
+    assert.ok(confirmation.checkpoint && typeof confirmation.checkpoint === "object");
+    assert.equal(confirmation.checkpoint.busy, 0);
+    assert.equal(typeof confirmation.checkpoint.log, "number");
+    assert.equal(typeof confirmation.checkpoint.checkpointed, "number");
+    assert.equal(confirmation.checkpoint.checkpointed, confirmation.checkpoint.log);
     assert.equal(walSize(dbPath), 0, "WAL must be truncated on clean shutdown");
 
     verifier = new SidecarProcess({ dbPath });
