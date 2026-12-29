@@ -789,7 +789,9 @@ test("maxQueuedBytes remains bounded when multiple UTF-8 frames arrive in one in
     for (const request of requests.slice(1)) {
       const response = h.responsesFor(request.id)[0];
       assert.equal(response.error.details.reason, "max_queued_bytes");
-      assert.ok(response.error.details.queuedBytes + response.error.details.requestBytes > maxQueuedBytes);
+      assert.ok(
+        response.error.details.queuedBytes + response.error.details.requestBytes > maxQueuedBytes,
+      );
     }
 
     gate.resolve({ released: true });
