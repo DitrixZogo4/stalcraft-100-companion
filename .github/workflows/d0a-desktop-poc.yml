@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   sidecar:
@@ -93,6 +93,24 @@ jobs:
           name: d0a-sidecar-logs
           path: ${{ runner.temp }}/d0a-sidecar-logs
           if-no-files-found: warn
+
+      # TEMPORARY: format the final RESULTS.md once, then restore contents: read.
+      - name: Format and commit RESULTS (temporary)
+        if: success()
+        shell: pwsh
+        run: |
+          pnpm dlx prettier@3.10.3 --write RESULTS.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add RESULTS.md
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "style(experiments): format final D0a results section"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git push origin HEAD:spike/d0a-tauri-sidecar-sqlite
+            exit $LASTEXITCODE
+          }
 
   desktop-windows:
     name: Tauri Rust tests + Windows build (windows-latest)
