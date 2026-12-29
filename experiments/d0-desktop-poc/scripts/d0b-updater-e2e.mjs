@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import {
   cleanPathEnv,
   defaultPaths,
@@ -133,13 +134,47 @@ async function main() {
     JSON.stringify({ updaterTestServer: baseUrl, updateExeSha256: sha256File(setupExePath) }),
   );
   const env = cleanPathEnv();
-  const updateRun = (manifestPath) => {
-    const result = run(options.exe, ["--headless", "update", `${baseUrl}${manifestPath}`], {
-      env,
-      timeoutMs: 180000,
+  // Must be asynchronous: the local update HTTP server runs in this same Node
+  // process and needs the event loop to serve manifests and installer bytes.
+  const updateRun = (manifestPath) =>
+    new Promise((resolve) => {
+      const child = spawn(options.exe, ["--headless", "update", `${baseUrl}${manifestPath}`], {
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (chunk) => {
+        stdout += chunk;
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += chunk;
+      });
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }, 180000);
+      child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        resolve({ status: code, signal, stdout, stderr, jsonLines: parseJsonLines(stdout) });
+      });
+      child.on("error", (error) => {
+        clearTimeout(timer);
+        resolve({
+          status: null,
+          signal: null,
+          stdout,
+          stderr: `${stderr}\n${error.message}`,
+          jsonLines: parseJsonLines(stdout),
+        });
+      });
     });
-    return { ...result, jsonLines: parseJsonLines(result.stdout) };
-  };
 
   const step = async (name, action) => {
     try {
@@ -188,7 +223,7 @@ async function main() {
     });
 
     await step("tampered signature is rejected; app stays on N with data intact", async () => {
-      const result = updateRun("/bad/latest.json");
+      const result = await updateRun("/bad/latest.json");
       const errorLine = result.jsonLines.find((line) => line.ok === false);
       if (result.status === 0 || !errorLine) {
         throw new Error(
@@ -224,7 +259,7 @@ async function main() {
     await step(
       "signed update N -> N+1: pre-update backup, confirmed sidecar shutdown, installer runs",
       async () => {
-        const result = updateRun("/good/latest.json");
+        const result = await updateRun("/good/latest.json");
         const errorLine = result.jsonLines.find((line) => line.ok === false);
         if (errorLine) throw new Error(`update reported error: ${JSON.stringify(errorLine)}`);
         const installLine = result.jsonLines.find(
@@ -331,7 +366,7 @@ async function main() {
     );
 
     await step("downgrade manifest is rejected; N+1 stays installed with data intact", async () => {
-      const result = updateRun("/downgrade/latest.json");
+      const result = await updateRun("/downgrade/latest.json");
       if (result.status !== 0)
         throw new Error(`downgrade check exited ${result.status}: ${result.stdout.slice(0, 400)}`);
       const line = result.jsonLines.find((entry) => entry.ok === true && entry.updated === false);
