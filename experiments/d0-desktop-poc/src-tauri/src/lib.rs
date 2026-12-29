@@ -277,7 +277,7 @@ pub struct PreparedUpdate {
     pub remote_version: String,
     pub endpoint: String,
     pub pre_update_backup: Value,
-    pub remote_notes: String,
+    pub remote_notes: Option<String>,
 }
 
 /// Requires both the supervisor confirmation flag and a fully valid

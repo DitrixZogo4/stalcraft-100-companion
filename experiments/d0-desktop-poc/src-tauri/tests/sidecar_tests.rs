@@ -701,7 +701,7 @@ fn prepared_update() -> PreparedUpdate {
         remote_version: "0.2.0".to_string(),
         endpoint: "http://127.0.0.1:9/latest.json".to_string(),
         pre_update_backup: json!({ "fileName": "pre-update-test.db", "integrity": "ok" }),
-        remote_notes: "D0b test update".to_string(),
+        remote_notes: Some("D0b test update".to_string()),
     }
 }
 
