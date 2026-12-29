@@ -1,177 +1,184 @@
 # План миграции STALCRAFT Companion в Windows Desktop Utility
 
-**Статус:** проект плана; зависит от утверждения ADR-0035 и успешного PoC.  
-**Целевая поставка:** один NSIS setup.exe из GitHub Releases; локальная работа, без установки Node.js/PostgreSQL/Docker пользователем и без платного хостинга.
+**Статус:** рабочий план D0–D7; Gate A одобрен владельцем 2026-12-29; Gate B не выдан.  
+**Целевая поставка:** один NSIS setup.exe из GitHub Releases; локальная работа, офлайн-доступ к сохранённому контенту, без установки Node.js/PostgreSQL/Docker пользователем и без платного хостинга.
 
 ## Принципы
 
-1. Не переписывать приложение целиком одним большим PR.
-2. Сначала доказать запуск sidecar, транзакционную целостность и установку на чистой Windows 11.
-3. Переносить существующую доменную логику и тесты по модулям; SQL/DDL переносить явно, а не считать PostgreSQL-диалект совместимым с SQLite.
-4. Не удалять существующий веб-код, PostgreSQL-схему и миграции до того, как их desktop-замены покрыты тестами.
-5. Обновления приложения и контента не должны перезаписывать профили, прогресс, настройки и локальные пользовательские файлы.
-6. Любое игровое утверждение сохраняет источник и уровень достоверности; игровые данные не выдумываются. manual_owner_observation не опрашивается автоматически.
+1. Не переписывать приложение целиком одним PR.
+2. Gate A разрешает только изолированный D0 PoC. Перенос продуктового кода начинается после успешного D0, независимого ревью и Gate B.
+3. Не удалять существующий веб-код, PostgreSQL-схему, миграции, S3 или pg-boss до доказанной desktop parity и отдельных PR.
+4. Сохранять доменную логику и тесты там, где это возможно; PostgreSQL SQL/DDL/trigger semantics переносить явно.
+5. Обновления приложения и контента не перезаписывают профили, прогресс, настройки и пользовательские файлы.
+6. Игровые утверждения сохраняют источник и уровень достоверности. Игровые данные не выдумываются. manual_owner_observation никогда не опрашивается автоматически.
+7. Все DB writes проходят через единственный DB actor/StorageAdapter; сервисы не получают raw SQLite connection.
+8. Сначала перенос реально реализованных функций, затем отдельная разработка ещё не реализованных персонажей, прогресса, карты и наград.
+
+## Gate A / Gate B
+
+- **Gate A — выдан 2026-12-29:** владелец одобрил направление D и локальную модель доступа, разрешив только изолированный PoC experiments/d0-desktop-poc в отдельной ветке/Draft PR.
+- **Gate B — не выдан:** ADR-0035 остаётся proposed. После D0a + D0b, полного pass критериев, независимого ревью и отдельного решения владельца ADR может быть принят (accepted).
+- До Gate B запрещены перенос продуктовых модулей, изменение main, миграция текущих приложений/БД и удаление legacy.
 
 ## Этапы и критерии выхода
 
-### D0 — Архитектурное решение и PoC
+### D0 — Изолированный desktop PoC
 
-- Получить явное решение владельца по ADR-0035.
-- Создать изолированный Tauri 2 + React/Vite + Node sidecar стенд.
-- Проверить JSONL RPC, readiness, таймауты, restart/close и ограничения прав frontend.
-- Перенести небольшой guides-срез в SQLite через собственный storage adapter.
-- Проверить SQLite triggers, commit-hook, rollback, WAL, backup/restore.
-- Собрать NSIS установщик и проверить на чистой Windows 11 без Node/PG/Docker.
+D0 выполняется после Gate A и состоит из двух проверяемых частей.
 
-**Выход:** все PoC acceptance criteria из ADR-0035 подтверждены журналами CI и воспроизводимыми командами. До этого массовая миграция не начинается.
+**D0a — вертикальный срез, IPC и целостность**
+- Создать экспериментальный workspace в experiments/d0-desktop-poc/: Tauri 2 + Rust, React/TypeScript/Vite и Node.js sidecar 26.15.0.
+- Реализовать JSONL stdio RPC с requestId, allowlist, readiness после DB open/migrations, bounded queue, backpressure, timeout, heartbeat и graceful shutdown.
+- Главный поток sidecar обслуживает IPC/heartbeat; SQLite connection принадлежит отдельному worker_threads DB actor.
+- Реализовать SQLite StorageAdapter, BEGIN IMMEDIATE, transaction lease, сериализацию writer и beforeCommit строго до COMMIT в той же транзакции.
+- Срез guides: createGuideDraftVersion → submit → publish → listGuides.
+- Проверить immutability trigger, append-only revisions, pinned refs, commit-hook failure → полный ROLLBACK.
+- Провести bypass tests: INSERT OR REPLACE, UPDATE OR REPLACE, autocommit DML, PRAGMA/ATTACH/transaction keywords, multi-statement SQL, recursive_triggers, interleaving RPC, nested transaction lease.
+- Проверить trusted_schema=OFF: каждый trigger/CHECK реально исполняется на DML; application UDF не используется в schema objects.
+- Проверить crash kill sidecar посреди транзакции и после restart выполнить PRAGMA integrity_check.
+
+**D0b — упаковка, производительность и обновление**
+- Сравнить Node SEA, pkg-совместимый вариант, node.exe + resources; отдельно node:sqlite и better-sqlite3 13.x на Windows x64.
+- Собрать NSIS setup.exe; определить WebView2 downloadBootstrapper/offlineInstaller, измерить compressed installer и время запуска.
+- Проверить отдельную Windows 11 x64 VM/Sandbox: where node не находит Node; PostgreSQL services и Docker отсутствуют; записать OS/build/machine details, SHA-256 installer и транскрипт.
+- Нагрузочный профиль: 32 клиента (24 read-only health/list + 8 draft-create writes), тестовый набор 100 guides/500 versions; ноль потерянных/дублированных записей; p95 read ≤ 500 мс, p95 write ≤ 1,0 с.
+- RPC request и response ограничены отдельно: UTF-8 размер каждого ≤ 4 MiB; превышение до обработки возвращает MESSAGE_TOO_LARGE, без частичного выполнения.
+- Heartbeat при backup/import: p95 ≤ 100 мс, максимум ≤ 500 мс. Restart ≤ 10 с от подтверждённого завершения процесса до первого успешного health RPC.
+- Cold start ≤ 2,0 с от запуска приложения до первого успешного health RPC; не менее 30 измерений, median/p95, фиксированная reference VM и описанная тестовая БД.
+- Проверить backup/restore на WAL, принудительный kill sidecar и updater N→N+1 с реальной заменой sidecar.exe.
+- Цель сжатого NSIS installer ≤ 60 MiB; при превышении D0 не объявляется pass без отдельного решения владельца.
+
+**Выход D0:** D0a и D0b полностью пройдены, есть CI артефакты, измерения и протокол чистой VM. Gate B рассматривается только после независимого ревью. Hosted windows-latest подтверждает сборку/тесты, но не заменяет чистую Windows VM.
 
 ### D1 — Основа desktop-приложения
 
-- Создать desktop workspace с Tauri 2, React/TypeScript/Vite и Rust-командами.
-- Реализовать sidecar lifecycle и строгий JSONL RPC-протокол.
-- Установить single-instance поведение, безопасные логи, crash recovery и shutdown.
-- Определить структуру %LOCALAPPDATA%\\StalcraftCompanion\\ и правила миграции пользовательских данных.
-- Настроить Windows CI для development build и NSIS artifact.
+- Создать продукционный desktop workspace после Gate B: Tauri 2, React/TypeScript/Vite, Rust commands и sidecar lifecycle.
+- Реализовать spawn, ready, health, restart/backoff, stderr logging, graceful shutdown и строгий JSONL RPC.
+- Включить Windows Job Object kill-on-close и tauri-plugin-single-instance.
+- При закрытии/updater прекратить новые RPC, завершить/откатить transaction, дождаться DB actor, выполнить WAL checkpoint, закрыть DB connections и дождаться выхода sidecar.
+- Создать %LOCALAPPDATA%/StalcraftCompanion/ со структурой user.db/content/media/backups/logs.
+- Локальный owner bootstrap создаёт единственную owner/profile запись и owner_initialized_at; email/password и server sessions не переносятся.
+- Выбрать WebView2 mode и задокументировать требования интернета/размер. До Authenticode предупредить о возможных SmartScreen prompts.
+- Настроить Windows CI и NSIS artifact.
 
-**Выход:** чистая Windows установка/запуск/закрытие, smoke RPC и отсутствие необходимости системного Node.js.
+**Выход:** чистая установка/запуск/закрытие, smoke RPC, нет требования системного Node.js, sidecar корректно останавливается перед обновлением.
 
 ### D2 — SQLite storage и схема
 
-- Спроектировать SQLite DDL и миграционный runner.
-- Ввести SqlitePool/StorageAdapter с единым путём чтения и транзакционной записи.
-- Портировать constraints, indexes, triggers и UDF; разделить автоматический перенос SQL и ручные переписывания.
-- Реализовать BEGIN IMMEDIATE, сериализацию writer, beforeCommit проверки и rollback.
-- Портировать PG integrity matrix и все тесты критичных инвариантов.
-- Добавить миграционный аудит, версию схемы и безопасную резервную копию до обновления схемы.
+- Спроектировать SQLite DDL и миграционный runner; закрепить runtime Node 26.15.0.
+- DB actor единолично владеет соединением. StorageAdapter не экспортирует raw Database сервисам.
+- На каждом соединении проверить baseline: WAL, foreign_keys=ON, recursive_triggers=ON, busy_timeout ≥ 5000 мс, synchronous=FULL, trusted_schema=OFF, allowExtension=false и defensive mode.
+- Под trusted_schema=OFF schema objects используют только встроенные innocuous функции. UDF разрешены только top-level SQL адаптера; проверки с custom functions переносятся в JS beforeCommit.
+- setAuthorizer запрещает PRAGMA, ATTACH/DETACH, transaction-control, изменение схемы и загрузку расширений в service mode; миграции выполняются отдельным allowlisted path.
+- Runtime guard: ровно один statement на вызов; запрет BEGIN/COMMIT/ROLLBACK/SAVEPOINT/RELEASE/END, PRAGMA, ATTACH/DETACH, VACUUM, multi-statement, INSERT OR REPLACE и UPDATE OR REPLACE. Только regex недостаточен; использовать parser/tokenizer + SQLite authorizer + статический CI guard.
+- Все DML в явной write-транзакции с эксклюзивным lease; неконтролируемый autocommit отклоняется; никакого interleaving RPC внутри transaction.
+- Backup/VACUUM выполняются только внутренним кодом DB actor и вне транзакции. Restore/verify — отдельное служебное соединение/временный файл с тем же PRAGMA baseline; не доступны произвольному RPC.
+- Перенести DDL, CHECK, индексы, триггеры и UDF; матрица — 35 обычных + 4 deferred PostgreSQL constraint trigger objects и 13 функций.
+- Переписать LATERAL, DISTINCT ON, FILTER, array_agg, JSONB, ANY, ILIKE/casefold, citext и другие несовместимые конструкции. Для кириллицы — проверенный casefold top-level UDF или нормализованные колонки.
+- Перенести packages/db/tests/integrity.test.ts и migrations.test.ts либо зафиксировать актуальные аналоги. Добавить SQL-guard на forbidden PostgreSQL syntax/raw SQL outside adapter.
+- Перед каждой schema migration создавать backup и проверять restore/integrity_check.
 
-**Выход:** тесты всех инвариантов зелёные; запрещённые записи откатываются целиком; SQLite restore проходит на чистом каталоге.
+**Выход:** все инварианты проходят SQLite tests; каждый bypass test блокируется/откатывается; restore проходит в чистом каталоге.
 
-### D3 — Перенос доменных модулей
+### D3 — Перенос реализованных доменных модулей
 
-Порядок переноса определяется зависимостями и наличием тестов:
+Каждый модуль переносится отдельным PR с SQL-планом, parity-тестами и runtime tests. Переносится только реально существующий код packages/core:
 
-1. sources и общие validators;
+1. sources и validators;
 2. guides, snapshots, immutable versions;
 3. claims/evidence и review history;
 4. imports и идемпотентность;
-5. quests/dialogues/scripts и cycle guard;
-6. items/rewards;
+5. quests и dialogues;
+6. items;
 7. monitoring и локальный scheduler;
-8. backup/restore.
+8. backup/restore и LocalBlobStore — в согласованной ответственности с D4.
 
-Каждый модуль переносится отдельным PR с SQL-планом, parity-тестами и проверкой того, что существующая бизнес-логика не изменилась.
+auth переносится только как локальный owner bootstrap/access model; существующие email/password, Argon2id и серверные sessions не переносятся. packages/core/src/scripts/bootstrap-owner.ts не переносится как есть: он привязан к старой accounts/Argon2id модели и заменяется локальным bootstrap из D1. Другие scripts переносятся только после отдельного аудита каждого скрипта.
 
-**Выход:** доменные сценарии проходят SQLite unit/integration tests; не осталось незадокументированных PostgreSQL-запросов в перенесённом модуле.
+Отдельных реализованных rewards, characters или map core-модулей нет. Таблицы и заглушки не являются реализованной функцией; они относятся к будущей разработке D5b. SQL из Next.js server pages (включая LATERAL в dialogues/quests) переносится в core/RPC, не копируется в React UI.
 
-### D4 — Локальные файлы и пакеты контента
+**Выход:** перенесённые сценарии проходят SQLite unit/integration parity tests; запрещённые PG-конструкции отсутствуют.
 
-- Заменить S3 на LocalBlobStore и атомарную запись файлов.
-- Ввести версионированные пакеты гайдов/источников, манифесты и контрольные суммы.
-- Разделить пользовательские данные и неизменяемые пакеты контента.
-- Обеспечить безопасное переключение активного пакета и откат предыдущей версии.
-- Перенести медиа так, чтобы приложение не удаляло пользовательские файлы при обновлении.
-- Оставить мониторинг источников локальным и настраиваемым; manual_owner_observation никогда не опрашивать.
+### D4 — Локальные файлы и подписанные content packs
 
-**Выход:** приложение открывает сохранённый контент офлайн; целостность пакета проверяется до активации; rollback не затрагивает прогресс.
+- Заменить S3 на LocalBlobStore с атомарной записью.
+- Разделить user.db, immutable content packs, media и backups.
+- Пакет включает packVersion, minAppVersion, schema version, file list и SHA-256; обязательна Ed25519/minisign подпись с отдельным ключом. Публичный ключ встроен в приложение.
+- Проверять подпись, хеши, совместимость, anti-rollback до активации. Процедура ротации ключа и утраты приватного ключа документирована.
+- Распаковка только в staging; запрет absolute paths, ../, symlink; лимиты количества файлов, каждого файла, общего распакованного объёма и compression ratio.
+- Атомарно менять active pack pointer после полной проверки. При ошибке старая версия остаётся активной.
+- Rollback не откатывает user.db/прогресс. Если активный pack не содержит entity ID из пользовательского прогресса, сохранять ссылку и отображать unavailable/archived placeholder; не удалять и не переназначать автоматически.
+- Сохранять лицензии, автора и атрибуцию map_sources; S3 object key заменяется локальным blob. manual_owner_observation не опрашивается автоматически.
 
-### D5 — Desktop UI и функциональные сценарии
+**Выход:** офлайн-контент доступен; подпись/лимиты/совместимость проверяются до активации; zip-slip/zip-bomb tests проходят; rollback не затрагивает прогресс.
 
-- Перенести сценарии интерфейса с Next.js на React/Vite SPA.
-- Подключить UI только к типизированным RPC-методам; не открывать прямой shell/SQL доступ.
-- В первую очередь реализовать оболочку и локальный owner-gate, затем каталог гайдов, просмотр версий, поиск, профили персонажей и прогресс.
-- Карты, тайники, награды и расширенные инструменты добавлять по функциональной матрице и проверенным источникам.
-- Сохранять состояния загрузки/ошибок и доступность клавиатуры.
+### D5 — UI и функциональные сценарии
 
-**Выход:** все функции, объявленные в MVP, имеют desktop-сценарии и автоматические тесты; прогресс раздельный по персонажам.
+**D5a — desktop parity существующих функций**
+- Перенести уже реализованные сценарии Next.js на React/Vite SPA.
+- UI вызывает только типизированный RPC, без shell/SQL доступа.
+- Перенести каталог гайдов, snapshots, claims/review, imports, quests/dialogues, items, monitoring/settings и прочие фактически реализованные сценарии.
+- Вынести SQL из server pages в core/RPC.
+- Пирамида тестов: unit/domain; SQLite integration/invariants; RPC contract/concurrency; React component/a11y; Tauri E2E на Windows через tauri-driver/WebDriver. Если выбран эквивалент, он должен быть назван в D1, иметь автоматический запуск на Windows и покрывать реальное Tauri window + RPC lifecycle. Next.js Playwright/PostgreSQL tests не засчитываются как Tauri E2E.
+- Сохранить offline сценарии, доступность клавиатуры и обработку ошибок.
 
-### D6 — Резервные копии, обновления и релизы
+**D5b — новая продуктовая разработка**
+- Профили персонажей, раздельный прогресс и чек-листы.
+- Карта, тайники и маркеры.
+- Центр наград и другие функции из будущих продуктовых этапов.
+- Каждый блок получает отдельные требования, задачи, игровые источники и тесты. Новые функции не включаются в migration parity до реализации.
 
-- Реализовать SQLite online backup, backup media, manifest, SHA-256 и проверку восстановления.
-- Настроить GitHub Releases и Tauri updater с проверкой подписи.
-- Хранить private signing key только в GitHub Secrets; предусмотреть ротацию и резервную копию ключа по безопасной процедуре.
-- Публиковать контентные пакеты отдельно от приложения с независимой проверкой подписи/хеша.
-- Проверить обновление поверх предыдущей версии, rollback контента и сохранение пользовательских данных.
-- Настроить Windows x64 сборку на windows-latest и выпуск NSIS setup.exe.
+**Выход:** D5a имеет доказанную parity; D5b живёт отдельным roadmap и не блокирует миграцию уже работающих функций.
 
-**Выход:** воспроизводимая установка и обновление из Releases; все ключи и секреты отсутствуют в репозитории; backup можно восстановить.
+### D6 — Бэкапы, обновления и релизы
 
-### D7 — Полный переход и очистка legacy
+- Ежедневный SQLite online backup + media backup; перед миграцией схемы/обновлением — дополнительный backup.
+- Сохранять RPO ≤ 24 ч и RTO ≤ 2 ч; стартовая ротация 7 daily + 4 weekly; еженедельный restore verification; ручной экспорт во внешнюю папку/носитель.
+- App updater и content pack имеют независимые подписи/ключи. Private updater key хранится только в GitHub Secrets; ротация/восстановление ключа документированы.
+- Проверить N→N+1 и N→N+2, shutdown sidecar/Job Object/WAL checkpoint, замену sidecar.exe, повторный запуск и сохранность user.db/media.
+- Проверить content rollback при наличии пользовательского прогресса и entity IDs, отсутствующих в старом пакете.
+- Windows x64 CI на windows-latest собирает NSIS setup.exe; чистая Windows VM остаётся отдельным доказательством.
+- Uninstall не удаляет %LOCALAPPDATA% без явного согласия.
 
-- Сверить функциональную матрицу web-версии и desktop-версии.
-- Проверить сценарии с чистым профилем, существующим профилем, несколькими персонажами, повреждённым пакетом и недоступной сетью.
-- Перенести необходимые данные/контент, если это требуется, с dry-run, backup и отчётом.
-- Только после подтверждённого desktop parity решить судьбу apps/web, PostgreSQL, pg-boss, S3, Docker Compose и прежнего deploy CI.
+**Выход:** воспроизводимая установка/обновление, подписи проверяются, backup восстанавливается, пользовательские данные сохраняются.
+
+### D7 — Завершение перехода и legacy
+
+- Вести parity-матрицу: функция → web status → desktop status → тест/доказательство/PR.
+- Проверить новый и существующий профиль, персонажей (после D5b), повреждённый/устаревший пакет, rollback, offline, аварийный sidecar и восстановление backup.
+- Переносить реальные данные только при необходимости: dry-run, backup, отчёт переноса/пропуска и ручная сверка.
+- После подтверждённой D5a parity и отдельного решения по D5b рассмотреть судьбу apps/web, PostgreSQL, pg-boss, S3, Docker Compose и legacy deploy CI.
+- Удаление каждого legacy-компонента — отдельный PR после доказательства его замены.
 - Обновить PROJECT_BRIEF, ARCHITECTURE, DATA_MODEL, TASKS, ROADMAP, PROJECT_STATUS и AI_HANDOFF.
 
-**Выход:** основной продукт — устанавливаемая Windows-утилита; старые серверные компоненты либо удалены отдельными проверенными PR, либо явно сохранены как инструменты миграции/разработки.
+**Выход:** основной продукт — Windows desktop utility; все существующие функции имеют parity; legacy удаляется только после доказательства замены.
 
-## Контрольные инварианты для каждого этапа
+## Общие контрольные инварианты
 
-- Append-only revisions: UPDATE/DELETE запрещены.
-- Published guide snapshots immutable и ссылаются на точные pinned revisions.
-- manual_owner_observation и EXBO seed защищены; ручное наблюдение не включается в polling.
-- Evidence-gated recommendations не могут обходить review/confidence gates.
+- Append-only revisions: UPDATE/DELETE/REPLACE обходы запрещены и протестированы.
+- Published snapshots immutable и указывают точные pinned revisions.
+- beforeCommit запускается до COMMIT в той же транзакции; ошибка даёт полный ROLLBACK.
+- Все DML проходят DB actor/StorageAdapter; autocommit и interleaving не обходят проверки.
+- manual_owner_observation и EXBO seed защищены; ручное наблюдение не включено в polling.
+- Evidence-gated recommendations не обходят review/confidence gates.
 - Quest dependency graph не принимает циклы.
-- User progress и choices не смешиваются между персонажами.
-- Импорт идемпотентен и не создаёт дубликаты при повторе.
-- Обновление приложения/контент-пака не удаляет пользовательскую БД, медиа и резервные копии.
-- Любая ошибка commit-hook откатывает всю write-транзакцию.
+- User progress и choices не смешиваются между персонажами; rollback content не теряет ссылки и прогресс.
+- Импорт идемпотентен.
+- Подпись, anti-rollback и path/size limits проверяются до активации контент-пака.
+- Обновления не удаляют пользовательскую БД, media и backups.
+- После crash sidecar БД проходит integrity_check; частично зафиксированной транзакции нет.
 
 ## Организация работы
 
-- **ChatGPT:** архитектура, декомпозиция, независимый разбор PR, проверка схемы/SQL/инвариантов, контроль CI и документации.
-- **QwenWork:** реализация отдельных этапов в отдельных ветках и PR, воспроизводимые тесты и отчёты.
-- **Владелец:** утверждение ADR и продуктовых развилок; PR остаются открытыми до независимого ревью. Ни один PR не объединяется без предусмотренного процесса и проверки CI.
+- **ChatGPT:** архитектура, декомпозиция, независимый review PoC, проверка схемы/SQL/инвариантов, контроль CI и документации.
+- **QwenWork:** реализация только D0 PoC после Gate A; отдельные ветка и Draft PR, воспроизводимые тесты и результаты. D1+ разрешены лишь после Gate B.
+- **Владелец:** Gate A выдан; Gate B принимается только после полного отчёта и независимого ревью. PR остаются открытыми до независимой проверки; merge выполняется только в согласованном процессе.
 
 ## Текущее состояние
 
 - main: d3922f51d262af8c3a24c662dcdf9e5b4a0758a4.
-- PR #46: T-306, Draft, открыт и не объединён; его веб-страницы не считаются конечной desktop-реализацией.
-- PR #50: документационный Draft, не объединён; актуальный head отслеживается в PR. CI #421 (11/11 success) относится только к исходному head c55bd10; run для ревью-правок пока не обнаружен, поэтому обновлённые документы не считаются проверенными CI.
-- Desktop implementation: не начата; сначала требуется решение по ADR-0035 и PoC D0.
-
-
-## Нормативные уточнения по независимому ревью PR #50
-
-Этот раздел имеет приоритет над любыми более ранними формулировками плана, которые расходятся с ним. Gate A и Gate B не считаются выданными автоматически.
-
-### Gate A / Gate B
-
-- До Gate A разрешены только документация и ревью. Gate A — явное одобрение владельцем направления D и предложенной локальной модели доступа плюс отдельное разрешение на изолированный D0 PoC; это не разрешение на перенос продуктового кода.
-- Gate B — отдельное принятие ADR-0035 после полного успешного D0. Только после Gate B начинаются D1+ и перенос продуктовых модулей.
-
-### Общие инженерные обязательства
-
-- Node sidecar для PoC закрепляется на 26.15.0. node:sqlite и better-sqlite3 синхронны; лучшее решение по RC/упаковке выбирается отдельно от решения по event-loop blocking.
-- Главный поток sidecar занимается JSONL/stdin/stdout IPC и heartbeat. SQLite connection принадлежит отдельному worker_threads DB actor с сериализованной очередью, backpressure и exclusive transaction lease.
-- На каждом SQLite соединении: WAL, foreign_keys=ON, recursive_triggers=ON, busy_timeout ≥ 5000 мс (старт), synchronous=FULL до отдельного решения, trusted_schema=OFF после проверки UDF. Запретить REPLACE/INSERT OR REPLACE, ATTACH, writable_schema и PRAGMA, отключающие целостность.
-- Все DML проходит через StorageAdapter. Мутация вне явной транзакции отклоняется или оборачивается в транзакцию с тем же beforeCommit. Commit-hook выполняется до COMMIT на том же соединении; ошибка означает ROLLBACK. Interleaving RPC и вложенные transaction lease запрещены.
-- Тестировать все обходы: autocommit DML, recursive_triggers=OFF/REPLACE, опасные PRAGMA/ATTACH, параллельные RPC на одном соединении, kill sidecar mid-transaction и восстановление integrity_check.
-- Поиск по кириллице не должен полагаться на SQLite lower()/LIKE; casefold-UDF или нормализованные поля покрываются тестами.
-- Heartbeat при backup/import: p95 ≤ 100 мс, максимум ≤ 500 мс; 32 параллельных RPC, message limit 4 MiB, bounded queue/backpressure, restart после kill ≤ 10 с. Ready — только после завершения миграций. Холодный запуск измеряется до первого успешного RPC на фиксированной машине и целится в ≤ 2 с.
-- Clean Windows подтверждается отдельной Windows 11 x64 VM/Sandbox, не windows-latest: протокол проверки where node, служб PostgreSQL и Docker, SHA-256 installer и транскрипт. windows-latest подтверждает только сборку/тесты.
-- Перед заменой sidecar updater закрывает приём RPC, завершает/откатывает transaction, ждёт DB actor, делает WAL checkpoint, закрывает DB и дожидается завершения child process/Job Object; тест N→N+1 должен реально заменить sidecar.exe на Windows.
-
-### Локальный доступ, user data и контент
-
-- Предлагаемая v1-модель: один локальный owner bootstrap внутри приложения, без email/password, Argon2id, server sessions, cookies, CSRF и rate-limit; Windows account + NTFS ACL — граница доступа. user.db не зашифрован приложением; UI owner-gate не защищает файл от процессов того же Windows-пользователя. Это требует Gate A.
-- user.db содержит пользовательские профили/настройки/прогресс и указатель activePackVersion. Immutable контент находится отдельно в content/packs/<packVersion>; media и backups — отдельные каталоги. Rollback пакета не восстанавливает старую user.db и не затрагивает прогресс/медиа.
-- Каждый контент-пакет имеет packVersion, minAppVersion, список файлов, SHA-256 и обязательную Ed25519/minisign подпись отдельным ключом; публичный ключ встроен в приложение. Проверить подпись/хеш/совместимость/anti-rollback до активации. Реализовать ротацию ключей и документировать последствия потери приватного ключа.
-- Распаковка только в staging; запрет абсолютных путей, ../ и symlink; лимиты на число файлов, размер файлов, общий распакованный объём и коэффициент сжатия; активация атомарна, при отказе активен старый пакет.
-- Backup: сохранить RPO ≤ 24 ч и RTO ≤ 2 ч; ежедневная копия при использовании и перед миграцией схемы/обновлением; стартовая ротация 7 daily + 4 weekly; еженедельный restore verification; ручной экспорт во внешнюю папку/носитель. Копия на том же диске не заменяет внешнюю.
-- WebView2 downloadBootstrapper может требовать интернет, если runtime отсутствует; offlineInstaller увеличивает размер. D0 фиксирует выбор и размер. До Authenticode документировать возможное предупреждение SmartScreen. Uninstall не удаляет %LOCALAPPDATA% без согласия.
-
-### Уточнённый объём D0–D7
-
-- **D0:** только после Gate A; PoC включает guides workflow, DB actor, trigger/commit-hook, все обходные тесты, kill mid-transaction, integrity_check, backup/import heartbeat, packaging запасного драйвера, чистую Windows VM, WebView2 и updater N→N+1.
-- **D1:** lifecycle/Job Object/single-instance/graceful shutdown, безопасные каталоги, RPC-контракт и тестовый контур; тест реальной замены sidecar при updater.
-- **D2:** полный SQLite baseline, запрет опасных SQL/PRAGMA, transaction lease, autocommit guard, SQL-guard и Unicode casefold. Переносить матрицу packages/db/tests/integrity.test.ts и migrations.test.ts либо документировать актуальные аналоги; проверять все 35 обычных + 4 deferred PG trigger objects и 13 уникальных функций.
-- **D3:** переносить только реально реализованные core modules: auth, claims, dialogues, guides, imports, items, monitoring, quests, scripts, sources. Отдельного реализованного rewards/characters/map core-модуля нет; таблицы/заглушки не означают готовую функцию. rewards вынести из migration parity в новую разработку. SQL из apps/web server pages переносится в core/RPC, не копируется в React.
-- **D4:** immutable content packs отдельно от user.db, подпись/anti-rollback/лимиты архива/atomic activation; сохранять map_sources attribution/licensing при замене S3 на локальные blobs.
-- **D5a:** parity только уже реализованных функций и сценариев; новая разработка персонажей/прогресса/карты/наград — D5b с отдельными требованиями и задачами. Тестовая пирамида: unit/domain, SQLite integration, RPC contract/concurrency, React component/a11y, Tauri E2E на Windows через tauri-driver/WebDriver или обоснованный эквивалент. Существующий Next.js Playwright не считается Tauri E2E.
-- **D6:** единая ответственность за backup implementation (D2/D3) и release policy/restore verification (D6); независимые подписи updater и контента; sidecar shutdown до update.
-- **D7:** обязательная parity-матрица функция → web status → desktop status → тест/доказательство; legacy удаляется только отдельными PR после подтверждённого parity.
-
-### Исправления фактического объёма
-
-В текущем audit modules list не содержит rewards, characters или map как реализованных packages/core модулей. Не записывать D5 как «все функции MVP», если часть функций пока существует только в схеме/заглушках. Завершение desktop migration измеряется parity уже реализованного, а не недоказанным выполнением будущих продуктовых этапов.
+- Gate A: одобрен владельцем 2026-12-29; разрешён только изолированный D0 PoC.
+- Gate B: не выдан; ADR-0035 остаётся proposed.
+- PR #46: T-306, Draft, открыт и не объединён; его Next.js страницы не являются конечной desktop-реализацией.
+- PR #50: документационный Draft, открыт и не объединён. Независимое ревью r2 проверило head 976bc37; CI run #424 прошёл 10/11, единственный failure — Prettier на двух документах. После текущих правок требуется новый CI на новом head.
+- D0 implementation: разрешена, но ещё не начата. Продуктовый перенос не начат.
