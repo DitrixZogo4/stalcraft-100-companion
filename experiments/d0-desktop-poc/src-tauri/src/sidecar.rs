@@ -408,6 +408,7 @@ fn spawn_process(shared: &Arc<Shared>, generation: u64) -> Result<LiveProcess, R
         *info = None;
     }
     let mut command = Command::new(&spec.node_bin);
+    command.arg(&spec.entry);
     command.args(&spec.args);
     command
         .stdin(Stdio::piped())
