@@ -21,6 +21,8 @@ let counter = 0;
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on("line", (line) => {
   const req = JSON.parse(line);
+  // Fake sidecar diagnostics include an unexpected secret field that must be stripped by the Rust sanitizer.
+  console.error(JSON.stringify({ level: "info", event: "fake_rpc", method: req.method, secret: "RUSTLOG_SECRET_STDERR" }));
   if (req.method === "echo") {
     counter += 1;
     send({ id: req.id, ok: true, result: { method: req.method, params: req.params, counter, pid: process.pid } });
@@ -316,6 +318,7 @@ fn bounded_stdout_parser_rejects_oversized_and_malformed_lines_and_restarts_with
     for log_text in [&app_log, &sidecar_log] {
         assert!(!log_text.contains("RUSTLOG_SECRET_BADJSON"), "unexpected stdout content leaked to logs");
         assert!(!log_text.contains("RUSTLOG_SECRET_UNEXPECTED"), "unexpected stdout content leaked to logs");
+        assert!(!log_text.contains("RUSTLOG_SECRET_STDERR"), "unexpected stderr field leaked to logs");
         assert!(!log_text.contains(secret), "RPC params leaked to logs");
         assert!(!log_text.contains("SSSSSSSS"), "oversized stdout payload leaked to logs");
     }
