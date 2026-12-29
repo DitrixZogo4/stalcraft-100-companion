@@ -270,6 +270,97 @@ fn run_headless_restart_probe(app: &tauri::AppHandle) -> i32 {
     }
 }
 
+/// Version/backup context for the final fail-closed updater control path.
+#[derive(Debug, Clone)]
+pub struct PreparedUpdate {
+    pub current_version: String,
+    pub remote_version: String,
+    pub endpoint: String,
+    pub pre_update_backup: Value,
+    pub remote_notes: String,
+}
+
+/// Requires both the supervisor confirmation flag and a fully valid
+/// `shutdown_complete` payload before any installer code may run.
+fn confirm_shutdown_for_update(manager: &SidecarManager) -> Result<Value, RpcError> {
+    let shutdown = manager.last_shutdown();
+    if !manager.shutdown_confirmed() {
+        let reason = if shutdown.is_some() {
+            "shutdown_confirmation_rejected"
+        } else {
+            "shutdown_confirmation_missing"
+        };
+        return Err(RpcError::with_details(
+            "PRE_UPDATE_SHUTDOWN_FAILED",
+            "sidecar did not confirm safe shutdown before update install",
+            json!({ "reason": reason, "shutdown": shutdown }),
+        ));
+    }
+    let Some(shutdown) = shutdown else {
+        return Err(RpcError::with_details(
+            "PRE_UPDATE_SHUTDOWN_FAILED",
+            "sidecar did not return a shutdown acknowledgement",
+            json!({ "reason": "shutdown_ack_missing" }),
+        ));
+    };
+    if let Err(reason) = sidecar::validate_shutdown_ack(&shutdown) {
+        return Err(RpcError::with_details(
+            "PRE_UPDATE_SHUTDOWN_FAILED",
+            "sidecar shutdown acknowledgement failed validation",
+            json!({ "reason": reason, "shutdown": shutdown }),
+        ));
+    }
+    Ok(shutdown)
+}
+
+/// Real updater control path: shut the sidecar down, fail closed unless the
+/// acknowledgement is complete, and only then prepare/report and invoke the
+/// install closure (which calls `update.download_and_install` in production).
+pub async fn finish_prepared_install<F, Fut>(
+    manager: &SidecarManager,
+    prepared: &PreparedUpdate,
+    install: F,
+) -> Result<(), RpcError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    manager.shutdown();
+    let shutdown = confirm_shutdown_for_update(manager)?;
+
+    // Report the install intent before calling the updater: on Windows the plugin
+    // runs the NSIS installer and terminates this process itself.
+    print_json_line(&json!({
+        "ok": true,
+        "updated": true,
+        "stage": "installing",
+        "currentVersion": prepared.current_version.clone(),
+        "remoteVersion": prepared.remote_version.clone(),
+        "endpoint": prepared.endpoint.clone(),
+        "preUpdateBackup": prepared.pre_update_backup.clone(),
+        "sidecarShutdown": shutdown,
+    }));
+    install().await.map_err(|message| {
+        RpcError::with_details(
+            "UPDATE_INSTALL_FAILED",
+            format!("update download/verify/install failed: {message}"),
+            json!({
+                "currentVersion": prepared.current_version.clone(),
+                "remoteVersion": prepared.remote_version.clone(),
+                "remoteNotes": prepared.remote_notes.clone(),
+            }),
+        )
+    })?;
+    print_json_line(&json!({
+        "ok": true,
+        "updated": true,
+        "stage": "installed",
+        "currentVersion": prepared.current_version.clone(),
+        "remoteVersion": prepared.remote_version.clone(),
+    }));
+    Ok(())
+}
+
 async fn run_headless_update(app: &tauri::AppHandle, endpoint: String) -> i32 {
     let current_version = app.package_info().version.to_string();
     let url = match Url::parse(&endpoint) {
@@ -327,53 +418,23 @@ async fn run_headless_update(app: &tauri::AppHandle, endpoint: String) -> i32 {
             );
         }
     };
-    manager.shutdown();
-    let shutdown = manager.last_shutdown();
-    let db_closed = shutdown
-        .as_ref()
-        .and_then(|value| value.get("dbClosed"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !db_closed {
-        return headless_error(
-            "PRE_UPDATE_SHUTDOWN_FAILED",
-            "sidecar did not confirm database close before update install",
-            shutdown,
-        );
-    }
-
-    // Report the install intent before calling the updater: on Windows the plugin
-    // runs the NSIS installer and terminates this process itself.
-    print_json_line(&json!({
-        "ok": true,
-        "updated": true,
-        "stage": "installing",
-        "currentVersion": current_version,
-        "remoteVersion": remote_version,
-        "endpoint": endpoint,
-        "preUpdateBackup": backup,
-        "sidecarShutdown": shutdown,
-    }));
-    match update.download_and_install(|_chunk, _total| {}, || {}).await {
-        Ok(()) => {
-            print_json_line(&json!({
-                "ok": true,
-                "updated": true,
-                "stage": "installed",
-                "currentVersion": current_version,
-                "remoteVersion": remote_version,
-            }));
-            0
-        }
-        Err(error) => headless_error(
-            "UPDATE_INSTALL_FAILED",
-            format!("update download/verify/install failed: {error}"),
-            Some(json!({
-                "currentVersion": current_version,
-                "remoteVersion": remote_version,
-                "remoteNotes": remote_body,
-            })),
-        ),
+    let prepared = PreparedUpdate {
+        current_version: current_version.clone(),
+        remote_version: remote_version.clone(),
+        endpoint: endpoint.clone(),
+        pre_update_backup: backup,
+        remote_notes: remote_body,
+    };
+    match finish_prepared_install(&manager, &prepared, move || async move {
+        update
+            .download_and_install(|_chunk, _total| {}, || {})
+            .await
+            .map_err(|error| format!("{error}"))
+    })
+    .await
+    {
+        Ok(()) => 0,
+        Err(error) => headless_error(&error.code, error.message, error.details),
     }
 }
 

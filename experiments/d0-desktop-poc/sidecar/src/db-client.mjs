@@ -19,14 +19,15 @@ import { assertServiceSql } from "./sql-guard.mjs";
 const txStorage = new AsyncLocalStorage();
 
 export class DbClient {
-  /** @param {{ dbPath: string, backupsDir?: string }} options */
-  constructor({ dbPath, backupsDir }) {
+  /** @param {{ dbPath: string, backupsDir?: string, allowFaultInjection?: boolean }} options */
+  constructor({ dbPath, backupsDir, allowFaultInjection = false }) {
     this.dbPath = dbPath;
     this.backupsDir =
       backupsDir ??
       (dbPath && dbPath !== ":memory:"
         ? path.join(path.dirname(path.resolve(dbPath)), "backups")
         : null);
+    this.allowFaultInjection = allowFaultInjection === true;
     this.worker = null;
     this.pending = new Map();
     this.nextId = 1;
@@ -43,7 +44,11 @@ export class DbClient {
   async open() {
     if (this.worker) throw new AppError("ALREADY_OPEN", "DB client is already open");
     const worker = new Worker(new URL("./db-actor.mjs", import.meta.url), {
-      workerData: { dbPath: this.dbPath, backupsDir: this.backupsDir },
+      workerData: {
+        dbPath: this.dbPath,
+        backupsDir: this.backupsDir,
+        allowFaultInjection: this.allowFaultInjection,
+      },
     });
     this.worker = worker;
     worker.on("message", (msg) => this._onMessage(msg));
@@ -323,10 +328,28 @@ export class DbClient {
   async close() {
     if (!this.worker || this.closed) return null;
     let info = null;
+    let failure = null;
     try {
       info = await this._call("close");
-    } catch {
-      // worker may already be gone
+    } catch (error) {
+      // Preserve transport/actor failure instead of reporting a silent close.
+      const code = typeof error?.code === "string" ? error.code : "DB_CLOSE_FAILED";
+      const message = String(error?.message ?? error);
+      const sqliteCode = error?.details?.sqliteCode ?? null;
+      const closeError = { stage: "close", code, message, sqliteCode };
+      failure = {
+        closed: false,
+        rollbackAttempted: false,
+        rollbackSucceeded: false,
+        rolledBack: false,
+        checkpointed: false,
+        checkpoint: null,
+        closeError,
+        rollbackError: null,
+        checkpointError: null,
+        errors: [closeError],
+        ok: false,
+      };
     }
     this.closed = true;
     try {
@@ -334,6 +357,6 @@ export class DbClient {
     } catch {
       // ignore
     }
-    return info;
+    return info ?? failure;
   }
 }

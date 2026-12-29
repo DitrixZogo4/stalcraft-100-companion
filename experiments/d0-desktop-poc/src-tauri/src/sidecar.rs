@@ -146,6 +146,7 @@ struct Shared {
     shutdown_budget: Duration,
     log_dir: Option<PathBuf>,
     shutdown_confirmed: AtomicBool,
+    shutdown_rejected: AtomicBool,
     shutdown_info: Mutex<Option<Value>>,
 }
 
@@ -212,8 +213,12 @@ const SAFE_LOG_FIELDS: &[&str] = &[
     "shutdownDrainMs",
     "dbClosed",
     "rolledBack",
+    "rollbackAttempted",
+    "rollbackSucceeded",
     "checkpointed",
     "drained",
+    "actorOk",
+    "errorCount",
     "budgetMs",
     "bytes",
     "limit",
@@ -318,6 +323,65 @@ fn status_from(inner: &Inner) -> SidecarStatus {
     }
 }
 
+/// Strict validation of the sidecar `shutdown_complete` acknowledgement.
+/// Any missing/false mandatory flag, failed/inconsistent rollback state, or
+/// recorded close-stage error rejects the whole acknowledgement.
+pub fn validate_shutdown_ack(payload: &Value) -> Result<(), &'static str> {
+    let Some(object) = payload.as_object() else {
+        return Err("ack_not_object");
+    };
+    let require_true = |key: &str, reason: &'static str| -> Result<(), &'static str> {
+        match object.get(key) {
+            Some(Value::Bool(true)) => Ok(()),
+            _ => Err(reason),
+        }
+    };
+    require_true("ok", "ack_ok_not_true")?;
+    require_true("dbClosed", "ack_db_closed_not_true")?;
+    require_true("checkpointed", "ack_checkpointed_not_true")?;
+    require_true("drained", "ack_drained_not_true")?;
+
+    let rollback_attempted = match object.get("rollbackAttempted") {
+        Some(Value::Bool(value)) => *value,
+        _ => return Err("ack_rollback_attempted_missing_or_invalid"),
+    };
+    let rollback_succeeded = match object.get("rollbackSucceeded") {
+        Some(Value::Bool(value)) => *value,
+        _ => return Err("ack_rollback_succeeded_missing_or_invalid"),
+    };
+    if rollback_attempted && !rollback_succeeded {
+        return Err("ack_rollback_failed");
+    }
+    if rollback_succeeded && !rollback_attempted {
+        return Err("ack_rollback_inconsistent");
+    }
+    if let Some(rolled_back) = object.get("rolledBack") {
+        let rolled_back = rolled_back.as_bool().ok_or("ack_rolled_back_invalid")?;
+        if rolled_back != rollback_succeeded {
+            return Err("ack_rolled_back_inconsistent");
+        }
+    }
+    for (key, reason) in [
+        ("closeError", "ack_close_error_present"),
+        ("rollbackError", "ack_rollback_error_present"),
+        ("checkpointError", "ack_checkpoint_error_present"),
+    ] {
+        if let Some(value) = object.get(key) {
+            if !value.is_null() {
+                return Err(reason);
+            }
+        }
+    }
+    if let Some(errors) = object.get("errors") {
+        match errors {
+            Value::Array(items) if items.is_empty() => {}
+            Value::Array(_) => return Err("ack_errors_present"),
+            _ => return Err("ack_errors_invalid"),
+        }
+    }
+    Ok(())
+}
+
 fn handle_stdout_line(
     shared: &Arc<Shared>,
     generation: u64,
@@ -345,7 +409,6 @@ fn handle_stdout_line(
             return Ok(());
         }
         Some("shutdown_complete") => {
-            shared.shutdown_confirmed.store(true, Ordering::SeqCst);
             {
                 let mut info = shared
                     .shutdown_info
@@ -354,17 +417,52 @@ fn handle_stdout_line(
                 *info = Some(message.clone());
             }
             let flag = |name: &str| message.get(name).and_then(Value::as_bool).unwrap_or(false);
+            let already_rejected = shared.shutdown_rejected.load(Ordering::SeqCst);
+            let validation = validate_shutdown_ack(&message);
+            if let Ok(()) = validation {
+                if !already_rejected {
+                    shared.shutdown_confirmed.store(true, Ordering::SeqCst);
+                    log_app(
+                        shared,
+                        "info",
+                        "sidecar_shutdown_complete",
+                        json!({
+                            "generation": generation,
+                            "ok": true,
+                            "dbClosed": true,
+                            "rolledBack": flag("rolledBack"),
+                            "rollbackAttempted": flag("rollbackAttempted"),
+                            "rollbackSucceeded": flag("rollbackSucceeded"),
+                            "checkpointed": true,
+                            "drained": true,
+                            "actorOk": flag("actorOk"),
+                        }),
+                    );
+                    return Ok(());
+                }
+            }
+            let reason = validation.err().unwrap_or("ack_after_rejection");
+            shared.shutdown_confirmed.store(false, Ordering::SeqCst);
+            shared.shutdown_rejected.store(true, Ordering::SeqCst);
+            {
+                let mut inner = lock_inner(shared);
+                inner.last_error = Some(format!("sidecar shutdown rejected: {reason}"));
+            }
             log_app(
                 shared,
-                "info",
-                "sidecar_shutdown_complete",
+                "error",
+                "sidecar_shutdown_rejected",
                 json!({
                     "generation": generation,
+                    "reason": reason,
                     "ok": flag("ok"),
                     "dbClosed": flag("dbClosed"),
                     "rolledBack": flag("rolledBack"),
+                    "rollbackAttempted": flag("rollbackAttempted"),
+                    "rollbackSucceeded": flag("rollbackSucceeded"),
                     "checkpointed": flag("checkpointed"),
                     "drained": flag("drained"),
+                    "actorOk": flag("actorOk"),
                 }),
             );
             return Ok(());
@@ -400,6 +498,7 @@ fn handle_stdout_line(
 fn spawn_process(shared: &Arc<Shared>, generation: u64) -> Result<LiveProcess, RpcError> {
     let spec = shared.spec.clone();
     shared.shutdown_confirmed.store(false, Ordering::SeqCst);
+    shared.shutdown_rejected.store(false, Ordering::SeqCst);
     {
         let mut info = shared
             .shutdown_info
@@ -731,6 +830,7 @@ impl SidecarManager {
             shutdown_budget,
             log_dir: None,
             shutdown_confirmed: AtomicBool::new(false),
+            shutdown_rejected: AtomicBool::new(false),
             shutdown_info: Mutex::new(None),
         };
         Self {
@@ -869,9 +969,15 @@ impl SidecarManager {
             .clone()
     }
 
-    /// Whether the sidecar confirmed `shutdown_complete` during shutdown.
+    /// Whether the sidecar sent a valid `shutdown_complete` acknowledgement
+    /// during shutdown. A rejected or incomplete acknowledgement keeps this false.
     pub fn shutdown_confirmed(&self) -> bool {
         self.shared.shutdown_confirmed.load(Ordering::SeqCst)
+    }
+
+    /// Whether a `shutdown_complete` frame was explicitly rejected.
+    pub fn shutdown_rejected(&self) -> bool {
+        self.shared.shutdown_rejected.load(Ordering::SeqCst)
     }
 
     /// Sends one RPC request and waits for its response.
@@ -989,7 +1095,15 @@ impl SidecarManager {
                     Err(_) => exited = true,
                 }
             }
-            if exited && self.shared.shutdown_confirmed.load(Ordering::SeqCst) {
+            let confirmed = self.shared.shutdown_confirmed.load(Ordering::SeqCst);
+            let rejected = self.shared.shutdown_rejected.load(Ordering::SeqCst);
+            if confirmed && exited {
+                break;
+            }
+            // Policy: an explicit rejection ends the wait immediately; the child
+            // is killed below if it has not already exited. Silence still waits
+            // for the full grace budget.
+            if rejected {
                 break;
             }
             if Instant::now() >= deadline {
@@ -1005,18 +1119,29 @@ impl SidecarManager {
             false
         };
         let confirmed = self.shared.shutdown_confirmed.load(Ordering::SeqCst);
+        let rejected = self.shared.shutdown_rejected.load(Ordering::SeqCst);
+        let shutdown = self.last_shutdown();
+        let flag = |name: &str| {
+            shutdown
+                .as_ref()
+                .and_then(|value| value.get(name).and_then(Value::as_bool))
+                .unwrap_or(false)
+        };
         log_app(
             &self.shared,
-            if confirmed && !forced_kill { "info" } else { "warn" },
+            if confirmed && !forced_kill && !rejected { "info" } else { "warn" },
             "shutdown_finished",
             json!({
                 "confirmed": confirmed,
                 "forcedKill": forced_kill,
+                "reason": if rejected { Some("ack_rejected") } else if !confirmed { Some("ack_missing") } else { None },
                 "budgetMs": self.shared.shutdown_budget.as_millis() as u64,
-                "dbClosed": self
-                    .last_shutdown()
-                    .and_then(|value| value.get("dbClosed").and_then(Value::as_bool))
-                    .unwrap_or(false),
+                "dbClosed": flag("dbClosed"),
+                "rolledBack": flag("rolledBack"),
+                "rollbackAttempted": flag("rollbackAttempted"),
+                "rollbackSucceeded": flag("rollbackSucceeded"),
+                "checkpointed": flag("checkpointed"),
+                "drained": flag("drained"),
             }),
         );
         {
@@ -1029,6 +1154,17 @@ impl SidecarManager {
             }
         }
         let mut inner = lock_inner(&self.shared);
-        inner.state = "stopped".to_string();
+        inner.state = if confirmed {
+            "stopped".to_string()
+        } else {
+            "shutdown_failed".to_string()
+        };
+        if !confirmed && inner.last_error.is_none() {
+            inner.last_error = Some(if rejected {
+                "sidecar shutdown acknowledgement was rejected".to_string()
+            } else {
+                "sidecar shutdown was not confirmed".to_string()
+            });
+        }
     }
 }

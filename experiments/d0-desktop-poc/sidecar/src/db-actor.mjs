@@ -31,6 +31,12 @@ const BACKUPS_DIR =
       ? path.join(path.dirname(WORKER_DB_PATH), "backups")
       : null;
 
+// Managed close-stage failures exist only for development/CI entries that
+// explicitly opt in. Production bootstrap never sets allowFaultInjection, so
+// production actors reject `configureFaults` as an unknown op.
+const ALLOW_FAULT_INJECTION = workerData?.allowFaultInjection === true;
+const injectedFaults = { rollback: false, checkpoint: false, close: false };
+
 /** @type {Database | null} */
 let db = null;
 let internalMode = true;
@@ -707,40 +713,152 @@ async function restoreFromStagingOp(msg) {
   }
 }
 
-async function closeDatabase() {
-  if (!db) return { closed: true, rolledBack: false, checkpointed: false };
-  let rolledBack = false;
-  if (activeLease) {
-    try {
-      withInternal(() => db.exec("ROLLBACK"));
-    } catch {
-      // best effort
-    }
-    activeLease = null;
-    rolledBack = true;
+function configureFaults(msg) {
+  if (!ALLOW_FAULT_INJECTION) {
+    throw new AppError("UNKNOWN_OP", "unknown DB actor op: configureFaults");
   }
+  const faults = msg?.faults;
+  if (!faults || typeof faults !== "object" || Array.isArray(faults)) {
+    throw new AppError("INVALID_INPUT", "configureFaults requires a faults object");
+  }
+  for (const [key, value] of Object.entries(faults)) {
+    if (!(key in injectedFaults)) {
+      throw new AppError("INVALID_INPUT", `unknown fault stage: ${key}`);
+    }
+    if (typeof value !== "boolean") {
+      throw new AppError("INVALID_INPUT", `fault ${key} must be a boolean`);
+    }
+    injectedFaults[key] = value;
+  }
+  return { faults: { ...injectedFaults } };
+}
+
+function injectedFaultError(stage) {
+  const error = new Error(`injected ${stage} failure`);
+  error.code = "SQLITE_IOERR";
+  error.errcode = 10;
+  error.errstr = "injected fault";
+  return error;
+}
+
+/** Keeps the original message and diagnostic SQLite code for close-stage errors. */
+function closeStageError(stage, error) {
+  const record = error && typeof error === "object" ? error : {};
+  const mapped = mapError(error);
+  const mappedDetails = mapped.details && typeof mapped.details === "object" ? mapped.details : {};
+  return {
+    stage,
+    code: typeof record.code === "string" && record.code.length > 0 ? record.code : mapped.code,
+    message: typeof record.message === "string" ? record.message : String(error),
+    sqliteCode:
+      typeof record.errcode === "number"
+        ? record.errcode
+        : typeof mappedDetails.sqliteCode === "number"
+          ? mappedDetails.sqliteCode
+          : null,
+  };
+}
+
+/**
+ * Fail-closed close. Each stage is attempted independently so diagnostics for
+ * every failure survive; connection closure and safe DB termination are
+ * reported separately. ok=true requires a closed connection, a completed
+ * rollback when one was needed, a complete WAL checkpoint, and no errors.
+ */
+async function closeDatabase() {
+  const errors = [];
+  if (!db) {
+    const error = {
+      stage: "close",
+      code: "DB_NOT_OPEN",
+      message: "database connection is not open",
+      sqliteCode: null,
+    };
+    return {
+      closed: true,
+      rollbackAttempted: false,
+      rollbackSucceeded: false,
+      rolledBack: false,
+      checkpointed: false,
+      checkpoint: null,
+      closeError: null,
+      rollbackError: null,
+      checkpointError: null,
+      errors: [error],
+      ok: false,
+    };
+  }
+
+  let rollbackAttempted = false;
+  let rollbackSucceeded = false;
+  let rollbackError = null;
+  if (activeLease) {
+    rollbackAttempted = true;
+    try {
+      if (injectedFaults.rollback) throw injectedFaultError("rollback");
+      withInternal(() => db.exec("ROLLBACK"));
+      rollbackSucceeded = true;
+    } catch (error) {
+      rollbackError = closeStageError("rollback", error);
+      errors.push(rollbackError);
+    } finally {
+      activeLease = null;
+    }
+  }
+  const rolledBack = rollbackAttempted && rollbackSucceeded;
+
   let checkpointed = false;
   let checkpointResult = null;
+  let checkpointError = null;
   try {
+    if (injectedFaults.checkpoint) throw injectedFaultError("checkpoint");
     checkpointResult = withInternal(() => {
       const row = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
       return row ? Object.assign({}, row) : null;
     });
-    if (checkpointResult) {
-      checkpointed =
-        Number(checkpointResult.busy ?? 0) === 0 &&
-        Number(checkpointResult.checkpointed ?? 0) === Number(checkpointResult.log ?? 0);
+    if (!checkpointResult) {
+      throw new AppError("CHECKPOINT_INCOMPLETE", "WAL checkpoint returned no result");
     }
-  } catch {
-    // checkpoint failure must not prevent closing
+    checkpointed =
+      Number(checkpointResult.busy ?? 0) === 0 &&
+      Number(checkpointResult.checkpointed ?? 0) === Number(checkpointResult.log ?? 0);
+    if (!checkpointed) {
+      throw new AppError("CHECKPOINT_INCOMPLETE", "WAL checkpoint did not complete", {
+        checkpoint: checkpointResult,
+      });
+    }
+  } catch (error) {
+    checkpointError = closeStageError("checkpoint", error);
+    errors.push(checkpointError);
   }
-  db.close();
-  db = null;
+
+  let closed = false;
+  let closeError = null;
+  try {
+    if (injectedFaults.close) throw injectedFaultError("close");
+    db.close();
+    closed = true;
+  } catch (error) {
+    closeError = closeStageError("close", error);
+    errors.push(closeError);
+  } finally {
+    db = null;
+  }
+
+  const ok =
+    closed && (!rollbackAttempted || rollbackSucceeded) && checkpointed && errors.length === 0;
   return {
-    closed: true,
+    closed,
+    rollbackAttempted,
+    rollbackSucceeded,
     rolledBack,
     checkpointed,
     checkpoint: checkpointResult,
+    closeError,
+    rollbackError,
+    checkpointError,
+    errors,
+    ok,
   };
 }
 
@@ -770,6 +888,8 @@ async function handleMessage(msg) {
       return validateFileOp(msg);
     case "restoreFromStaging":
       return restoreFromStagingOp(msg);
+    case "configureFaults":
+      return configureFaults(msg);
     case "close":
       return closeDatabase();
     default:

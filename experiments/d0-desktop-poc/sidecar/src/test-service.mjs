@@ -19,6 +19,7 @@ const ALLOWED_TEST_ACTOR_OPS = new Set([
   "testBusy",
   "integrityCheck",
   "getPragmas",
+  "configureFaults",
 ]);
 
 const nowIso = () => new Date().toISOString();

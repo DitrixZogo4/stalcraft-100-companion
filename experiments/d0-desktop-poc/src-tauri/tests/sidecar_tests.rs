@@ -1,9 +1,12 @@
 use serde_json::{json, Value};
 use stalcraft_companion_lib::sidecar::{
-    check_request_size, sanitize_sidecar_line, RpcError, SidecarManager, MAX_IPC_BYTES,
+    check_request_size, sanitize_sidecar_line, validate_shutdown_ack, RpcError, SidecarManager,
+    MAX_IPC_BYTES,
 };
+use stalcraft_companion_lib::{finish_prepared_install, PreparedUpdate};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -43,8 +46,41 @@ rl.on("line", (line) => {
   }
 });
 rl.on("close", () => {
-  send({ type: "shutdown_complete", ok: true, reason: "stdin_end", dbClosed: true, rolledBack: false, checkpointed: true, drained: true });
+  send({
+    type: "shutdown_complete",
+    ok: true,
+    reason: "stdin_end",
+    dbClosed: true,
+    rolledBack: false,
+    rollbackAttempted: false,
+    rollbackSucceeded: false,
+    checkpointed: true,
+    drained: true,
+    checkpoint: { busy: 0, log: 0, checkpointed: 0 },
+    closeError: null,
+    rollbackError: null,
+    checkpointError: null,
+    errors: [],
+    actorOk: true
+  });
   setTimeout(() => process.exit(0), 20);
+});
+"#;
+
+/// Fake sidecar whose `shutdown_complete` payload is substituted per test.
+const FAKE_ACK_SIDECAR_TEMPLATE: &str = r#"
+import readline from "node:readline";
+const ack = __ACK__;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
+send({ type: "ready", protocol: 1, pid: process.pid });
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const req = JSON.parse(line);
+  if (req.method === "echo") send({ id: req.id, ok: true, result: { pid: process.pid } });
+});
+rl.on("close", () => {
+  send({ type: "shutdown_complete", ...ack });
+  setTimeout(() => process.exit(ack && ack.ok === true ? 0 : 1), 25);
 });
 "#;
 
@@ -362,11 +398,13 @@ fn shutdown_respects_confirmation_and_kills_only_after_budget() {
     );
     assert!(elapsed < Duration::from_secs(3), "must not wait beyond the grace budget");
     assert!(!manager.shutdown_confirmed());
+    assert!(!manager.shutdown_rejected());
     assert!(manager.last_shutdown().is_none());
-    assert_eq!(manager.status().state, "stopped");
+    assert_eq!(manager.status().state, "shutdown_failed");
     assert!(manager.status().pid.is_none());
     let app_log = fs::read_to_string(temp.path().join("logs").join("app.log")).unwrap();
     assert!(app_log.contains("forcedKill"));
+    assert!(!app_log.contains("\"event\":\"sidecar_shutdown_complete\""));
 }
 
 #[test]
@@ -500,10 +538,16 @@ fn production_bundled_node_storage_backups_logs_and_restart_persistence() {
     manager.shutdown();
     assert!(manager.shutdown_confirmed(), "sidecar must confirm shutdown_complete");
     let shutdown = manager.last_shutdown().expect("shutdown info");
+    assert_eq!(shutdown["ok"], true);
     assert_eq!(shutdown["dbClosed"], true);
     assert_eq!(shutdown["checkpointed"], true);
     assert_eq!(shutdown["rolledBack"], false);
+    assert_eq!(shutdown["rollbackAttempted"], false);
+    assert_eq!(shutdown["rollbackSucceeded"], false);
     assert_eq!(shutdown["drained"], true);
+    assert_eq!(shutdown["actorOk"], true);
+    assert_eq!(shutdown["closeError"], Value::Null);
+    assert_eq!(shutdown["errors"], json!([]));
     assert_eq!(manager.status().state, "stopped");
     let wal_path = storage.join("user.db-wal");
     let wal_size = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
@@ -543,4 +587,316 @@ fn production_bundled_node_storage_backups_logs_and_restart_persistence() {
     assert!(backups_arr.iter().any(|b| b["fileName"] == backup_file));
     second.shutdown();
     assert!(second.shutdown_confirmed());
+}
+
+fn valid_shutdown_ack() -> Value {
+    json!({
+        "type": "shutdown_complete",
+        "ok": true,
+        "reason": "stdin_end",
+        "dbClosed": true,
+        "drained": true,
+        "rolledBack": false,
+        "rollbackAttempted": false,
+        "rollbackSucceeded": false,
+        "checkpointed": true,
+        "checkpoint": { "busy": 0, "log": 0, "checkpointed": 0 },
+        "closeError": null,
+        "rollbackError": null,
+        "checkpointError": null,
+        "errors": [],
+        "actorOk": true
+    })
+}
+
+fn negative_ack_cases() -> Vec<(&'static str, Value, &'static str)> {
+    let mut cases = Vec::new();
+
+    let mut ack = valid_shutdown_ack();
+    ack["ok"] = json!(false);
+    cases.push(("ok_false", ack, "ack_ok_not_true"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["dbClosed"] = json!(false);
+    cases.push(("db_closed_false", ack, "ack_db_closed_not_true"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["checkpointed"] = json!(false);
+    cases.push(("checkpointed_false", ack, "ack_checkpointed_not_true"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["drained"] = json!(false);
+    cases.push(("drained_false", ack, "ack_drained_not_true"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["rollbackAttempted"] = json!(true);
+    ack["rollbackSucceeded"] = json!(false);
+    cases.push(("rollback_failed", ack, "ack_rollback_failed"));
+
+    let mut ack = valid_shutdown_ack();
+    ack.as_object_mut().unwrap().remove("rollbackSucceeded");
+    cases.push((
+        "rollback_succeeded_missing",
+        ack,
+        "ack_rollback_succeeded_missing_or_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack.as_object_mut().unwrap().remove("rollbackAttempted");
+    cases.push((
+        "rollback_attempted_missing",
+        ack,
+        "ack_rollback_attempted_missing_or_invalid",
+    ));
+
+    let mut ack = valid_shutdown_ack();
+    ack["rollbackSucceeded"] = json!(true);
+    cases.push(("rollback_inconsistent", ack, "ack_rollback_inconsistent"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["errors"] = json!([{ "stage": "checkpoint", "code": "SQLITE_IOERR" }]);
+    cases.push(("errors_present", ack, "ack_errors_present"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["closeError"] = json!({ "stage": "close", "code": "SQLITE_IOERR", "message": "boom", "sqliteCode": 10 });
+    cases.push(("close_error_present", ack, "ack_close_error_present"));
+
+    cases.push((
+        "incomplete_ack",
+        json!({ "type": "shutdown_complete", "ok": true }),
+        "ack_db_closed_not_true",
+    ));
+
+    cases
+}
+
+fn ack_script(ack: &Value) -> String {
+    FAKE_ACK_SIDECAR_TEMPLATE.replace(
+        "__ACK__",
+        &serde_json::to_string(ack).expect("serialize fake shutdown ack"),
+    )
+}
+
+fn fake_manager(dir: &Path, script: &str, budget: Duration) -> SidecarManager {
+    fs::create_dir_all(dir).expect("create fake case dir");
+    let entry = dir.join("fake-sidecar.mjs");
+    fs::write(&entry, script).expect("write fake sidecar");
+    SidecarManager::new(
+        node_bin(),
+        entry,
+        Some(dir.join("fake.sqlite")),
+        Some(dir.to_path_buf()),
+    )
+    .with_shutdown_budget(budget)
+    .with_log_dir(Some(dir.join("logs")))
+}
+
+fn ack_manager(dir: &Path, ack: &Value, budget: Duration) -> SidecarManager {
+    fake_manager(dir, &ack_script(ack), budget)
+}
+
+fn prepared_update() -> PreparedUpdate {
+    PreparedUpdate {
+        current_version: "0.1.0".to_string(),
+        remote_version: "0.2.0".to_string(),
+        endpoint: "http://127.0.0.1:9/latest.json".to_string(),
+        pre_update_backup: json!({ "fileName": "pre-update-test.db", "integrity": "ok" }),
+        remote_notes: "D0b test update".to_string(),
+    }
+}
+
+#[test]
+fn validate_shutdown_ack_rejects_non_object_and_inconsistent_rollback_flags() {
+    assert_eq!(validate_shutdown_ack(&json!(null)), Err("ack_not_object"));
+    assert_eq!(validate_shutdown_ack(&json!("complete")), Err("ack_not_object"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["rolledBack"] = json!(true);
+    assert_eq!(validate_shutdown_ack(&ack), Err("ack_rolled_back_inconsistent"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["rolledBack"] = json!("false");
+    assert_eq!(validate_shutdown_ack(&ack), Err("ack_rolled_back_invalid"));
+
+    let mut ack = valid_shutdown_ack();
+    ack["errors"] = json!("none");
+    assert_eq!(validate_shutdown_ack(&ack), Err("ack_errors_invalid"));
+
+    assert_eq!(validate_shutdown_ack(&valid_shutdown_ack()), Ok(()));
+}
+
+#[test]
+fn fake_sidecar_negative_or_incomplete_shutdown_ack_is_rejected_fail_closed() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, ack, expected_reason) in negative_ack_cases() {
+        let dir = temp.path().join(name);
+        let manager = ack_manager(&dir, &ack, Duration::from_secs(2));
+        manager.start().expect("fake negative-ack sidecar should start");
+        let started = Instant::now();
+        manager.shutdown();
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "{name}: rejected ack must end shutdown immediately, not wait for the 2s budget (elapsed {elapsed:?})"
+        );
+        assert!(!manager.shutdown_confirmed(), "{name}: negative ack must not confirm shutdown");
+        assert!(manager.shutdown_rejected(), "{name}: negative ack must be marked rejected");
+        assert_eq!(manager.status().state, "shutdown_failed", "{name}: unexpected supervisor state");
+        assert_eq!(
+            manager.last_shutdown().as_ref(),
+            Some(&ack),
+            "{name}: raw rejected ack must be preserved for diagnostics"
+        );
+        let last_error = manager.status().last_error.unwrap_or_default();
+        assert!(
+            last_error.contains("rejected"),
+            "{name}: last_error must record rejection, got {last_error}"
+        );
+
+        let app_log = fs::read_to_string(dir.join("logs").join("app.log"))
+            .expect("app.log should exist");
+        assert!(
+            app_log.contains("\"event\":\"sidecar_shutdown_rejected\""),
+            "{name}: rejection must be logged: {app_log}"
+        );
+        assert!(
+            app_log.contains(expected_reason),
+            "{name}: log must contain reason {expected_reason}: {app_log}"
+        );
+        assert!(
+            !app_log.contains("\"event\":\"sidecar_shutdown_complete\""),
+            "{name}: rejected ack must never be logged as successful shutdown: {app_log}"
+        );
+        assert!(app_log.contains("\"event\":\"shutdown_finished\""));
+    }
+}
+
+#[test]
+fn fake_sidecar_valid_ack_with_successful_rollback_is_accepted() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("rollback-ok");
+    let mut ack = valid_shutdown_ack();
+    ack["rollbackAttempted"] = json!(true);
+    ack["rollbackSucceeded"] = json!(true);
+    ack["rolledBack"] = json!(true);
+    let manager = ack_manager(&dir, &ack, Duration::from_secs(2));
+    manager.start().expect("fake rollback-ok sidecar should start");
+
+    let started = Instant::now();
+    manager.shutdown();
+    assert!(started.elapsed() < Duration::from_millis(1500));
+    assert!(manager.shutdown_confirmed(), "successful rollback is valid shutdown");
+    assert!(!manager.shutdown_rejected());
+    assert_eq!(manager.status().state, "stopped");
+    assert_eq!(manager.last_shutdown().as_ref(), Some(&ack));
+
+    let app_log =
+        fs::read_to_string(dir.join("logs").join("app.log")).expect("app.log should exist");
+    assert!(app_log.contains("\"event\":\"sidecar_shutdown_complete\""));
+    assert!(!app_log.contains("\"event\":\"sidecar_shutdown_rejected\""));
+}
+
+#[test]
+fn updater_control_path_fails_closed_and_never_calls_install_on_any_failed_shutdown() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut cases: Vec<(&'static str, Option<Value>)> = negative_ack_cases()
+        .into_iter()
+        .map(|(name, ack, _reason)| (name, Some(ack)))
+        .collect();
+    cases.push(("no_shutdown_ack", None));
+
+    for (name, ack) in cases {
+        let dir = temp.path().join(name);
+        let budget = if ack.is_some() {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_millis(250)
+        };
+        let manager = match &ack {
+            Some(value) => ack_manager(&dir, value, budget),
+            None => fake_manager(&dir, FAKE_NO_ACK_SIDECAR, budget),
+        };
+        manager.start().expect("fake sidecar should start");
+
+        // Model of the installed version: only the install closure may change it.
+        let installed_version = dir.join("installed-version.txt");
+        fs::write(&installed_version, "0.1.0").expect("write version sentinel");
+        let install_calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_install = Arc::clone(&install_calls);
+        let version_for_install = installed_version.clone();
+        let prepared = prepared_update();
+        let result = tauri::async_runtime::block_on(finish_prepared_install(
+            &manager,
+            &prepared,
+            move || {
+                let calls = Arc::clone(&calls_for_install);
+                let version_path = version_for_install.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    fs::write(&version_path, "0.2.0").expect("write installed version");
+                    Ok(())
+                }
+            },
+        ));
+
+        let error = result.expect_err("failed shutdown must fail closed before install");
+        assert_eq!(error.code, "PRE_UPDATE_SHUTDOWN_FAILED", "{name}: wrong error code");
+        assert_eq!(
+            install_calls.load(Ordering::SeqCst),
+            0,
+            "{name}: download_and_install closure must not run on failed shutdown"
+        );
+        assert_eq!(
+            fs::read_to_string(&installed_version).unwrap(),
+            "0.1.0",
+            "{name}: original installed version must remain in place"
+        );
+        assert!(!manager.shutdown_confirmed(), "{name}: shutdown must not be confirmed");
+        assert_eq!(manager.status().state, "shutdown_failed", "{name}: unexpected state");
+        if let Some(expected_ack) = ack {
+            assert_eq!(
+                manager.last_shutdown().as_ref(),
+                Some(&expected_ack),
+                "{name}: pre-update backup context and rejected ack must remain available"
+            );
+        }
+    }
+}
+
+#[test]
+fn updater_control_path_installs_once_after_valid_shutdown_and_checkpoint() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("positive");
+    let ack = valid_shutdown_ack();
+    let manager = ack_manager(&dir, &ack, Duration::from_secs(2));
+    manager.start().expect("fake sidecar should start");
+
+    let installed_version = dir.join("installed-version.txt");
+    fs::write(&installed_version, "0.1.0").expect("write version sentinel");
+    let install_calls = Arc::new(AtomicUsize::new(0));
+    let calls_for_install = Arc::clone(&install_calls);
+    let version_for_install = installed_version.clone();
+    let prepared = prepared_update();
+    let result = tauri::async_runtime::block_on(finish_prepared_install(
+        &manager,
+        &prepared,
+        move || {
+            let calls = Arc::clone(&calls_for_install);
+            let version_path = version_for_install.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                fs::write(&version_path, "0.2.0").expect("write installed version");
+                Ok(())
+            }
+        },
+    ));
+
+    assert!(result.is_ok(), "valid shutdown must allow install: {result:?}");
+    assert_eq!(install_calls.load(Ordering::SeqCst), 1, "install closure must run exactly once");
+    assert_eq!(fs::read_to_string(&installed_version).unwrap(), "0.2.0");
+    assert!(manager.shutdown_confirmed());
+    assert!(!manager.shutdown_rejected());
+    assert_eq!(manager.status().state, "stopped");
+    assert_eq!(manager.last_shutdown().as_ref(), Some(&ack));
 }

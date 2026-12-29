@@ -80,9 +80,13 @@ function parseArgs(argv, env) {
 }
 
 /**
- * @param {{ createExtraHandlers?: null | ((ctx: { db: DbClient, guides: any, backups: any }) => Record<string, Function>), extraMethodNames?: string[] }} [options]
+ * @param {{ createExtraHandlers?: null | ((ctx: { db: DbClient, guides: any, backups: any }) => Record<string, Function>), extraMethodNames?: string[], allowFaultInjection?: boolean }} [options]
  */
-export async function startSidecar({ createExtraHandlers = null, extraMethodNames = [] } = {}) {
+export async function startSidecar({
+  createExtraHandlers = null,
+  extraMethodNames = [],
+  allowFaultInjection = false,
+} = {}) {
   const args = parseArgs(process.argv.slice(2), process.env);
 
   if (args.printMethods) {
@@ -145,7 +149,7 @@ export async function startSidecar({ createExtraHandlers = null, extraMethodName
     process.exit(1);
   }
 
-  const db = new DbClient({ dbPath, backupsDir });
+  const db = new DbClient({ dbPath, backupsDir, allowFaultInjection });
   let info;
   try {
     info = await db.open();
@@ -240,34 +244,84 @@ export async function startSidecar({ createExtraHandlers = null, extraMethodName
     if (!drained) logEvent("warn", "shutdown_drain_timeout", { budgetMs: shutdownDrainMs });
 
     let closeInfo = null;
-    let closeError = null;
+    let thrownCloseError = null;
     try {
       closeInfo = await db.close();
     } catch (error) {
-      closeError = error?.code ?? "DB_CLOSE_FAILED";
+      thrownCloseError = {
+        stage: "close",
+        code: typeof error?.code === "string" ? error.code : "DB_CLOSE_FAILED",
+        message: String(error?.message ?? error),
+        sqliteCode: error?.details?.sqliteCode ?? null,
+      };
     }
-    const dbClosed = Boolean(closeInfo?.closed);
-    const rolledBack = Boolean(closeInfo?.rolledBack);
-    const checkpointed = closeInfo?.checkpointed ?? null;
+    const errors = Array.isArray(closeInfo?.errors)
+      ? closeInfo.errors.map((entry) => ({ ...entry }))
+      : [];
+    if (!closeInfo) {
+      thrownCloseError ??= {
+        stage: "close",
+        code: "DB_CLOSE_FAILED",
+        message: "DB actor did not return close metadata",
+        sqliteCode: null,
+      };
+      errors.push({ ...thrownCloseError });
+    } else if (thrownCloseError) {
+      errors.push({ ...thrownCloseError });
+    }
+    const dbClosed = closeInfo?.closed === true;
+    const rollbackAttempted = closeInfo?.rollbackAttempted === true;
+    const rollbackSucceeded = closeInfo?.rollbackSucceeded === true;
+    const rolledBack = rollbackAttempted && rollbackSucceeded;
+    const checkpointed = closeInfo?.checkpointed === true;
+    const closeError = closeInfo?.closeError ?? thrownCloseError ?? null;
+    const rollbackError = closeInfo?.rollbackError ?? null;
+    const checkpointError = closeInfo?.checkpointError ?? null;
+    const actorOk = closeInfo?.ok === true;
+    const rollbackOk = !rollbackAttempted || rollbackSucceeded;
+    // Fail closed: every mandatory condition must hold, including drain and
+    // every close-stage check; partial success is never acknowledged as ok.
+    const ok =
+      dbClosed &&
+      drained === true &&
+      checkpointed &&
+      rollbackOk &&
+      actorOk &&
+      closeError === null &&
+      rollbackError === null &&
+      checkpointError === null &&
+      errors.length === 0;
     writeProtocol({
       type: "shutdown_complete",
-      ok: dbClosed && !closeError,
+      ok,
       reason,
       dbClosed,
-      rolledBack,
-      checkpointed,
       drained,
-      ...(closeError ? { closeError } : {}),
+      rolledBack,
+      rollbackAttempted,
+      rollbackSucceeded,
+      checkpointed,
+      checkpoint: closeInfo?.checkpoint ?? null,
+      closeError,
+      rollbackError,
+      checkpointError,
+      errors,
+      actorOk,
     });
-    logEvent(dbClosed && !closeError ? "info" : "error", "shutdown_complete", {
+    logEvent(ok ? "info" : "error", "shutdown_complete", {
       reason,
+      ok,
       dbClosed,
-      rolledBack,
-      checkpointed,
       drained,
-      ...(closeError ? { code: closeError } : {}),
+      rolledBack,
+      rollbackAttempted,
+      rollbackSucceeded,
+      checkpointed,
+      actorOk,
+      errorCount: errors.length,
+      ...(closeError ? { code: closeError.code } : {}),
     });
-    process.exit(closeError ? 1 : exitCode);
+    process.exit(ok ? exitCode : 1);
   }
 
   process.on("SIGINT", () => {

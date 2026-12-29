@@ -39,15 +39,21 @@ test("graceful shutdown while idle: exit code 0, structured shutdown logs, stdou
       "stdout holds the ready handshake and the shutdown confirmation",
     );
     assert.equal(sidecar.stdoutLines[0].type, "ready");
-    assert.deepEqual(sidecar.stdoutLines[1], {
-      type: "shutdown_complete",
-      ok: true,
-      reason: begin.reason,
-      dbClosed: true,
-      rolledBack: false,
-      checkpointed: true,
-      drained: true,
-    });
+    const shutdown = sidecar.stdoutLines[1];
+    assert.equal(shutdown.type, "shutdown_complete");
+    assert.equal(shutdown.ok, true);
+    assert.equal(shutdown.reason, begin.reason);
+    assert.equal(shutdown.dbClosed, true);
+    assert.equal(shutdown.rolledBack, false);
+    assert.equal(shutdown.rollbackAttempted, false);
+    assert.equal(shutdown.rollbackSucceeded, false);
+    assert.equal(shutdown.checkpointed, true);
+    assert.equal(shutdown.drained, true);
+    assert.equal(shutdown.actorOk, true);
+    assert.equal(shutdown.closeError, null);
+    assert.equal(shutdown.rollbackError, null);
+    assert.equal(shutdown.checkpointError, null);
+    assert.deepEqual(shutdown.errors, []);
     assert.equal(
       sidecar.stdoutLines.some((message) => message.nonJson !== undefined),
       false,

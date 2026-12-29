@@ -10,4 +10,5 @@ import { createTestHandlers, TEST_METHOD_NAMES } from "./test-service.mjs";
 await startSidecar({
   extraMethodNames: TEST_METHOD_NAMES,
   createExtraHandlers: (ctx) => createTestHandlers(ctx),
+  allowFaultInjection: true,
 });

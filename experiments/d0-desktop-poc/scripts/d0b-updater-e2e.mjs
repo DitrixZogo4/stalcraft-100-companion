@@ -268,10 +268,23 @@ async function main() {
       );
       if (!list.guides.some((g) => g.slug === "d0b-installer-guide"))
         throw new Error("guide data lost after rejected update");
+      // Proof that the original version still reads the live DB and that SQLite
+      // integrity_check passes (backup creation validates the online backup).
+      const backup = expectHeadlessOk(
+        runHeadlessRpc(options.exe, "backups.create", { kind: "manual" }, { env }),
+        "backup after bad signature",
+      );
+      if (backup.integrity !== "ok")
+        throw new Error(`DB integrity not ok after rejected update: ${JSON.stringify(backup)}`);
       return {
         exitCode: result.status,
         error: errorLine.error,
         appVersionAfter: health.appVersion,
+        backupAfterRejection: {
+          fileName: backup.fileName,
+          integrity: backup.integrity,
+          sha256: backup.sha256,
+        },
       };
     });
 
@@ -296,9 +309,29 @@ async function main() {
         preUpdateBackup = installLine.preUpdateBackup ?? null;
         if (!preUpdateBackup || !preUpdateBackup.fileName)
           throw new Error("pre-update backup was not created before install");
-        if (!installLine.sidecarShutdown || installLine.sidecarShutdown.dbClosed !== true) {
+        const shutdown = installLine.sidecarShutdown;
+        const rollbackOk =
+          shutdown &&
+          typeof shutdown.rollbackAttempted === "boolean" &&
+          typeof shutdown.rollbackSucceeded === "boolean" &&
+          (!shutdown.rollbackAttempted || shutdown.rollbackSucceeded === true) &&
+          (shutdown.rollbackAttempted || shutdown.rollbackSucceeded === false) &&
+          shutdown.rolledBack === shutdown.rollbackSucceeded;
+        const shutdownOk =
+          shutdown &&
+          shutdown.ok === true &&
+          shutdown.dbClosed === true &&
+          shutdown.checkpointed === true &&
+          shutdown.drained === true &&
+          rollbackOk &&
+          shutdown.closeError === null &&
+          shutdown.rollbackError === null &&
+          shutdown.checkpointError === null &&
+          Array.isArray(shutdown.errors) &&
+          shutdown.errors.length === 0;
+        if (!shutdownOk) {
           throw new Error(
-            `sidecar shutdown before install was not confirmed: ${JSON.stringify(installLine.sidecarShutdown)}`,
+            `sidecar shutdown before install was not fully confirmed: ${JSON.stringify(shutdown)}`,
           );
         }
         // Wait until the installer replaced the executable and the new version answers health.
