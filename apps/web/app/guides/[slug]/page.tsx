@@ -114,7 +114,9 @@ export default async function GuideDetailPage({
         <div className="badge-row">
           <span className="badge badge-info">Версия {selected.version.versionNo}</span>
           <span className="badge badge-muted">{statusLabel(freshness)}</span>
-          {gameVersion ? <span className="badge badge-muted">Версия игры {gameVersion}</span> : null}
+          {gameVersion ? (
+            <span className="badge badge-muted">Версия игры {gameVersion}</span>
+          ) : null}
         </div>
       </header>
 
@@ -165,8 +167,7 @@ export default async function GuideDetailPage({
         ) : (
           <ol className="guide-content-list">
             {items.map((item, index) => {
-              const itemType =
-                typeof item.itemType === "string" ? item.itemType : "note";
+              const itemType = typeof item.itemType === "string" ? item.itemType : "note";
               const itemTitle = textField(item, "title", "name", "label") ?? "Пункт " + (index + 1);
               const body = textField(
                 item,
@@ -180,9 +181,7 @@ export default async function GuideDetailPage({
               const revisionId = textField(item, "revisionId", "revision_id");
               return (
                 <li className="source-card guide-content-item" key={String(item.position ?? index)}>
-                  <p className="eyebrow">
-                    {ITEM_TYPE_LABELS[itemType] ?? itemType}
-                  </p>
+                  <p className="eyebrow">{ITEM_TYPE_LABELS[itemType] ?? itemType}</p>
                   <h3>{itemTitle}</h3>
                   {body ? (
                     <p className="guide-item-body">{body}</p>

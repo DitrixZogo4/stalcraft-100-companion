@@ -364,10 +364,7 @@ function mapVersionSummary(row: VersionSummaryRow): GuideVersionSummary {
   };
 }
 
-export async function listGuides(
-  client: DbClient,
-  search = "",
-): Promise<readonly GuideSummary[]> {
+export async function listGuides(client: DbClient, search = ""): Promise<readonly GuideSummary[]> {
   const normalizedSearch = search.trim().slice(0, 100);
   const result = await client.pool.query<{
     id: string;
