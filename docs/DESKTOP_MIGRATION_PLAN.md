@@ -27,6 +27,7 @@
 D0 выполняется после Gate A и состоит из двух проверяемых частей.
 
 **D0a — вертикальный срез, IPC и целостность**
+
 - Создать экспериментальный workspace в experiments/d0-desktop-poc/: Tauri 2 + Rust, React/TypeScript/Vite и Node.js sidecar 26.15.0.
 - Реализовать JSONL stdio RPC с requestId, allowlist, readiness после DB open/migrations, bounded queue, backpressure, timeout, heartbeat и graceful shutdown.
 - Главный поток sidecar обслуживает IPC/heartbeat; SQLite connection принадлежит отдельному worker_threads DB actor.
@@ -38,6 +39,7 @@ D0 выполняется после Gate A и состоит из двух пр
 - Проверить crash kill sidecar посреди транзакции и после restart выполнить PRAGMA integrity_check.
 
 **D0b — упаковка, производительность и обновление**
+
 - Сравнить Node SEA, pkg-совместимый вариант, node.exe + resources; отдельно node:sqlite и better-sqlite3 13.x на Windows x64.
 - Собрать NSIS setup.exe; определить WebView2 downloadBootstrapper/offlineInstaller, измерить compressed installer и время запуска.
 - Проверить отдельную Windows 11 x64 VM/Sandbox: where node не находит Node; PostgreSQL services и Docker отсутствуют; записать OS/build/machine details, SHA-256 installer и транскрипт.
@@ -115,6 +117,7 @@ auth переносится только как локальный owner bootstr
 ### D5 — UI и функциональные сценарии
 
 **D5a — desktop parity существующих функций**
+
 - Перенести уже реализованные сценарии Next.js на React/Vite SPA.
 - UI вызывает только типизированный RPC, без shell/SQL доступа.
 - Перенести каталог гайдов, snapshots, claims/review, imports, quests/dialogues, items, monitoring/settings и прочие фактически реализованные сценарии.
@@ -123,6 +126,7 @@ auth переносится только как локальный owner bootstr
 - Сохранить offline сценарии, доступность клавиатуры и обработку ошибок.
 
 **D5b — новая продуктовая разработка**
+
 - Профили персонажей, раздельный прогресс и чек-листы.
 - Карта, тайники и маркеры.
 - Центр наград и другие функции из будущих продуктовых этапов.

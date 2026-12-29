@@ -398,16 +398,16 @@ D0 разделён на две части, обе обязательны для
 
 После Gate B решения ниже меняются только в desktop-scope. История и статусы старых ADR меняются отдельным документальным PR; это предложение не переводит их автоматически.
 
-| ADR | Действие после Gate B | Изменение в desktop-scope |
-| --- | --- | --- |
-| ADR-0003 | superseded | Целевой продукт заменяется desktop-архитектурой; web runtime остаётся legacy до D7. |
-| ADR-0011 | amended | PostgreSQL/S3 backup заменяется SQLite + media backup; сохраняются RPO ≤ 24 ч, RTO ≤ 2 ч, restore verification и экспорт. |
-| ADR-0014 | amended | Node 26.15.0 sidecar; Next.js/PostgreSQL остаются legacy до D7. |
-| ADR-0018 | amended | Один владелец и профили персонажей сохраняются; серверная приватность заменяется локальной Windows boundary. |
-| ADR-0019 | amended | Сохраняются лицензии/автор/атрибуция/is_allowed; S3 object key заменяется локальным blob. |
-| ADR-0020 | superseded в desktop-scope | pg-boss заменяется локальным scheduler; legacy web не удаляется до D7. |
-| ADR-0027 | superseded в desktop-scope | Email/password/Argon2id/server sessions не используются в desktop v1. |
-| ADR-0034 | superseded в desktop-scope после Gate B | HTTP bootstrap, cookies, CSRF и rate-limit остаются только в legacy web до D7. |
+| ADR      | Действие после Gate B                   | Изменение в desktop-scope                                                                                                 |
+| -------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| ADR-0003 | superseded                              | Целевой продукт заменяется desktop-архитектурой; web runtime остаётся legacy до D7.                                       |
+| ADR-0011 | amended                                 | PostgreSQL/S3 backup заменяется SQLite + media backup; сохраняются RPO ≤ 24 ч, RTO ≤ 2 ч, restore verification и экспорт. |
+| ADR-0014 | amended                                 | Node 26.15.0 sidecar; Next.js/PostgreSQL остаются legacy до D7.                                                           |
+| ADR-0018 | amended                                 | Один владелец и профили персонажей сохраняются; серверная приватность заменяется локальной Windows boundary.              |
+| ADR-0019 | amended                                 | Сохраняются лицензии/автор/атрибуция/is_allowed; S3 object key заменяется локальным blob.                                 |
+| ADR-0020 | superseded в desktop-scope              | pg-boss заменяется локальным scheduler; legacy web не удаляется до D7.                                                    |
+| ADR-0027 | superseded в desktop-scope              | Email/password/Argon2id/server sessions не используются в desktop v1.                                                     |
+| ADR-0034 | superseded в desktop-scope после Gate B | HTTP bootstrap, cookies, CSRF и rate-limit остаются только в legacy web до D7.                                            |
 
 ADR-0034 остаётся proposed и не переводится автоматически в accepted/superseded. ADR-0015, ADR-0016, ADR-0017, ADR-0021, ADR-0022–0026, ADR-0028 и ADR-0030–0033 не меняются этим решением, если отдельная миграция не докажет прямой конфликт. PostgreSQL, S3, pg-boss и apps/web не удаляются до переноса и проверки замещающей функциональности. PR #46 остаётся Draft и unmerged.
 
