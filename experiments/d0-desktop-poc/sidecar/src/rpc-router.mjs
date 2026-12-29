@@ -217,8 +217,8 @@ export function createRpcRouter({
     // not queued capacity. Use subtraction to avoid overflowing an addition.
     const willQueue = pumping || inflight >= limits.maxInflight || queue.length > 0;
     if (
-      willQueue &&
-      (bytes > limits.maxQueuedBytes || queuedBytes > limits.maxQueuedBytes - bytes)
+      bytes > limits.maxQueuedBytes ||
+      (willQueue && queuedBytes > limits.maxQueuedBytes - bytes)
     ) {
       log("warn", "rpc_request_rejected", {
         id,
