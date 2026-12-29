@@ -690,6 +690,20 @@ test("maxQueuedBytes is a hard UTF-8 byte budget even when maxQueue has room", a
     },
   );
   try {
+    // A frame larger than the queued-byte budget is still allowed to start
+    // immediately because it does not consume waiting-queue capacity.
+    const immediate = {
+      id: "immediate-large",
+      method: "quick",
+      params: { name: "immediate", pad: "é".repeat(100) },
+    };
+    assert.ok(Buffer.byteLength(JSON.stringify(immediate), "utf8") > maxQueuedBytes);
+    h.send(immediate);
+    await h.wait(() => h.responsesFor("immediate-large").length === 1);
+    assert.equal(h.responsesFor("immediate-large")[0].ok, true);
+    assert.deepEqual(started, ["immediate"]);
+    assert.equal(h.router.stats().queuedBytes, 0);
+
     h.send({ id: "hold-bytes", method: "hold", params: {} });
     await h.wait(() => holdStarted);
 
@@ -706,7 +720,11 @@ test("maxQueuedBytes is a hard UTF-8 byte budget even when maxQueue has room", a
     assert.equal(rejected.error.details.queuedBytes, firstBytes);
     assert.equal(rejected.error.details.requestBytes, secondBytes);
     assert.equal(rejected.error.details.maxQueuedBytes, maxQueuedBytes);
-    assert.deepEqual(started, [], "queued work must not start while the only slot is occupied");
+    assert.deepEqual(
+      started,
+      ["immediate"],
+      "only the already completed immediate request may have started",
+    );
 
     const stats = h.router.stats();
     assert.equal(stats.queued, 1, "maxQueue has ample room; byte budget is the rejection cause");
@@ -716,14 +734,14 @@ test("maxQueuedBytes is a hard UTF-8 byte budget even when maxQueue has room", a
     gate.resolve({ released: true });
     await h.wait(() => h.responsesFor("hold-bytes").length === 1);
     await h.wait(() => h.responsesFor("bytes-q1").length === 1);
-    assert.deepEqual(started, ["first"]);
+    assert.deepEqual(started, ["immediate", "first"]);
     assert.equal(h.responsesFor("bytes-q1")[0].ok, true);
     assert.equal(h.responsesFor("bytes-q2")[0].error.code, "OVERLOADED");
 
     // A rejected request never reserves its ID and can be retried after capacity frees.
     h.send(second);
     await h.wait(() => h.responsesFor("bytes-q2").some((response) => response.ok));
-    assert.deepEqual(started, ["first", "second"]);
+    assert.deepEqual(started, ["immediate", "first", "second"]);
     assert.equal(h.router.stats().queuedBytes, 0);
   } finally {
     h.router.stop();
