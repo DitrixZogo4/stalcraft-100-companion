@@ -122,12 +122,20 @@ Updater behaviour (`StalcraftCompanion.exe --headless update <manifest-url>`):
    are offered; lower/equal versions return
    `{ok:true, updated:false, reason:"no_update_or_downgrade_rejected"}`.
 2. For an offered update: `backups.create {kind:"pre-update"}` through the
-   running sidecar, then confirmed sidecar shutdown (`shutdown_complete` with
-   `dbClosed:true`) before the installer is launched; prints
-   `{ok:true, updated:true, stage:"installing", preUpdateBackup, sidecarShutdown}`.
+   running sidecar, then a fail-closed sidecar shutdown before the installer is
+   launched. The updater requires `manager.shutdown_confirmed()==true` and a
+   fully valid `shutdown_complete` ack: `ok`, `dbClosed`, `checkpointed`,
+   `drained`, `rollbackAttempted=false` or `rollbackSucceeded=true`, no
+   `closeError`/`rollbackError`/`checkpointError`, empty `errors`. Only then it
+   prints `{ok:true, updated:true, stage:"installing", preUpdateBackup,
+sidecarShutdown}` and calls `download_and_install`. Any other ack (or
+   missing/unsuccessful shutdown) returns `PRE_UPDATE_SHUTDOWN_FAILED` without
+   calling `download_and_install`, launching NSIS, or changing the installed
+   version; the database and pre-update backup remain intact.
 3. Signature verification uses the compiled public key; a tampered signature
    returns `UPDATE_INSTALL_FAILED` (`The signature verification failed`) and
-   leaves N installed with data intact.
+   leaves N installed with data intact (CI also creates a post-rejection
+   manual backup with `integrity:"ok"` to confirm the DB is still readable).
 4. On Windows the plugin runs the NSIS installer and exits the process;
    `restart_after_install(false)` is used so CI can verify the new version
    explicitly (`--headless rpc health` → `appVersion: 0.2.0`).
@@ -152,10 +160,10 @@ Triggers: push to `spike/d0b-windows-installer`, PR to
 contents: read`. One `windows-latest` job performs the 17 check groups:
 
 1. Node version/SHA-256 verification (official SHASUMS + pinned file);
-2. sidecar tests (61);
+2. sidecar tests (65, including fail-closed shutdown + DB actor fault tests);
 3. IPC/shutdown regression tests (inside sidecar + Rust tests);
 4. frontend typecheck/build (`tsc --noEmit && vite build`);
-5. Rust tests (`cargo test --locked`, 8 tests);
+5. Rust tests (`cargo test --locked`, 13 tests, including negative ack and updater control-path fail-closed tests);
 6. NSIS build (`pnpm tauri build`, real bundle, setup.exe + updater `.sig`);
 7. setup.exe presence/collection (`scripts/collect-bundle.mjs`);
 8. bundled Node presence inside installed layout + installed sidecar guard;
@@ -165,8 +173,9 @@ contents: read`. One `windows-latest` job performs the 17 check groups:
 12. test guide creation (Cyrillic guide, publish, list);
 13. restart and data persistence;
 14. backup/restore + manual export + verifyLatest + restore via staging;
-15. updater N→N+1 (tampered signature rejected, update applied, data/backups
-    preserved, downgrade rejected);
+15. updater N→N+1 (tampered signature rejected with DB backup/integrity
+    check, complete fail-closed shutdown ack required before install, update
+    applied, data/backups preserved, downgrade rejected);
 16. performance (cold start ×30, restart probe ×5, load 100/500/32,
     heartbeat during backup/export/verify/restore);
 17. checksums/sizes/versions summary and artifact upload

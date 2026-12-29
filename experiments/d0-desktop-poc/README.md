@@ -28,11 +28,19 @@ JSONL stdio RPC), persistent user storage under
   `%LOCALAPPDATA%\StalcraftCompanion\` (`user.db`, `content/`, `media/`,
   `backups/`, `logs/`) with no TEMP fallback and passes it via `--storage`.
   Uninstall keeps user data; reinstall reuses the previous database.
-- **Hardened shutdown** — unified grace budget (Rust 10 s; Node drains ≤5 s
-  then rolls back any active lease, `PRAGMA wal_checkpoint(TRUNCATE)`, closes
-  SQLite, and confirms via stdout `shutdown_complete {dbClosed, rolledBack,
-checkpointed, drained}`). New RPCs are rejected while shutting down; stdin
-  is closed after active writers release it; kill happens only on grace expiry.
+- **Hardened fail-closed shutdown** — unified grace budget (Rust 10 s; Node
+  drains ≤5 s then rolls back any active lease, runs
+  `PRAGMA wal_checkpoint(TRUNCATE)`, closes SQLite and reports explicit
+  `closed/rollbackAttempted/rollbackSucceeded/checkpointed/closeError/ok` plus
+  per-stage errors). Node emits `shutdown_complete.ok=true` only when drained,
+  rollback (if attempted), checkpoint, close and actor checks all succeeded;
+  partial success exits non-zero. Rust strictly validates `ok`, `dbClosed`,
+  `checkpointed`, `drained`, rollback consistency and absence of errors before
+  setting `shutdown_confirmed`; invalid/incomplete acks are kept for
+  diagnostics, logged as `sidecar_shutdown_rejected` (never success), stop the
+  wait immediately and leave state `shutdown_failed`. New RPCs are rejected
+  while shutting down; stdin is closed after active writers release it; kill
+  happens only on grace expiry or after an explicit rejection.
 - **Hardened IPC** — 4 MiB UTF-8 limit per JSONL line excluding LF, checked by
   Rust before sending and enforced by bounded streaming parsers on both sides
   (Node stdin and Rust stdout). Oversized input is discarded up to the next LF
@@ -55,11 +63,15 @@ checkpointed, drained}`). New RPCs are rejected while shutting down; stdin
   staging copy (`restore-check.json`); manual export to an external folder;
   restore via staging file with validation, pre-restore safety backup and
   original-database preservation on failure.
-- **Updater** — `tauri-plugin-updater` with signature verification; real
-  N=0.1.0 → N+1=0.2.0 update verified in CI with an ephemeral test key:
-  tampered signature rejected, downgrade rejected, pre-update backup created,
-  sidecar shut down with confirmation before installer launch, guides/media/
-  content/backups preserved across the update.
+- **Updater (fail-closed)** — `tauri-plugin-updater` with signature
+  verification; real N=0.1.0 → N+1=0.2.0 update verified in CI with an
+  ephemeral test key: tampered signature rejected, downgrade rejected,
+  pre-update backup created. Before `download_and_install` the updater requires
+  `manager.shutdown_confirmed()` and a fully valid shutdown ack (`ok`,
+  `dbClosed`, `checkpointed`, `drained`, rollback succeeded if attempted, no
+  errors); otherwise it returns `PRE_UPDATE_SHUTDOWN_FAILED` without launching
+  the installer and keeps the current version, database and backup. Guides,
+  media, content and backups are preserved across a successful update.
 - **Performance suite** — 30 cold starts, restart probe, load test (100 guides,
   500 versions, 32 clients: 24 readers + 8 writers), heartbeat latency during
   backup/export/verify/restore; results as CSV/JSON (see `RESULTS.md`).
@@ -151,7 +163,7 @@ startup fails with a structured error. The installed program lives in
 ## RPC protocol (JSONL over stdio)
 
 - **Ready**: `{"type":"ready","protocol":1,"pid":...,"node":"v26.15.0","execPath":...,"sqlite":...,"appVersion":...,"dbPath":...,"storageDir":...,"backupsDir":...,"pragmas":{...},"migrations":{...},"rpcTimeoutMs":10000,"shutdownDrainMs":5000}`
-- **Shutdown confirmation** (last stdout frame): `{"type":"shutdown_complete","ok":true,"reason":"stdin_end","dbClosed":true,"rolledBack":false,"checkpointed":true,"drained":true}`
+- **Shutdown confirmation** (last stdout frame): `{"type":"shutdown_complete","ok":true,"reason":"stdin_end","dbClosed":true,"drained":true,"rolledBack":false,"rollbackAttempted":false,"rollbackSucceeded":false,"checkpointed":true,"checkpoint":{"busy":0,"log":0,"checkpointed":0},"closeError":null,"rollbackError":null,"checkpointError":null,"errors":[],"actorOk":true}`. `ok=true` requires every mandatory condition; on failure the same frame carries `ok:false`, stage errors/codes and the process exits 1. Rust accepts only a fully valid ack as `shutdown_confirmed`.
 - **Request/Response/Error**: as in D0a (`id`, `method`, `params` →
   `ok:true,result` or `ok:false,error:{code,message,details}`).
 - **Limits**: 4 MiB UTF-8 per line excluding LF on both directions; FIFO queue
@@ -171,7 +183,9 @@ startup fails with a structured error. The installed program lives in
 - **Dev/CI-only methods** (not present in the staged production bundle):
   `test.commitHookFailure`, `test.holdTransaction`, `test.busyDb`,
   `test.execSql`, `test.integrityCheck`, `test.probeAuthorizer`,
-  `test.pragmas`, `test.actorCall`. `scripts/stage-sidecar.mjs` copies only the
+  `test.pragmas`, `test.actorCall` (the test entry enables `configureFaults`
+  for managed close-stage error injection; production actors reject it as
+  `UNKNOWN_OP`). `scripts/stage-sidecar.mjs` copies only the
   production allowlist; `scripts/check-prod-bundle.mjs` fails CI if any test
   file, `test.*` method or test-service symbol appears in the staged bundle.
 - **Key error codes**: previous D0a set plus `DB_LEASE_EXPIRED`,
@@ -227,12 +241,12 @@ experiments/d0-desktop-poc/
 │  ├─ test-service.mjs        test-only service/handlers (never staged)
 │  ├─ backup-service.mjs      online backup/rotation/restore staging/verify drill/export/scheduler
 │  ├─ db-client.mjs / db-actor.mjs / rpc-router.mjs / guides-service.mjs / migrations.mjs / ...
-├─ sidecar/test/              15 files, 61 tests (D0a suite + D0b IPC/shutdown/backup-restore tests)
+├─ sidecar/test/              15 files, 65 tests (D0a suite + D0b IPC/shutdown/backup-restore tests)
 ├─ src-tauri/
 │  ├─ Cargo.toml / Cargo.lock / tauri.conf.json (bundle active, NSIS, resources, updater plugin)
 │  ├─ src/lib.rs              storage/resource resolution, production manager, Tauri commands, headless CLI/updater, GUI window
 │  ├─ src/sidecar.rs          production supervisor: bounded IPC parser, sanitized logs, shutdown confirmation, restart backoff
-│  ├─ tests/sidecar_tests.rs  8 Rust tests (fake supervisor/protocol + real production bundle integration)
+│  ├─ tests/sidecar_tests.rs  13 Rust tests (fake supervisor/protocol, fail-closed ack/updater control path + real production bundle integration)
 │  └─ resources/              generated (gitignored): node/node.exe, sidecar/*.mjs
 .github/workflows/d0b-windows-installer.yml   hosted windows-latest CI (17 check groups)
 ```
@@ -250,7 +264,7 @@ pnpm install --frozen-lockfile
 node scripts/fetch-node.mjs          # official Node 26.15.0 zip, SHA-256 verified, extracts resources/node/node.exe
 node scripts/stage-sidecar.mjs       # production sidecar bundle → src-tauri/resources/sidecar
 node scripts/check-prod-bundle.mjs   # guard: no test.* in the real staged bundle
-node --test sidecar/test             # 61 tests
+node --test sidecar/test             # 65 tests
 pnpm build                           # tsc --noEmit && vite build
 # updater signing is mandatory for tauri build (createUpdaterArtifacts=true):
 pnpm tauri build                     # full NSIS installer (bundle.active=true), produces *-setup.exe + .sig
@@ -266,18 +280,25 @@ manifest format, signing limitations and CI artifacts.
 
 ## Tests
 
-- **Node**: `node --test sidecar/test` — **61 tests / 15 files**:
+- **Node**: `node --test sidecar/test` — **65 tests / 15 files**:
   D0a suite (guard 7, sqlite-invariants 10, authorizer 4, commit-hook 2, lease
   5, timeout-concurrency 9 (incl. maxQueuedBytes regressions), limits 4,
   heartbeat 1, crash-restart 1, logging 1, shutdown 2, config-failure 1) plus
-  D0b `d0b-ipc-limits.test.mjs` (5), `d0b-shutdown.test.mjs` (2),
-  `d0b-backup-restore.test.mjs` (7).
-- **Rust**: `cargo test --locked` in `src-tauri/` — **8 tests**: fake sidecar
+  D0b `d0b-ipc-limits.test.mjs` (5), `d0b-shutdown.test.mjs` (6, including
+  expired-drain fail-closed and injected ROLLBACK / WAL checkpoint / close
+  errors with DB recovery + integrity check), `d0b-backup-restore.test.mjs`
+  (7).
+- **Rust**: `cargo test --locked` in `src-tauri/` — **13 tests**: fake sidecar
   roundtrip/shutdown confirmation/crash-restart/missing node, request size
   boundary, bounded stdout parser protocol violations + secret-free logs,
-  shutdown budget/no-ack kill, sanitize allowlist, plus real production-bundle
-  integration (bundled `node.exe`, storage layout, backups/restore, confirmed
-  shutdown/WAL truncation, sanitized logs, restart persistence).
+  shutdown budget/no-ack kill (`shutdown_failed`), sanitize allowlist, strict
+  shutdown-ack validator, negative/incomplete ack rejection via fake sidecar
+  (11 cases, raw ack preserved, no success log), accepting a valid ack with
+  successful rollback, updater control path failing closed with zero install
+  closure calls for 11 bad acks + no-ack, positive updater control path with
+  exactly one install call after a valid ack, plus real production-bundle
+  integration (bundled `node.exe`, storage layout, backups/restore, complete
+  shutdown ack/WAL truncation, sanitized logs, restart persistence).
 - **CI**: D0b workflow runs all of the above plus real installer/updater/
   performance E2E on hosted `windows-latest`.
 
