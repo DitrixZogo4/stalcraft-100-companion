@@ -55,6 +55,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: experiments/d0-desktop-poc/src-tauri -> target
+          cache-on-failure: "true"
 
       - name: Prepare artifact and log directories
         shell: pwsh

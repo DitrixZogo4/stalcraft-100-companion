@@ -105,6 +105,7 @@ async function main() {
   const backupWriter = makeReportWriter(options.backupReport, { service: "backup/restore", paths });
   let overallOk = true;
   let installedExe = null;
+  let webview2 = { runtimeDir: null, present: false, versions: [] };
 
   const step = async (name, action) => {
     try {
@@ -192,7 +193,7 @@ async function main() {
     });
 
     // WebView2 runtime presence check (installer embeds the bootstrapper; absence behavior NOT VERIFIED on hosted runner).
-    const webview2 = (() => {
+    webview2 = (() => {
       const dir = "C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application";
       const present = fs.existsSync(dir);
       let versions = [];
