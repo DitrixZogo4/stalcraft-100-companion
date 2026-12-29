@@ -645,8 +645,6 @@ test("process-level chain: timeout response → late write commits once → slot
   }
 });
 
-
-
 test("maxQueuedBytes is a hard UTF-8 byte budget even when maxQueue has room", async () => {
   const gate = deferred();
   const started = [];
