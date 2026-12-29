@@ -330,7 +330,7 @@
 
 ## ADR-0035 · Локальная Windows Desktop Utility на Tauri 2 + React + Node sidecar + SQLite
 
-**Статус:** proposed — требуется явное утверждение владельца до реализации приложения · **Дата:** 2026-12-29 · **Предлагаемый преемник:** ADR-0003 (после принятия) · **Затрагивает:** ADR-0011, ADR-0014, ADR-0018, ADR-0020, ADR-0027, ADR-0034
+**Статус:** proposed — требуется Gate A для изолированного PoC и Gate B для принятия архитектуры · **Дата:** 2026-12-29 · **Заменяет (после принятия):** ADR-0003 · **Затрагивает:** ADR-0011, ADR-0014, ADR-0018, ADR-0019, ADR-0020, ADR-0027, ADR-0034
 
 ### Контекст
 
@@ -393,3 +393,93 @@
 - Tauri Windows installer (NSIS): https://v2.tauri.app/distribute/windows-installer/
 - Tauri updater and signed static GitHub Release metadata: https://v2.tauri.app/plugin/updater/
 - SQLite deferred foreign keys: https://www.sqlite.org/foreignkeys.html
+
+
+### Дополнение по результатам независимого ревью PR #50 (нормативное)
+
+Это дополнение уточняет и имеет приоритет над любыми противоречащими формулировками выше. ADR остаётся proposed; никакой Gate A или Gate B этим документом автоматически не считается выданным.
+
+#### Двухшаговое согласование — B1
+
+- **Gate A:** владелец явно одобряет направление D и предложенную модель локального owner/access ниже, отдельно разрешая только изолированный PoC D0 в отдельном каталоге/ветке. Это узкое разрешение является требуемым ADR-0001 согласованием на экспериментальный код; оно не разрешает перенос продуктовых модулей, изменение текущей инфраструктуры или удаление legacy.
+- **Gate B:** после завершённого PoC и предоставления воспроизводимых доказательств владелец отдельно принимает архитектуру; только тогда ADR переводится в accepted и начинается D1+/перенос продуктового кода.
+- До Gate A — только документация и ревью. Если PoC не проходит критерии, ADR остаётся proposed и корректируется; accepted до успешного PoC запрещён.
+
+#### Локальный owner-gate и модель угроз — B2
+
+Для desktop v1 предлагается один локальный владелец в рамках одного Windows-профиля. Первый запуск создаёт singleton owner/profile через одноразовый bootstrap внутри приложения. Email/password-login, Argon2id, accounts/sessions как механизм удалённой аутентификации, HTTP cookies, CSRF, IP/email login rate-limit и публичная регистрация не используются в desktop runtime. @node-rs/argon2 не является обязательным нативным модулем. Windows Hello и отдельный PIN приложения не входят в v1.
+
+Граница доступа — текущая учётная запись Windows и NTFS ACL на пользовательском каталоге. В D0–D5 user.db **не шифруется приложением на диске**. Любой процесс от имени того же Windows-пользователя потенциально способен прочитать или изменить файлы. Экран owner bootstrap/gate — идентификация единственного локального профиля и UI-ограничение, а не защита БД от локального процесса. BitLocker может защищать выключенный диск, но не заменяет прикладное шифрование. Если владелец требует app-lock или шифрование БД, это отдельная развилка до D1 (например, SQLCipher + управление ключом через Windows DPAPI) и новый набор тестов. Это предложение требует явного Gate A.
+
+#### Синхронный драйвер и упаковка — B3
+
+better-sqlite3 также синхронный и не устраняет блокировку event loop. Замена node:sqlite на better-sqlite3 допустима только для риска RC/API/совместимости/упаковки. Для задержек обязательна архитектурная мера: главный поток sidecar обрабатывает IPC/heartbeat, отдельный worker_threads database actor владеет SQLite connection и последовательно исполняет SQL; длительный CPU-парсинг выносится в worker_threads/чанки, DB writes идут ограниченными транзакционными пакетами. Packaging spike обоих драйверов на Windows x64 входит в D0. В PoC heartbeat p95 должен быть ≤ 100 мс и максимум ≤ 500 мс под нагрузкой backup/import; fallback driver не считается способом исправить event-loop blocking.
+
+Для PoC закрепить NODE_SIDECAR_VERSION=26.15.0 — версию, совпадающую с .nvmrc/.node-version текущей ветки и использованную в локальных пробах. Не использовать плавающий latest; каждое обновление Node runtime сопровождается тестами sidecar, нативных модулей и installer.
+
+#### Транзакции и защита SQLite — B4
+
+Единый DB actor/storage adapter обязателен и является единственным владельцем соединений. На каждом соединении baseline: journal_mode=WAL, foreign_keys=ON, recursive_triggers=ON, busy_timeout ≥ 5000 мс (стартовое значение), synchronous=FULL (изменение только после измерений), trusted_schema=OFF после проверки совместимости UDF и schema. Настройки проверяются при каждом открытии соединения.
+
+Запрещены REPLACE и INSERT OR REPLACE: для допустимого обновления использовать явный ON CONFLICT DO UPDATE и тестировать его триггерное поведение. Запрещены ATTACH DATABASE, writable_schema, ignore_check_constraints и переключение foreign_keys/прочих PRAGMA, отключающих ограничения; при поддержке драйвера включить authorizer/deny-list. Сырой Database не экспортируется из адаптера.
+
+Все DML-мутации выполняются внутри явной write-транзакции. Если сервис вызывает мутирующий statement вне неё, адаптер либо отклоняет вызов, либо автоматически открывает BEGIN IMMEDIATE, выполняет statement, beforeCommit и COMMIT; ошибка любого этапа приводит к ROLLBACK. Неконтролируемый autocommit запрещён и должен ловиться статическим SQL-guard и тестами. DB actor выдаёт эксклюзивный transaction lease до COMMIT/ROLLBACK, не допускает вложенных lease и interleaving RPC на том же соединении. Внутри транзакции нельзя делать внешний await, который отдаёт соединение другому RPC. Четыре PostgreSQL deferred constraint triggers заменяются проверками строго до COMMIT в той же транзакции.
+
+Защита адаптера гарантируется только для записей через приложение. Прямое редактирование user.db внешним процессом того же пользователя не блокируется абсолютной границей безопасности; это ограничение модели угроз должно оставаться в документации.
+
+#### Подпись контентных пакетов — B5
+
+Контрольная сумма SHA-256 подтверждает целостность относительно манифеста, но не его происхождение. Каждый контент-пакет обязан иметь подписанный манифест: packVersion, minAppVersion, перечень файлов и SHA-256 каждого файла. Используется отдельная от updater подпись Ed25519/minisign; публичный ключ встроен в приложение. До активации проверяются подпись, хеши, версия приложения и anti-rollback. Нужны процедура ротации ключа и документированный сценарий утраты приватного ключа.
+
+Распаковка выполняется только в staging. Отклоняются абсолютные пути, ../, symlink/path traversal; задаются пределы количества файлов, размеров отдельных файлов, общего распакованного объёма и коэффициента сжатия. Активный указатель переключается атомарно только после полной проверки; при любом отказе предыдущая версия остаётся активной. SHA-256 без подписи не является достаточной проверкой контент-пака.
+
+#### Карта ADR — B6
+
+| ADR | Действие после принятия ADR-0035 | Изменение в desktop-scope |
+| --- | --- | --- |
+| ADR-0003 | superseded | Заменяется desktop-архитектурой; web runtime остаётся legacy до D7. |
+| ADR-0011 | amended | PostgreSQL/S3 backup заменяется SQLite + media backup; сохранить RPO ≤ 24 ч, RTO ≤ 2 ч, backup-verify и экспорт пользовательских данных. |
+| ADR-0014 | amended | Node 26.15.0 sidecar; Next.js/PostgreSQL остаются legacy до D7. |
+| ADR-0018 | amended | Один владелец и профили персонажей сохраняются; серверная приватность меняется на локальную Windows boundary. |
+| ADR-0019 | amended | Сохраняются лицензии/автор/атрибуция/is_allowed; S3 object key заменяется локальным blob, удалённые tile template допустимы только для разрешённых источников. |
+| ADR-0020 | superseded в desktop-scope | pg-boss заменяется локальным scheduler; legacy web не удаляется до D7. |
+| ADR-0027 | superseded в desktop-scope | Email/password/Argon2id/server sessions не используются для локального desktop v1. |
+| ADR-0034 | superseded в desktop-scope после принятия | HTTP bootstrap, cookies, CSRF и rate-limit остаются только в legacy web до D7. |
+
+ADR-0034 остаётся proposed и не переводится автоматически в accepted/superseded до решения владельца. ADR-0015, ADR-0022–0026 и ADR-0030–0033 остаются unchanged, пока миграция не докажет конкретный конфликт. Статусы и тексты старых ADR меняются отдельным документальным PR после принятия ADR-0035; это дополнение само по себе не переписывает их историю.
+
+#### Измеримые критерии D0 и жизненный цикл updater — I1, I2, I7
+
+- Чистая Windows 11 x64 проверяется отдельной VM/Sandbox, не windows-latest: сохранить транскрипт, SHA-256 installer, отсутствие node в PATH/where node, отсутствие служб PostgreSQL и Docker. CI hosted runner подтверждает сборку/тесты, но не чистоту машины.
+- Ready означает: sidecar запущен, DB actor открыл БД, миграции завершены, RPC отвечает. Холодный запуск измеряется от запуска приложения до первого успешного RPC на зафиксированной VM; цель ≤ 2 с. Цель размера NSIS ≤ 60 MiB относится к сжатому артефакту с зафиксированным WebView2 mode; если не достигнута, публикуются фактические размеры runtime и installer.
+- D0: 32 параллельных RPC, лимит одного сообщения 4 MiB, ограниченная очередь/backpressure, тест таймаута и восстановления; heartbeat p95 ≤ 100 мс / максимум ≤ 500 мс во время backup и тестового импорта; restart после принудительного завершения ≤ 10 с.
+- Принудительно завершить sidecar в середине транзакции; после старта выполнить integrity_check и проверить отсутствие частичной записи и нарушение инвариантов.
+- Updater N→N+1 тестируется уже в D0/D1: stop accepting RPC → завершить/откатить транзакцию → дождаться DB actor → WAL checkpoint → закрыть connection → дождаться выхода child process/Job Object → заменить sidecar.exe → restart. Проверить реальную замену бинарника на Windows, а не только скачивание updater metadata.
+- WebView2 downloadBootstrapper может требовать интернет при отсутствии runtime; offlineInstaller заметно увеличивает размер. Выбор и его последствия зафиксировать в D0 вместе с NSIS size. Authenticode/SmartScreen предупредить отдельно; без сертификата возможны системные предупреждения.
+
+#### Контент и backup — I4, I8, I9
+
+User DB хранит профиль/прогресс/настройки и ссылку на активный packVersion; неизменяемые игровые пакеты находятся отдельно в content/packs/<packVersion>, media — отдельно, backups — отдельно. Версии пакетов имеют minAppVersion и версию схемы. Rollback меняет только активный указатель и не восстанавливает старую user.db, не удаляет медиа и не откатывает пользовательский прогресс.
+
+Сохраняются цели ADR-0011: RPO ≤ 24 ч, RTO ≤ 2 ч. Предварительно: ежедневная local backup при использовании приложения и до миграции схемы/обновления; ротация 7 daily + 4 weekly; периодический restore verification (не реже еженедельно на временном каталоге); ручной экспорт в выбранную внешнюю папку/носитель. Локальный backup на том же диске не защищает от потери диска. Автоматическое облако не требуется.
+
+Контентные пакеты и архивы ограничиваются от zip-slip/zip-bomb: запрет абсолютных путей, ../ и symlink; лимиты количества файлов, размера одного файла, общего распакованного размера и коэффициента сжатия; подпись и SHA-256 проверяются до активации; переключение пакета атомарно.
+
+#### Реальный объём миграции и тестирования — I5, I6
+
+В текущем packages/core реализованы модули auth, claims, dialogues, guides, imports, items, monitoring, quests, scripts и sources. Отдельного реализованного rewards/characters/map доменного модуля нет; таблицы и заглушки не считаются реализованной функцией. D3 переносит только реально существующие модули; rewards/characters/map относятся к будущей разработке D5b. D5a означает parity существующих функций, а не все функции продуктового MVP. D5b ведёт отдельные задачи персонажей/прогресса/карты/наград.
+
+Тестовая пирамида desktop: unit/domain tests; SQLite integration + integrity tests; RPC contract/concurrency tests; React component/a11y tests; Tauri E2E на Windows через tauri-driver/WebDriver либо зафиксированный эквивалент. Playwright E2E текущего Next.js и PostgreSQL integration tests не считаются автоматически тестами Tauri. SQL из Next.js server pages переносится в core/RPC.
+
+SQLite lower()/LIKE не обеспечивает корректный Unicode case-insensitive search по кириллице; использовать протестированный casefold-UDF либо нормализованные поисковые поля. Портированные модули сканируются CI SQL-guard на LATERAL, DISTINCT ON, FILTER, ILIKE, = ANY, ::jsonb, pg_advisory, FOR UPDATE, jsonb-функции и raw SQL вне адаптера.
+
+#### Уточнение D0–D7 — обязательные изменения плана
+
+- D0: gate A → изолированный PoC; gate B только после отчёта о полном pass. Включить kill-sidecar mid-transaction, integrity_check, commit-hook bypass tests, backup/import heartbeat, clean VM и updater N→N+1.
+- D1: Job Object kill-on-close, single-instance, shutdown handshake, WAL checkpoint, WebView2 mode, подпись издателя и тест замены sidecar.
+- D2: baseline PRAGMA, запрет REPLACE/опасных PRAGMA/ATTACH, DB actor + exclusive transaction lease, autocommit mutation guard, SQL-guard, Unicode casefold, parity matrix всех 39 триггерных объектов.
+- D3: только существующие core-модули; удалить rewards из списка миграции и вынести SQL из server pages в core/RPC; backup имеет одного владельца этапа, не дублируется.
+- D4: отдельные immutable content packs, подпись/anti-rollback, zip-slip/zip-bomb ограничения и атомарная активация.
+- D5a: parity реализованных функций; D5b: отдельные новые продуктовые функции. Тесты включают RPC/component/Windows Tauri E2E.
+- D6: backup policy, restore verification, независимые ключи подписи приложения и контента, безопасное завершение sidecar перед обновлением.
+- D7: parity-матрица функция → web status → desktop status → test/evidence; удаление legacy только отдельными PR после доказательства замены.
