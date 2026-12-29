@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { AppError } from "./errors.mjs";
 import { assertServiceSql } from "./sql-guard.mjs";
+import { computeContentHash } from "./content-hash.mjs";
 
 /**
  * Guides vertical slice built on the DbClient transaction lease.
@@ -11,10 +12,16 @@ import { assertServiceSql } from "./sql-guard.mjs";
 
 const DEFAULT_SOURCE_REVISION_ID = "src-rev-1";
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-function sha256Hex(text) {
-  return createHash("sha256").update(text).digest("hex");
-}
+const ALLOWED_TEST_ACTOR_OPS = new Set([
+  "txBegin",
+  "txCommit",
+  "txRollback",
+  "execService",
+  "probeAuthorizer",
+  "testBusy",
+  "integrityCheck",
+  "getPragmas",
+]);
 
 function nowIso() {
   return new Date().toISOString();
@@ -155,7 +162,7 @@ export function createGuidesService(db) {
     async createDraft(params) {
       const input = validateCreateDraft(params);
       const snapshot = JSON.stringify({ items: input.items });
-      const contentHash = `sha256:${sha256Hex(snapshot)}`;
+      const contentHash = computeContentHash(snapshot);
       const revisionIds = [
         input.sourceRevisionId,
         ...input.items
@@ -376,7 +383,7 @@ export function createGuidesService(db) {
       const snapshot = JSON.stringify({
         items: [{ position: 0, itemType: "note", note: "commit hook probe" }],
       });
-      const contentHash = `sha256:${sha256Hex(snapshot)}`;
+      const contentHash = computeContentHash(snapshot);
       const now = nowIso();
       await db.transaction(async (tx) => {
         const guideId = randomUUID();
@@ -487,6 +494,22 @@ export function createGuidesService(db) {
     /** Test-only: returns the effective connection pragmas. */
     async testPragmas() {
       return db.getPragmas();
+    },
+
+    /**
+     * Test-only: sends one raw op straight to the DB actor protocol, bypassing
+     * DbClient's client-side handle/lease guard rails, so tests can verify the
+     * actor independently rejects stale/foreign lease tokens. Only allowlisted
+     * actor ops are accepted.
+     * @param {unknown} params
+     */
+    async testActorCall(params) {
+      if (!params || typeof params !== "object" || Array.isArray(params))
+        throw new AppError("INVALID_INPUT", "test.actorCall requires { op, ...payload }");
+      const { op, ...payload } = /** @type {Record<string, unknown>} */ (params);
+      if (typeof op !== "string" || !ALLOWED_TEST_ACTOR_OPS.has(op))
+        throw new AppError("INVALID_INPUT", `test.actorCall op not allowed: ${String(op)}`);
+      return db.actorCall(op, payload);
     },
   };
 }

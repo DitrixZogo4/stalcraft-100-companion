@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { parentPort, workerData } from "node:worker_threads";
 import { Database, constants as sqliteConstants } from "node:sqlite";
 import { AppError } from "./errors.mjs";
@@ -20,7 +21,15 @@ const port = parentPort;
 /** @type {Database | null} */
 let db = null;
 let internalMode = true;
-let txActive = false;
+/**
+ * Actor-owned transaction lease. The token is generated here in the DB actor
+ * for every BEGIN (explicit txBegin or auto-wrapped write), returned to the
+ * caller only for explicit transactions, required on every scoped statement
+ * and on COMMIT/ROLLBACK, and cleared as soon as the transaction ends (commit,
+ * rollback or failed commit).
+ * @type {{ token: string } | null}
+ */
+let activeLease = null;
 
 const ALLOWED_ACTIONS = new Set([
   sqliteConstants.SQLITE_SELECT,
@@ -264,31 +273,73 @@ function openDatabase() {
   return { dbPath, pragmas, migrations, sqliteVersion };
 }
 
+/**
+ * @param {string} message
+ * @param {string} reason
+ * @param {Record<string, unknown>} [extra]
+ */
+function leaseExpired(message, reason, extra = {}) {
+  return new AppError("DB_LEASE_EXPIRED", message, { reason, ...extra });
+}
+
+/**
+ * Validates a lease token against the actor-owned active lease. This check
+ * lives inside the DB actor, so a stale handle or a foreign token is rejected
+ * even when the client-side guard is bypassed.
+ * @param {unknown} leaseToken
+ * @param {string} operation
+ */
+function requireActiveLease(leaseToken, operation) {
+  if (typeof leaseToken !== "string" || leaseToken.length === 0) {
+    throw leaseExpired(`${operation} requires a transaction lease token`, "missing_lease_token");
+  }
+  if (!activeLease) {
+    throw leaseExpired(
+      `${operation} rejected: transaction lease is no longer active (stale handle)`,
+      "no_active_lease",
+    );
+  }
+  if (leaseToken !== activeLease.token) {
+    throw leaseExpired(
+      `${operation} rejected: lease token does not match the active transaction`,
+      "token_mismatch",
+    );
+  }
+}
+
 function handleExecService(msg) {
   const { kind } = assertServiceSql(msg.sql);
   const params = normalizeParams(msg.params);
-  if (txActive) {
-    if (!msg.tx)
-      throw new AppError(
-        "DB_LEASE_HELD",
-        "a transaction lease is currently held by another request",
-      );
+
+  // A tx-scoped flag without a token is never accepted (old protocol shape).
+  if (msg.tx === true && (msg.leaseToken === undefined || msg.leaseToken === null)) {
+    throw leaseExpired(
+      "transaction-scoped statement without a lease token is rejected",
+      "missing_lease_token",
+    );
+  }
+
+  // Lease-scoped statement: the actor itself must see this exact token as active.
+  if (msg.leaseToken !== undefined && msg.leaseToken !== null) {
+    requireActiveLease(msg.leaseToken, "transaction statement");
     return execPrepared(msg.sql, params);
   }
-  if (msg.tx)
-    throw new AppError(
-      "NO_ACTIVE_TRANSACTION",
-      "transaction-scoped statement received without an active lease",
-    );
+
+  // Standalone statement: must not join or disturb an active transaction.
+  if (activeLease) {
+    throw new AppError("DB_LEASE_HELD", "a transaction lease is currently held by another request");
+  }
   if (kind === "read") return execPrepared(msg.sql, params);
+
   // Auto-wrapped write transaction: BEGIN, statement, deferred checks, COMMIT.
+  // Its lease token is actor-internal and never exposed to any client.
   withInternal(() => db.exec("BEGIN IMMEDIATE"));
-  txActive = true;
+  activeLease = { token: `autowrap:${randomUUID()}` };
   try {
     const result = execPrepared(msg.sql, params);
     runBeforeCommitChecks(db);
     withInternal(() => db.exec("COMMIT"));
-    txActive = false;
+    activeLease = null;
     return result;
   } catch (error) {
     try {
@@ -296,25 +347,26 @@ function handleExecService(msg) {
     } catch {
       // ignore rollback failure, original error wins
     }
-    txActive = false;
+    activeLease = null;
     throw error;
   }
 }
 
 function txBegin() {
-  if (txActive)
+  if (activeLease)
     throw new AppError("NESTED_TRANSACTION_LEASE", "a transaction lease is already active");
   withInternal(() => db.exec("BEGIN IMMEDIATE"));
-  txActive = true;
-  return { active: true };
+  const lease = { token: randomUUID() };
+  activeLease = lease;
+  return { active: true, leaseToken: lease.token };
 }
 
-function txCommit() {
-  if (!txActive) throw new AppError("NO_ACTIVE_TRANSACTION", "no active transaction to commit");
+function txCommit(msg) {
+  requireActiveLease(msg.leaseToken, "txCommit");
   try {
     runBeforeCommitChecks(db);
     withInternal(() => db.exec("COMMIT"));
-    txActive = false;
+    activeLease = null;
     return { committed: true };
   } catch (error) {
     try {
@@ -322,15 +374,16 @@ function txCommit() {
     } catch {
       // ignore rollback failure, original error wins
     }
-    txActive = false;
+    // Token is invalid after both successful and failed commit attempts.
+    activeLease = null;
     throw error;
   }
 }
 
-function txRollback() {
-  if (!txActive) return { rolledBack: false };
+function txRollback(msg) {
+  requireActiveLease(msg.leaseToken, "txRollback");
   withInternal(() => db.exec("ROLLBACK"));
-  txActive = false;
+  activeLease = null;
   return { rolledBack: true };
 }
 
@@ -372,13 +425,13 @@ function getPragmas() {
 }
 
 function closeDatabase() {
-  if (txActive) {
+  if (activeLease) {
     try {
       withInternal(() => db.exec("ROLLBACK"));
     } catch {
       // best effort
     }
-    txActive = false;
+    activeLease = null;
   }
   if (db) {
     db.close();
@@ -396,9 +449,9 @@ function handleMessage(msg) {
     case "txBegin":
       return txBegin();
     case "txCommit":
-      return txCommit();
+      return txCommit(msg);
     case "txRollback":
-      return txRollback();
+      return txRollback(msg);
     case "probeAuthorizer":
       return probeAuthorizer(msg);
     case "testBusy":

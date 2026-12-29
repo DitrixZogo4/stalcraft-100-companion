@@ -1,6 +1,7 @@
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { SidecarProcess } from "./helpers.mjs";
+import { computeContentHash, CONTENT_HASH_PATTERN } from "../src/content-hash.mjs";
 
 /**
  * Bypass tests 2, 3, 4, 13 (+ vertical slice, state machine, FK/CHECK/UNIQUE
@@ -45,6 +46,11 @@ async function rows(sql, params = []) {
   return (await execSql(sql, params)).rows;
 }
 
+/** Sends one raw op straight to the DB actor protocol through the test-only RPC. */
+async function actorCall(op, payload = {}) {
+  return sidecar.call("test.actorCall", { op, ...payload });
+}
+
 function itemsFixture() {
   return [
     { type: "note", note: "Подземный кладезь находится за третьей аркой." },
@@ -60,7 +66,18 @@ test("vertical slice: draft -> submit -> publish, versioning, search via casefol
   });
   assert.equal(draft.versionNo, 1);
   assert.equal(draft.status, "draft");
-  assert.match(draft.contentHash, /^sha256:[0-9a-f]{64}$/);
+  assert.match(draft.contentHash, CONTENT_HASH_PATTERN);
+  const storedDraft = (
+    await rows("SELECT content_snapshot, content_hash FROM guide_versions WHERE id = ?", [
+      draft.versionId,
+    ])
+  )[0];
+  assert.equal(storedDraft.content_hash, draft.contentHash);
+  assert.equal(
+    draft.contentHash,
+    computeContentHash(String(storedDraft.content_snapshot)),
+    "guides service must store SHA-256 of the exact snapshot UTF-8 string",
+  );
 
   // Drafts exist as guides but are not visible as published versions.
   let list = await sidecar.call("guides.list", { query: "КЛЮЧ" });
@@ -296,8 +313,10 @@ test("guide_versions insert guard: must be inserted as draft without publication
   });
   const guideId = draft.guideId;
   const snapshot = JSON.stringify({ items: [] });
+  const snapshotHash = computeContentHash(snapshot);
+  assert.match(snapshotHash, CONTENT_HASH_PATTERN);
   const insertSql =
-    "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?, 'h', ?, ?, ?)";
+    "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)";
 
   for (const status of ["in_review", "published", "needs_review", "outdated", "archived"]) {
     await expectRpcError(
@@ -311,6 +330,7 @@ test("guide_versions insert guard: must be inserted as draft without publication
           status,
           "src-rev-1",
           snapshot,
+          snapshotHash,
           status === "published" ? "2026-12-29T00:00:00.000Z" : null,
           null,
           "2026-12-29T00:00:00.000Z",
@@ -331,6 +351,7 @@ test("guide_versions insert guard: must be inserted as draft without publication
         "draft",
         "src-rev-1",
         snapshot,
+        snapshotHash,
         "2026-12-29T00:00:00.000Z",
         "owner",
         "2026-12-29T00:00:00.000Z",
@@ -350,6 +371,7 @@ test("guide_versions insert guard: must be inserted as draft without publication
         "draft",
         "no-such-revision",
         snapshot,
+        snapshotHash,
         null,
         null,
         "2026-12-29T00:00:00.000Z",
@@ -369,6 +391,7 @@ test("guide_versions insert guard: must be inserted as draft without publication
         "draft",
         "src-rev-1",
         "{not json",
+        computeContentHash("{not json"),
         null,
         null,
         "2026-12-29T00:00:00.000Z",
@@ -376,7 +399,7 @@ test("guide_versions insert guard: must be inserted as draft without publication
     },
     { code: "CONSTRAINT_VIOLATION", pgCode: "23514" },
   );
-  // A valid draft insert (matching snapshot/items, checked at commit) is accepted.
+  // A valid draft insert (real SHA-256 digest) is accepted.
   const ok = await execSql(insertSql, [
     "direct-draft",
     guideId,
@@ -384,6 +407,7 @@ test("guide_versions insert guard: must be inserted as draft without publication
     "draft",
     "src-rev-1",
     snapshot,
+    snapshotHash,
     null,
     null,
     "2026-12-29T00:00:00.000Z",
@@ -677,8 +701,8 @@ test("deferred snapshot/pinned-items check rejects mismatch introduced by direct
     [guideId, "mismatch-count", "Mismatch count", now],
   );
   await execSql(
-    "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, 1, 'draft', 'src-rev-1', NULL, ?, 'sha256:x', NULL, NULL, ?)",
-    ["version-mismatch-count", guideId, snapshot, now],
+    "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, 1, 'draft', 'src-rev-1', NULL, ?, ?, NULL, NULL, ?)",
+    ["version-mismatch-count", guideId, snapshot, computeContentHash(snapshot), now],
   );
   await expectRpcError(
     "test.execSql",
@@ -708,8 +732,8 @@ test("deferred snapshot/pinned-items check rejects mismatch introduced by direct
     [guideId2, "mismatch-ref", "Mismatch ref", now],
   );
   await execSql(
-    "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, 1, 'draft', 'src-rev-1', NULL, ?, 'sha256:y', NULL, NULL, ?)",
-    ["version-mismatch-ref", guideId2, snapshot2, now],
+    "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, 1, 'draft', 'src-rev-1', NULL, ?, ?, NULL, NULL, ?)",
+    ["version-mismatch-ref", guideId2, snapshot2, computeContentHash(snapshot2), now],
   );
   await execSql(
     "INSERT INTO guide_version_items (id, guide_version_id, position, item_type, source_revision_id, note) VALUES (?, ?, 0, 'source_revision', 'src-rev-2', NULL)",
@@ -739,8 +763,8 @@ test("deferred snapshot/pinned-items check rejects mismatch introduced by direct
     [guideId3, "mismatch-note", "Mismatch note", now],
   );
   await execSql(
-    "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, 1, 'draft', 'src-rev-1', NULL, ?, 'sha256:z', NULL, NULL, ?)",
-    ["version-mismatch-note", guideId3, snapshot3, now],
+    "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, 1, 'draft', 'src-rev-1', NULL, ?, ?, NULL, NULL, ?)",
+    ["version-mismatch-note", guideId3, snapshot3, computeContentHash(snapshot3), now],
   );
   await execSql(
     "INSERT INTO guide_version_items (id, guide_version_id, position, item_type, source_revision_id, note) VALUES (?, ?, 0, 'note', NULL, 'pinned text')",
@@ -768,8 +792,8 @@ test("deferred snapshot/pinned-items check rejects mismatch introduced by direct
     [goodGuide, "mismatch-ok", "Mismatch ok", now],
   );
   await execSql(
-    "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, 1, 'draft', 'src-rev-1', NULL, ?, 'sha256:w', NULL, NULL, ?)",
-    ["version-mismatch-ok", goodGuide, goodSnapshot, now],
+    "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, 1, 'draft', 'src-rev-1', NULL, ?, ?, NULL, NULL, ?)",
+    ["version-mismatch-ok", goodGuide, goodSnapshot, computeContentHash(goodSnapshot), now],
   );
   await execSql(
     "INSERT INTO guide_version_items (id, guide_version_id, position, item_type, source_revision_id, note) VALUES (?, ?, 0, 'note', NULL, 'same')",
@@ -783,4 +807,261 @@ test("deferred snapshot/pinned-items check rejects mismatch introduced by direct
       .status,
     "in_review",
   );
+});
+
+test("content_hash deferred check: real SHA-256 passes, malformed and wrong-snapshot digests are rejected even for drafts", async () => {
+  const now = "2026-12-29T00:00:00.000Z";
+  const guideId = "guide-content-hash";
+  const snapshot = JSON.stringify({
+    items: [{ position: 0, itemType: "note", note: "hash-note" }],
+  });
+  const correctHash = computeContentHash(snapshot);
+  assert.match(correctHash, CONTENT_HASH_PATTERN);
+  const wrongSnapshotHash = computeContentHash(JSON.stringify({ items: [] }));
+  assert.notEqual(wrongSnapshotHash, correctHash);
+
+  await execSql(
+    "INSERT INTO guides (id, slug, title, created_at, archived_at) VALUES (?, ?, ?, ?, NULL)",
+    [guideId, "content-hash-guide", "Content hash guide", now],
+  );
+
+  const insertDraftSql =
+    "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, 1, 'draft', 'src-rev-1', NULL, ?, ?, NULL, NULL, ?)";
+  const badHashes = [
+    ["hash-bad-short", "sha256:x"],
+    ["hash-bad-other-snapshot", wrongSnapshotHash],
+    ["hash-bad-uppercase", `sha256:${correctHash.slice(7).toUpperCase()}`],
+    ["hash-bad-no-prefix", correctHash.slice(7)],
+    ["hash-bad-empty", ""],
+  ];
+  for (const [id, badHash] of badHashes) {
+    const error = await expectRpcError(
+      "test.execSql",
+      { sql: insertDraftSql, params: [id, guideId, snapshot, badHash, now] },
+      {
+        code: "CONSTRAINT_VIOLATION",
+        constraint: "guide_version_content_hash_match",
+        pgCode: "23514",
+      },
+    );
+    assert.equal(error.details.deferred, true, `${id}: content hash check must be deferred`);
+    const leftover = await rows("SELECT id FROM guide_versions WHERE id = ?", [id]);
+    assert.equal(leftover.length, 0, `${id}: failed commit must not persist the draft`);
+  }
+
+  // The same draft with the real digest commits and can move through the lifecycle.
+  await execSql(insertDraftSql, ["hash-good-draft", guideId, snapshot, correctHash, now]);
+  await execSql(
+    "INSERT INTO guide_version_items (id, guide_version_id, position, item_type, source_revision_id, note) VALUES (?, ?, 0, 'note', NULL, ?)",
+    ["hash-good-item", "hash-good-draft", "hash-note"],
+  );
+  const stored = (
+    await rows("SELECT content_snapshot, content_hash FROM guide_versions WHERE id = ?", [
+      "hash-good-draft",
+    ])
+  )[0];
+  assert.equal(stored.content_hash, correctHash);
+  assert.equal(stored.content_hash, computeContentHash(String(stored.content_snapshot)));
+
+  const submitted = await sidecar.call("guides.submit", {
+    slug: "content-hash-guide",
+    versionNo: 1,
+  });
+  assert.equal(submitted.status, "in_review");
+  const published = await sidecar.call("guides.publish", {
+    slug: "content-hash-guide",
+    versionNo: 1,
+  });
+  assert.equal(published.status, "published");
+  assert.equal(published.contentHash, correctHash);
+});
+
+test("content_hash check blocks direct-SQL in_review/publish transactions and rolls them back fully", async () => {
+  const now = new Date().toISOString();
+  const insertDraftSql =
+    "INSERT INTO guide_versions (id, guide_id, version_no, status, source_revision_id, change_summary, content_snapshot, content_hash, published_at, published_by, created_at) VALUES (?, ?, ?, 'draft', 'src-rev-1', NULL, ?, ?, NULL, NULL, ?)";
+
+  // --- A: raw actor-protocol transaction stores a draft with a false digest and tries to move it to in_review.
+  const snapshotA = JSON.stringify({
+    items: [{ position: 0, itemType: "note", note: "ghost writer" }],
+  });
+  const { leaseToken: tokenA } = await actorCall("txBegin");
+  assert.equal(typeof tokenA, "string");
+  await actorCall("execService", {
+    leaseToken: tokenA,
+    sql: "INSERT INTO guides (id, slug, title, created_at, archived_at) VALUES (?, ?, ?, ?, NULL)",
+    params: ["raw-hash-guide", "raw-hash-guide", "Raw hash guide", now],
+  });
+  await actorCall("execService", {
+    leaseToken: tokenA,
+    sql: insertDraftSql,
+    params: ["raw-hash-version", "raw-hash-guide", 1, snapshotA, "sha256:x", now],
+  });
+  await actorCall("execService", {
+    leaseToken: tokenA,
+    sql: "INSERT INTO guide_version_items (id, guide_version_id, position, item_type, source_revision_id, note) VALUES (?, ?, 0, 'note', NULL, ?)",
+    params: ["raw-hash-item", "raw-hash-version", "ghost writer"],
+  });
+  await actorCall("execService", {
+    leaseToken: tokenA,
+    sql: "UPDATE guide_versions SET status = 'in_review' WHERE id = ?",
+    params: ["raw-hash-version"],
+  });
+  const commitA = await sidecar.request("test.actorCall", { op: "txCommit", leaseToken: tokenA });
+  assert.equal(commitA.ok, false, `commit with sha256:x must fail: ${JSON.stringify(commitA)}`);
+  assert.equal(commitA.error.code, "CONSTRAINT_VIOLATION");
+  assert.equal(commitA.error.details.constraint, "guide_version_content_hash_match");
+  assert.equal(commitA.error.details.deferred, true);
+  assert.equal(commitA.error.details.pgCode, "23514");
+  assert.match(commitA.error.message, /malformed content_hash/);
+
+  // The failed COMMIT invalidated the lease token; the actor rejects it by itself.
+  const staleRead = await sidecar.request("test.actorCall", {
+    op: "execService",
+    leaseToken: tokenA,
+    sql: "SELECT COUNT(*) AS n FROM guides",
+  });
+  assert.equal(staleRead.ok, false);
+  assert.equal(staleRead.error.code, "DB_LEASE_EXPIRED");
+  const staleCommit = await sidecar.request("test.actorCall", {
+    op: "txCommit",
+    leaseToken: tokenA,
+  });
+  assert.equal(staleCommit.ok, false);
+  assert.equal(staleCommit.error.code, "DB_LEASE_EXPIRED");
+  const staleRollback = await sidecar.request("test.actorCall", {
+    op: "txRollback",
+    leaseToken: tokenA,
+  });
+  assert.equal(staleRollback.ok, false);
+  assert.equal(staleRollback.error.code, "DB_LEASE_EXPIRED");
+
+  // Full rollback: no guide, version or pinned item from the failed transaction survived.
+  assert.equal((await rows("SELECT id FROM guides WHERE id = ?", ["raw-hash-guide"])).length, 0);
+  assert.equal(
+    (await rows("SELECT id FROM guide_versions WHERE id = ?", ["raw-hash-version"])).length,
+    0,
+  );
+  assert.equal(
+    (await rows("SELECT id FROM guide_version_items WHERE id = ?", ["raw-hash-item"])).length,
+    0,
+  );
+
+  // --- B: publishing a version with the digest of a different snapshot rolls back the whole publish transaction.
+  const v1 = await sidecar.call("guides.createDraft", {
+    slug: "hash-publish-guide",
+    title: "Hash publish guide",
+    items: [{ type: "note", note: "v1 note" }],
+  });
+  await sidecar.call("guides.submit", { slug: "hash-publish-guide", versionNo: 1 });
+  const publishedV1 = await sidecar.call("guides.publish", {
+    slug: "hash-publish-guide",
+    versionNo: 1,
+  });
+  assert.equal(publishedV1.status, "published");
+
+  const snapshotV2 = JSON.stringify({
+    items: [{ position: 0, itemType: "note", note: "v2 note" }],
+  });
+  const wrongHashV2 = computeContentHash(JSON.stringify({ items: [] })); // digest of a different snapshot
+  const { leaseToken: tokenB } = await actorCall("txBegin");
+  await actorCall("execService", {
+    leaseToken: tokenB,
+    sql: insertDraftSql,
+    params: ["hash-pub-v2", v1.guideId, 2, snapshotV2, wrongHashV2, now],
+  });
+  await actorCall("execService", {
+    leaseToken: tokenB,
+    sql: "INSERT INTO guide_version_items (id, guide_version_id, position, item_type, source_revision_id, note) VALUES (?, ?, 0, 'note', NULL, ?)",
+    params: ["hash-pub-v2-item", "hash-pub-v2", "v2 note"],
+  });
+  await actorCall("execService", {
+    leaseToken: tokenB,
+    sql: "UPDATE guide_versions SET status = 'in_review' WHERE id = ?",
+    params: ["hash-pub-v2"],
+  });
+  await actorCall("execService", {
+    leaseToken: tokenB,
+    sql: "UPDATE guide_versions SET status = 'published', published_at = ?, published_by = ? WHERE id = ?",
+    params: ["2026-12-30T00:00:00.000Z", "attacker", "hash-pub-v2"],
+  });
+  await actorCall("execService", {
+    leaseToken: tokenB,
+    sql: "UPDATE guide_versions SET status = 'outdated' WHERE id = ?",
+    params: [v1.versionId],
+  });
+  const commitB = await sidecar.request("test.actorCall", { op: "txCommit", leaseToken: tokenB });
+  assert.equal(
+    commitB.ok,
+    false,
+    `publish with wrong digest must fail: ${JSON.stringify(commitB)}`,
+  );
+  assert.equal(commitB.error.code, "CONSTRAINT_VIOLATION");
+  assert.equal(commitB.error.details.constraint, "guide_version_content_hash_match");
+  assert.equal(commitB.error.details.deferred, true);
+
+  // The failed publish transaction is fully rolled back: v2 is absent and v1 is still the published version.
+  assert.equal(
+    (await rows("SELECT id FROM guide_versions WHERE id = ?", ["hash-pub-v2"])).length,
+    0,
+  );
+  assert.equal(
+    (await rows("SELECT id FROM guide_version_items WHERE id = ?", ["hash-pub-v2-item"])).length,
+    0,
+  );
+  const v1After = (
+    await rows("SELECT status, published_at, published_by FROM guide_versions WHERE id = ?", [
+      v1.versionId,
+    ])
+  )[0];
+  assert.equal(v1After.status, "published");
+  assert.equal(v1After.published_at, publishedV1.publishedAt);
+  assert.equal(v1After.published_by, "local-owner");
+  const listed = await sidecar.call("guides.list", { query: "hash-publish-guide" });
+  const entry = listed.guides.find((guide) => guide.slug === "hash-publish-guide");
+  assert.equal(entry.latestPublishedVersionNo, 1);
+  assert.equal(entry.latestVersionStatus, "published");
+  assert.equal(entry.versionCount, 1);
+
+  // The failed COMMIT invalidated tokenB; the database is still intact and usable.
+  const staleCommitB = await sidecar.request("test.actorCall", {
+    op: "txCommit",
+    leaseToken: tokenB,
+  });
+  assert.equal(staleCommitB.ok, false);
+  assert.equal(staleCommitB.error.code, "DB_LEASE_EXPIRED");
+  assert.deepEqual(await sidecar.call("test.integrityCheck"), { ok: true, result: ["ok"] });
+
+  // After the failed COMMIT the next correct operation succeeds and the snapshot digest stored is real.
+  const v2 = await sidecar.call("guides.createDraft", {
+    slug: "hash-publish-guide",
+    title: "Hash publish guide",
+    items: [{ type: "note", note: "v2 note" }],
+  });
+  assert.equal(v2.versionNo, 2);
+  await sidecar.call("guides.submit", { slug: "hash-publish-guide", versionNo: 2 });
+  const publishedV2 = await sidecar.call("guides.publish", {
+    slug: "hash-publish-guide",
+    versionNo: 2,
+  });
+  assert.equal(publishedV2.status, "published");
+  const v2Row = (
+    await rows("SELECT content_snapshot, content_hash FROM guide_versions WHERE id = ?", [
+      v2.versionId,
+    ])
+  )[0];
+  assert.equal(v2Row.content_hash, computeContentHash(String(v2Row.content_snapshot)));
+  assert.equal(publishedV2.contentHash, v2Row.content_hash);
+  const statuses = await rows(
+    "SELECT version_no, status FROM guide_versions gv JOIN guides g ON g.id = gv.guide_id WHERE g.slug = ? ORDER BY version_no",
+    ["hash-publish-guide"],
+  );
+  assert.deepEqual(
+    statuses.map((row) => [Number(row.version_no), row.status]),
+    [
+      [1, "outdated"],
+      [2, "published"],
+    ],
+  );
+  assert.deepEqual(await sidecar.call("test.integrityCheck"), { ok: true, result: ["ok"] });
 });

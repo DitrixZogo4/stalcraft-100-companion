@@ -119,7 +119,8 @@ export class DbClient {
       const id = this.nextId;
       this.nextId += 1;
       this.pending.set(id, { resolve, reject });
-      this.worker.postMessage({ id, op, ...payload });
+      // Internal id/op always win; payload can never redirect the response id.
+      this.worker.postMessage({ ...payload, id, op });
     });
   }
 
@@ -154,7 +155,7 @@ export class DbClient {
       });
     const release = await this._acquire();
     try {
-      return await this._call("execService", { sql, params, tx: false });
+      return await this._call("execService", { sql, params });
     } finally {
       release();
     }
@@ -170,7 +171,7 @@ export class DbClient {
       });
     const release = await this._acquire();
     try {
-      return await this._call("execService", { sql, params, tx: false });
+      return await this._call("execService", { sql, params });
     } finally {
       release();
     }
@@ -190,45 +191,66 @@ export class DbClient {
     if (txStorage.getStore())
       throw new AppError("NESTED_TRANSACTION_LEASE", "nested transaction lease is not allowed");
     const release = await this._acquire();
-    let started = false;
+    let leaseToken = null;
+    let leaseOpen = false;
+    let handleClosed = true;
     try {
-      await this._call("txBegin");
-      started = true;
+      const begun = await this._call("txBegin");
+      leaseToken = String(begun.leaseToken);
+      leaseOpen = true;
+      handleClosed = false;
       this.txActive = true;
+      const assertOpen = (method) => {
+        if (handleClosed) {
+          throw new AppError(
+            "DB_LEASE_EXPIRED",
+            `tx.${method}() rejected: transaction handle is closed because its transaction has ended`,
+            { reason: "client_handle_closed" },
+          );
+        }
+      };
       /** @type {{ read: Function, write: Function }} */
       const tx = {
         read: async (sql, params = []) => {
+          assertOpen("read");
           const analysis = assertServiceSql(sql);
           if (analysis.kind !== "read")
             throw new AppError("SQL_GUARD_DENIED", "tx.read() accepts read statements only", {
               reason: "kind_mismatch",
             });
-          return this._call("execService", { sql, params, tx: true });
+          return this._call("execService", { sql, params, leaseToken });
         },
         write: async (sql, params = []) => {
+          assertOpen("write");
           const analysis = assertServiceSql(sql);
           if (analysis.kind !== "write")
             throw new AppError("SQL_GUARD_DENIED", "tx.write() accepts write statements only", {
               reason: "kind_mismatch",
             });
-          return this._call("execService", { sql, params, tx: true });
+          return this._call("execService", { sql, params, leaseToken });
         },
       };
       const result = await txStorage.run({ tx }, () => fn(tx));
-      await this._call("txCommit");
-      started = false;
+      // The callback is over: close the handle and consume the lease before COMMIT.
+      // A retained handle fails client-side and its old token is rejected by the actor.
+      handleClosed = true;
+      leaseOpen = false;
+      await this._call("txCommit", { leaseToken });
       return result;
     } catch (error) {
-      if (started) {
+      if (leaseOpen && leaseToken) {
+        leaseOpen = false;
         try {
-          await this._call("txRollback");
+          await this._call("txRollback", { leaseToken });
         } catch {
-          // actor already rolled back (e.g. commit hook failure) - original error wins
+          // actor already rolled back or lease is gone - original error wins
         }
       }
       throw error;
     } finally {
+      handleClosed = true;
       this.txActive = false;
+      leaseToken = null;
       release();
     }
   }
@@ -247,6 +269,17 @@ export class DbClient {
 
   async getPragmas() {
     return this._call("getPragmas");
+  }
+
+  /**
+   * Test-only: sends a raw op to the DB actor protocol, bypassing the
+   * client-side handle/lease guard rails, so tests can verify that the actor
+   * rejects stale/foreign lease tokens by itself.
+   */
+  async actorCall(op, payload = {}) {
+    if (typeof op !== "string" || op.length === 0 || op.length > 64)
+      throw new AppError("INVALID_INPUT", "actorCall op must be a non-empty string");
+    return this._call(op, payload);
   }
 
   async close() {

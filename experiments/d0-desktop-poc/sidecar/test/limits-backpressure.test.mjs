@@ -232,6 +232,7 @@ test("router unit: in-flight/queue bounds, OVERLOADED, stdin pause/resume backpr
       queuedBytes: 0,
       paused: false,
       running: 0,
+      timedOutPending: 0,
     });
 
     // --- Unknown method and per-request timeout.
@@ -245,6 +246,14 @@ test("router unit: in-flight/queue bounds, OVERLOADED, stdin pause/resume backpr
     assert.equal(timedOut.ok, false);
     assert.equal(timedOut.error.code, "REQUEST_TIMEOUT");
     assert.equal(timedOut.error.details.timeoutMs, 300);
+    assert.equal(timedOut.error.details.cancelled, false, "timeout must not claim cancellation");
+    assert.match(timedOut.error.message, /NOT cancelled/);
+    // A timed-out handler keeps its slot and active id until its promise really settles.
+    const hangStats = a.router.stats();
+    assert.equal(hangStats.inflight, 1, "timed-out handler must keep its in-flight slot");
+    assert.equal(hangStats.activeIds, 1, "timed-out request must keep its active id");
+    assert.equal(hangStats.running, 1);
+    assert.equal(hangStats.timedOutPending, 1);
   } finally {
     a.router.stop();
     a.rl.close();

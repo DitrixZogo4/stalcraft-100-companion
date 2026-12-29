@@ -94,3 +94,73 @@ test("commit hook failure: structured error, full rollback, no side effects", as
   const integrity = await sidecar.call("test.integrityCheck");
   assert.deepEqual(integrity, { ok: true, result: ["ok"] });
 });
+
+test("commit-hook failure via raw actor protocol invalidates the lease token; old token cannot enter the next transaction", async () => {
+  const now = new Date().toISOString();
+  const begin = await sidecar.call("test.actorCall", { op: "txBegin" });
+  const token = begin.leaseToken;
+  assert.equal(typeof token, "string");
+
+  await sidecar.call("test.actorCall", {
+    op: "execService",
+    leaseToken: token,
+    sql: "INSERT INTO test_tx_ledger (id, value, created_at) VALUES (?, ?, ?)",
+    params: ["hook-fail-raw", "must-roll-back", now],
+  });
+  await sidecar.call("test.actorCall", {
+    op: "execService",
+    leaseToken: token,
+    sql: "INSERT INTO test_commit_probe (id, value) VALUES (?, ?)",
+    params: ["hook-probe-raw", "FAIL_COMMIT_HOOK"],
+  });
+
+  const commit = await sidecar.request("test.actorCall", { op: "txCommit", leaseToken: token });
+  assert.equal(commit.ok, false);
+  assert.equal(commit.error.code, "CONSTRAINT_VIOLATION");
+  assert.equal(commit.error.details.constraint, "test_commit_probe_no_fail");
+  assert.equal(commit.error.details.deferred, true);
+
+  // The failed COMMIT invalidated the lease token inside the actor.
+  const staleExec = await sidecar.request("test.actorCall", {
+    op: "execService",
+    leaseToken: token,
+    sql: "SELECT COUNT(*) AS n FROM test_tx_ledger",
+  });
+  assert.equal(staleExec.ok, false);
+  assert.equal(staleExec.error.code, "DB_LEASE_EXPIRED");
+  const staleCommit = await sidecar.request("test.actorCall", {
+    op: "txCommit",
+    leaseToken: token,
+  });
+  assert.equal(staleCommit.ok, false);
+  assert.equal(staleCommit.error.code, "DB_LEASE_EXPIRED");
+  const staleRollback = await sidecar.request("test.actorCall", {
+    op: "txRollback",
+    leaseToken: token,
+  });
+  assert.equal(staleRollback.ok, false);
+  assert.equal(staleRollback.error.code, "DB_LEASE_EXPIRED");
+
+  // Nothing from the failed transaction survived.
+  const ledger = await sidecar.call("test.execSql", {
+    sql: "SELECT id FROM test_tx_ledger WHERE id = ?",
+    params: ["hook-fail-raw"],
+  });
+  assert.equal(ledger.rows.length, 0);
+  const probe = await sidecar.call("test.execSql", {
+    sql: "SELECT id FROM test_commit_probe WHERE id = ?",
+    params: ["hook-probe-raw"],
+  });
+  assert.equal(probe.rows.length, 0);
+
+  // The next transaction gets a fresh lease and commits normally; the database stays intact.
+  const draft = await sidecar.call("guides.createDraft", {
+    slug: "after-raw-hook-failure",
+    title: "After raw hook failure",
+    items: [{ type: "note", note: "ok" }],
+  });
+  assert.equal(draft.status, "draft");
+  const health = await sidecar.call("health");
+  assert.equal(health.txActive, false);
+  assert.deepEqual(await sidecar.call("test.integrityCheck"), { ok: true, result: ["ok"] });
+});

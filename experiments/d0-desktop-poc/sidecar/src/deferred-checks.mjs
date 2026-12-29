@@ -1,4 +1,5 @@
 import { AppError } from "./errors.mjs";
+import { computeContentHash, isContentHashFormat } from "./content-hash.mjs";
 
 /**
  * Deferred (commit-time) integrity checks.
@@ -32,6 +33,40 @@ export function assertTestCommitProbe(db) {
       "test_commit_probe_no_fail",
       "deferred commit probe failed: FAIL_COMMIT_HOOK row present",
     );
+  }
+}
+
+/**
+ * Equivalent of guide_version_content_hash_match:
+ * content_hash must be the canonical SHA-256 digest ("sha256:" + 64 lowercase
+ * hex) of the exact UTF-8 content_snapshot string. Checked for EVERY guide
+ * version in the table, including drafts, so a direct-SQL write cannot store
+ * a false digest (e.g. "sha256:x") and later move it through the lifecycle.
+ * @param {import("node:sqlite").DatabaseSync} db
+ */
+export function assertGuideContentHashes(db) {
+  const constraint = "guide_version_content_hash_match";
+  const versions = db
+    .prepare("SELECT id, status, content_snapshot, content_hash FROM guide_versions ORDER BY id")
+    .all();
+  for (const version of versions) {
+    const snapshotText = String(version.content_snapshot);
+    const storedHash = version.content_hash;
+    if (!isContentHashFormat(storedHash)) {
+      throw constraintError(
+        constraint,
+        `guide version ${version.id} (${version.status}) has malformed content_hash; expected sha256:<64 lowercase hex>`,
+        { guideVersionId: version.id },
+      );
+    }
+    const expectedHash = computeContentHash(snapshotText);
+    if (storedHash !== expectedHash) {
+      throw constraintError(
+        constraint,
+        `guide version ${version.id} (${version.status}) content_hash does not match SHA-256 of content_snapshot`,
+        { guideVersionId: version.id, expected: expectedHash, actual: storedHash },
+      );
+    }
   }
 }
 
@@ -110,5 +145,6 @@ export function assertGuideSnapshotRefs(db) {
  */
 export function runBeforeCommitChecks(db) {
   assertTestCommitProbe(db);
+  assertGuideContentHashes(db);
   assertGuideSnapshotRefs(db);
 }

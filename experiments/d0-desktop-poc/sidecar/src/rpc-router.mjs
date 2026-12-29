@@ -12,7 +12,20 @@ import { logEvent } from "./logger.mjs";
  *
  * Limits: request/response 4 MiB, bounded queue and in-flight count with
  * backpressure (stdin is paused while too many bytes are queued), per-request
- * timeout. Unknown methods / invalid frames produce structured errors.
+ * response deadline. Unknown methods / invalid frames produce structured errors.
+ *
+ * REQUEST_TIMEOUT semantics (important):
+ * - The timeout is a *response deadline*, not a cancellation. When it fires the
+ *   router sends exactly one REQUEST_TIMEOUT error response to the caller
+ *   (details.cancelled = false), while the handler keeps running.
+ * - A timed-out handler keeps its in-flight slot, its active request id and its
+ *   `running` entry until its promise actually settles. The next queued request
+ *   is not started until then, so real concurrency never exceeds maxInflight,
+ *   even after a burst of timeouts.
+ * - A late result/error from a timed-out handler is suppressed (at most one
+ *   response per request; the router logs `rpc_late_settle` instead). There are
+ *   no automatic retries: a timed-out write can still commit later, so callers
+ *   must not blindly retry non-idempotent operations.
  */
 export const PROTOCOL_VERSION = 1;
 
@@ -49,13 +62,20 @@ export function createRpcRouter({
     limits.timeoutMs = DEFAULT_LIMITS.timeoutMs;
   /** @type {Array<{ id: string | number, method: string, params: unknown, bytes: number }>} */
   const queue = [];
+  /** Ids of handlers currently running (including timed-out handlers that have not settled). */
   const activeIds = new Set();
+  /** Ids of queued + active requests; an id stays reserved until its handler really settles. */
+  const pendingIds = new Set();
   /** @type {Set<Promise<unknown>>} */
   const running = new Set();
+  /** Started handlers whose promise has not settled yet (timed-out handlers included). */
   let inflight = 0;
+  /** Handlers that already received a REQUEST_TIMEOUT response but are still running. */
+  let timedOutPending = 0;
   let queuedBytes = 0;
   let paused = false;
   let stopped = false;
+  let pumping = false;
 
   const rl = readline.createInterface({ input, crlfDelay: Infinity, terminal: false });
 
@@ -175,6 +195,21 @@ export function createRpcRouter({
       sendError(id, new AppError("INVALID_REQUEST", "params must be a JSON object when present"));
       return;
     }
+    // An id stays reserved while its request is queued or running, including
+    // after a timeout. A duplicate id is rejected without touching the original
+    // request (id=null response, so it cannot be mistaken for the original's reply).
+    if (pendingIds.has(id)) {
+      log("warn", "rpc_request_rejected", { id, method, code: "DUPLICATE_REQUEST_ID" });
+      sendError(
+        null,
+        new AppError(
+          "DUPLICATE_REQUEST_ID",
+          "request id is already queued or running; ids must be unique among outstanding requests",
+          { id },
+        ),
+      );
+      return;
+    }
     if (queue.length >= limits.maxQueue) {
       log("warn", "rpc_request_rejected", { id, method, code: "OVERLOADED" });
       sendError(
@@ -187,6 +222,7 @@ export function createRpcRouter({
       );
       return;
     }
+    pendingIds.add(id);
     queue.push({ id, method, params: params ?? {}, bytes });
     queuedBytes += bytes;
     updatePaused();
@@ -194,27 +230,37 @@ export function createRpcRouter({
   }
 
   function pump() {
-    if (stopped) return;
-    while (inflight < limits.maxInflight && queue.length > 0) {
-      const item = queue.shift();
-      queuedBytes -= item.bytes;
+    if (stopped || pumping) return;
+    pumping = true;
+    try {
+      while (inflight < limits.maxInflight && queue.length > 0) {
+        const item = queue.shift();
+        queuedBytes -= item.bytes;
+        start(item);
+      }
+    } finally {
+      pumping = false;
       updatePaused();
-      start(item);
     }
-    updatePaused();
   }
 
   function start(item) {
     inflight += 1;
     activeIds.add(item.id);
+    pendingIds.add(item.id);
     const startedAt = performance.now();
-    let settled = false;
+    /** @type {Promise<unknown> | null} */
+    let promise = null;
+    let responded = false;
+    let released = false;
+    let timedOut = false;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let timer = null;
 
-    const finish = (response, level = "info", extra = {}) => {
-      if (settled) return;
-      settled = true;
-      activeIds.delete(item.id);
-      inflight -= 1;
+    // Sends at most one response per request; later calls are ignored.
+    const respond = (response, level = "info") => {
+      if (responded) return false;
+      responded = true;
       sendResponse(response);
       log(level, "rpc", {
         id: item.id,
@@ -222,14 +268,24 @@ export function createRpcRouter({
         ok: response.ok,
         ...(response.ok ? {} : { code: response.error?.code }),
         durationMs: Math.round((performance.now() - startedAt) * 1000) / 1000,
-        ...extra,
       });
+      return true;
+    };
+
+    // Real slot release happens exactly once, when the handler promise settles.
+    const releaseSlot = () => {
+      if (released) return;
+      released = true;
+      if (promise) running.delete(promise);
+      activeIds.delete(item.id);
+      pendingIds.delete(item.id);
+      inflight -= 1;
       pump();
     };
 
     const handler = handlers[item.method];
     if (typeof handler !== "function") {
-      finish(
+      respond(
         {
           id: item.id,
           ok: false,
@@ -241,45 +297,78 @@ export function createRpcRouter({
         },
         "warn",
       );
+      releaseSlot();
       return;
     }
 
-    const timer = setTimeout(() => {
-      if (settled) return;
-      finish(
+    promise = Promise.resolve().then(() =>
+      handler(item.params, { id: item.id, method: item.method }),
+    );
+    running.add(promise);
+
+    timer = setTimeout(() => {
+      timer = null;
+      if (responded || released) return;
+      timedOut = true;
+      timedOutPending += 1;
+      // Only the response is sent here. The slot, active id and running entry
+      // stay occupied until the handler promise settles.
+      respond(
         {
           id: item.id,
           ok: false,
           error: errorPayload(
             new AppError(
               "REQUEST_TIMEOUT",
-              `request ${item.method} timed out after ${limits.timeoutMs}ms`,
-              { method: item.method, timeoutMs: limits.timeoutMs },
+              `request ${item.method} exceeded the ${limits.timeoutMs}ms response deadline; it is NOT cancelled and may still complete (including writes)`,
+              { method: item.method, timeoutMs: limits.timeoutMs, cancelled: false },
             ),
           ),
         },
         "warn",
       );
+      log("warn", "rpc_timeout_pending", {
+        id: item.id,
+        method: item.method,
+        timeoutMs: limits.timeoutMs,
+        note: "handler still running; slot and active id retained until settlement",
+      });
     }, limits.timeoutMs);
 
-    const promise = Promise.resolve().then(() =>
-      handler(item.params, { id: item.id, method: item.method }),
-    );
-    running.add(promise);
+    const settle = (produceResponse) => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      const wasTimedOut = timedOut;
+      // No-op when the timeout already answered; suppresses late responses.
+      produceResponse();
+      if (wasTimedOut) {
+        timedOutPending = Math.max(0, timedOutPending - 1);
+        log("info", "rpc_late_settle", {
+          id: item.id,
+          method: item.method,
+          durationMs: Math.round((performance.now() - startedAt) * 1000) / 1000,
+          responseSent: false,
+          action: "slot_released_without_retry",
+        });
+      }
+      releaseSlot();
+    };
+
     promise.then(
-      (result) => {
-        clearTimeout(timer);
-        finish({ id: item.id, ok: true, result: result === undefined ? null : result });
-        running.delete(promise);
-      },
+      (result) =>
+        settle(() =>
+          respond({ id: item.id, ok: true, result: result === undefined ? null : result }),
+        ),
       (error) => {
-        clearTimeout(timer);
         const app = toAppError(error);
-        finish(
-          { id: item.id, ok: false, error: errorPayload(app) },
-          app.code === "INTERNAL_ERROR" ? "error" : "warn",
+        settle(() =>
+          respond(
+            { id: item.id, ok: false, error: errorPayload(app) },
+            app.code === "INTERNAL_ERROR" ? "error" : "warn",
+          ),
         );
-        running.delete(promise);
       },
     );
   }
@@ -290,7 +379,7 @@ export function createRpcRouter({
   );
 
   return {
-    /** Stops reading new requests (already queued/in-flight requests continue). */
+    /** Stops reading new requests (already queued requests are rejected; running handlers finish). */
     stop() {
       if (stopped) return;
       stopped = true;
@@ -302,6 +391,7 @@ export function createRpcRouter({
       const dropped = queue.splice(0, queue.length);
       queuedBytes = 0;
       for (const item of dropped) {
+        pendingIds.delete(item.id);
         sendError(
           item.id,
           new AppError("SHUTTING_DOWN", "sidecar is shutting down; queued request was not started"),
@@ -316,9 +406,8 @@ export function createRpcRouter({
         }
       }
     },
-    /** Resolves when every queued, in-flight and timed-out-but-running handler has settled. */
+    /** Resolves when every queued request was handled and every started handler (including timed-out ones) has settled. */
     async drain() {
-      // Wait until queue empties and all running promises settle.
       for (;;) {
         if (queue.length === 0 && running.size === 0) return;
         if (running.size > 0) await Promise.allSettled([...running]);
@@ -333,6 +422,7 @@ export function createRpcRouter({
         queuedBytes,
         paused,
         running: running.size,
+        timedOutPending,
       };
     },
   };

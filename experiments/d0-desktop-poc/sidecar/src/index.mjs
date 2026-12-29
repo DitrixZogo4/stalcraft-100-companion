@@ -16,6 +16,21 @@ import { logEvent } from "./logger.mjs";
  */
 
 const DEFAULT_DB_PATH = path.join(os.tmpdir(), "stalcraft-d0a-poc", "d0a.sqlite");
+const DEFAULT_RPC_TIMEOUT_MS = 10000;
+
+/**
+ * Per-request response deadline in milliseconds. `D0A_RPC_TIMEOUT_MS` may lower
+ * it (50..60000) for tests/tuning; invalid values fall back to the 10s default.
+ * The timeout is a response deadline only - it never cancels the handler.
+ */
+function parseRpcTimeoutMs(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === "") return DEFAULT_RPC_TIMEOUT_MS;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 50 || value > 60000) return DEFAULT_RPC_TIMEOUT_MS;
+  return value;
+}
+
+const rpcTimeoutMs = parseRpcTimeoutMs(process.env.D0A_RPC_TIMEOUT_MS);
 
 function parseArgs(argv) {
   let dbPath = process.env.D0A_DB_PATH || DEFAULT_DB_PATH;
@@ -72,6 +87,7 @@ const handlers = {
   "test.integrityCheck": () => guides.testIntegrityCheck(),
   "test.probeAuthorizer": (params) => guides.testProbeAuthorizer(params),
   "test.pragmas": () => guides.testPragmas(),
+  "test.actorCall": (params) => guides.testActorCall(params),
 };
 
 let router = null;
@@ -128,6 +144,7 @@ process.stdout.write(
     dbPath: info.dbPath,
     pragmas: info.pragmas,
     migrations: info.migrations,
+    rpcTimeoutMs,
   })}\n`,
 );
 logEvent("info", "sidecar_ready", {
@@ -135,6 +152,12 @@ logEvent("info", "sidecar_ready", {
   protocol: PROTOCOL_VERSION,
   dbPath: info.dbPath,
   migrations: info.migrations,
+  rpcTimeoutMs,
 });
 
-router = createRpcRouter({ input: process.stdin, output: process.stdout, handlers });
+router = createRpcRouter({
+  input: process.stdin,
+  output: process.stdout,
+  handlers,
+  limits: { timeoutMs: rpcTimeoutMs },
+});

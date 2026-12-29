@@ -1,161 +1,170 @@
-# D0a PoC — Results
+# D0a PoC — Results (audit follow-up)
 
-Branch: `spike/d0a-tauri-sidecar-sqlite` (cut from `main` `d3922f5`).
-Scope: only `experiments/d0-desktop-poc/` and `.github/workflows/d0a-desktop-poc.yml`.
+Branch: `spike/d0a-tauri-sidecar-sqlite` (existing PR #51, Draft, unmerged).
+Base: `main` `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`.
+Starting HEAD of this follow-up: `b24913fb5cbbd833904b3e272a9e2d90e1ca160f`.
+Scope: only `experiments/d0-desktop-poc/**` (the dedicated workflow
+`.github/workflows/d0a-desktop-poc.yml` did not need changes in this follow-up).
+
+This file records results for the **final code HEAD** of the audit follow-up
+(the commit that carries the lease-token, timeout-accounting and content-hash
+fixes). There are no results from earlier heads in this file.
 
 ## Environment
 
-| Item                  | Value                                                                                                           |
-| --------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Authoring host        | Windows 11 (10.0.26300), x64                                                                                    |
-| Node                  | v26.15.0 (built-in `node:sqlite`, bundled SQLite 3.54.1)                                                        |
-| pnpm                  | 12.29.0 (root `packageManager`)                                                                                 |
-| Frontend build        | Vite 6.4.6, TypeScript, React 19, `@tauri-apps/api` 2.x (resolved via `pnpm-lock.yaml`)                         |
-| Rust (authoring host) | rustc/cargo 1.100.1, host target `x86_64-pc-windows-gnu`, **no linker available** (no gcc/cl available locally) |
-| CI build/test host    | GitHub Actions `windows-latest` (MSVC Rust stable + Node 26.15.0)                                               |
+| Item                  | Value                                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------------------------------- |
+| Authoring host        | Windows 11 (10.0.26300), x64                                                                            |
+| Node                  | v26.15.0 (built-in `node:sqlite`, bundled SQLite 3.54.1)                                                |
+| pnpm                  | 12.29.0 (root `packageManager`)                                                                         |
+| Frontend build        | Vite 6.4.6, TypeScript, React 19, `@tauri-apps/api` 2.x (unchanged lockfile)                            |
+| Rust (authoring host) | rustc/cargo 1.100.1, host target `x86_64-pc-windows-gnu`, **no C linker available** (no gcc/cl locally) |
+| CI build/test host    | GitHub Actions `windows-latest` (MSVC Rust stable + Node 26.15.0)                                       |
 
-## Local results (authoring host)
+## Local results (authoring host, final code)
 
 ### Sidecar tests — `node --test sidecar/test`
 
-Command: `node --test sidecar/test` in `experiments/d0-desktop-poc` (Node v26.15.0).
-
 ```
-ℹ tests 32
+ℹ tests 45
 ℹ suites 0
-ℹ pass 32
+ℹ pass 45
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms ~4400
+ℹ duration_ms ~3887
 ```
 
-| Test file                      | Tests  | Result               |
-| ------------------------------ | ------ | -------------------- |
-| `guard.test.mjs`               | 7      | PASS                 |
-| `sqlite-invariants.test.mjs`   | 8      | PASS                 |
-| `authorizer.test.mjs`          | 4      | PASS                 |
-| `commit-hook.test.mjs`         | 1      | PASS                 |
-| `lease.test.mjs`               | 2      | PASS                 |
-| `heartbeat.test.mjs`           | 1      | PASS                 |
-| `crash-restart.test.mjs`       | 1      | PASS                 |
-| `limits-backpressure.test.mjs` | 4      | PASS                 |
-| `logging.test.mjs`             | 1      | PASS                 |
-| `shutdown.test.mjs`            | 2      | PASS                 |
-| `config-failure.test.mjs`      | 1      | PASS                 |
-| **Total**                      | **32** | **32 pass / 0 fail** |
+| Test file                            | Tests  | Result               |
+| ------------------------------------ | ------ | -------------------- |
+| `guard.test.mjs`                     | 7      | PASS                 |
+| `sqlite-invariants.test.mjs`         | 10     | PASS                 |
+| `authorizer.test.mjs`                | 4      | PASS                 |
+| `commit-hook.test.mjs`               | 2      | PASS                 |
+| `lease.test.mjs`                     | 5      | PASS                 |
+| `timeout-concurrency.test.mjs` (new) | 7      | PASS                 |
+| `limits-backpressure.test.mjs`       | 4      | PASS                 |
+| `heartbeat.test.mjs`                 | 1      | PASS                 |
+| `crash-restart.test.mjs`             | 1      | PASS                 |
+| `logging.test.mjs`                   | 1      | PASS                 |
+| `shutdown.test.mjs`                  | 2      | PASS                 |
+| `config-failure.test.mjs`            | 1      | PASS                 |
+| **Total**                            | **45** | **45 pass / 0 fail** |
 
-### 16 bypass scenarios mapping (all PASS locally)
+### Audit finding 1 — stale transaction handles (lease token)
 
-| #   | Scenario                                                                                                                                                                                                                                                     | Verified by                                                                                   | Result |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- | ------ |
-| 1   | JS SQL guard rejects dangerous/multi-statement SQL, comments/mixed case/literals handled                                                                                                                                                                     | `guard.test.mjs` (7 tests)                                                                    | PASS   |
-| 2   | CHECK / UNIQUE / FK / append-only schema constraints via direct SQL                                                                                                                                                                                          | `sqlite-invariants.test.mjs`                                                                  | PASS   |
-| 3   | `trusted_schema=OFF` keeps builtin-only triggers working; schema-embedded UDF rejected (`unsafe use of casefold()`); top-level UDF works                                                                                                                     | `authorizer.test.mjs` (trusted_schema test + probe `SELECT casefold('КЛЮЧ')`), vertical slice | PASS   |
-| 4   | `INSERT/UPDATE OR REPLACE` blocked by guard; raw `INSERT OR REPLACE` blocked by `recursive_triggers=ON` append-only trigger; row unchanged                                                                                                                   | `sqlite-invariants.test.mjs` append-only test                                                 | PASS   |
-| 5   | Logs contain no payload data: stderr JSONL records lack title/note/token/SQL text; stdout is ready + responses only                                                                                                                                          | `logging.test.mjs`                                                                            | PASS   |
-| 6   | SIGKILL during open transaction: restart recovers, uncommitted ledger row rolled back, committed guide intact                                                                                                                                                | `crash-restart.test.mjs`                                                                      | PASS   |
-| 7   | Nested `transaction()` → `NESTED_TRANSACTION_LEASE`; plain `db.read/write` in callback → `DB_LEASE_VIOLATION`; queued RPCs wait and finish in FIFO order after COMMIT                                                                                        | `lease.test.mjs`                                                                              | PASS   |
-| 8   | Bounded queue: 420 requests during a held tx → excess `OVERLOADED`, accepted ones succeed, tx commits once; router unit test pauses/resumes stdin at byte thresholds                                                                                         | `limits-backpressure.test.mjs`                                                                | PASS   |
-| 9   | 4 MiB + 512 B request → `REQUEST_TOO_LARGE` (id null), sidecar stays healthy, stdout valid JSONL; malformed frames → structured errors                                                                                                                       | `limits-backpressure.test.mjs`                                                                | PASS   |
-| 10  | Guard rejects PRAGMA/ATTACH/DROP/BEGIN; authorizer (guard bypassed via `test.probeAuthorizer`) denies PRAGMA/ATTACH/DETACH/DDL/VACUUM/REINDEX/ANALYZE/txn-control with `SQL_FORBIDDEN` (errcode 23); `load_extension` rejected; pragmas and schema unchanged | `authorizer.test.mjs` (3 sidecar tests)                                                       | PASS   |
-| 11  | After crash restart and after graceful shutdown: `PRAGMA integrity_check` → `["ok"]`                                                                                                                                                                         | `crash-restart.test.mjs`, `shutdown.test.mjs`                                                 | PASS   |
-| 12  | `test.commitHookFailure`: `CONSTRAINT_VIOLATION` details `{constraint:"test_commit_probe_no_fail", deferred:true, pgCode:"23514"}`, all inserts rolled back, DB usable afterwards                                                                            | `commit-hook.test.mjs`, vertical slice, Rust real-sidecar test                                | PASS   |
-| 13  | Direct-SQL snapshot/pinned mismatch (count, sourceRevisionId, note text) fails at COMMIT with `guide_version_snapshot_items_match_trg`, status stays `draft`; matching rows pass                                                                             | `sqlite-invariants.test.mjs`                                                                  | PASS   |
-| 14  | `test.busyDb {ms:1500}`: 4 health calls each < 400 ms while actor worker busy; DB-bound `guides.list` waits ≥ 300 ms and completes after                                                                                                                     | `heartbeat.test.mjs`                                                                          | PASS   |
-| 15  | Graceful shutdown: idle → exit 0; in-flight 450 ms tx drained before exit, response received, ledger row committed on disk, exit 0, logs `shutdown_begin`/`shutdown_complete`                                                                                | `shutdown.test.mjs`                                                                           | PASS   |
-| 16  | Directory-as-DB, corrupt DB file (bytes unchanged), parent-is-file: exit code 1, empty stdout, JSONL stderr with `startup_failed`, no ready line; fresh DB path afterwards migrates and serves normally                                                      | `config-failure.test.mjs`                                                                     | PASS   |
+| Check required by the brief                                 | Test(s)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Result |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| Save `tx1`, finish transaction, reuse old handle            | `lease.test.mjs` "stale tx handle is closed…": `tx1.read()` / `tx1.write()` after commit → `DB_LEASE_EXPIRED` (`client_handle_closed`); also after rollback → closed, row rolled back                                                                                                                                                                                                                                                                                                                                              | PASS   |
+| Create `tx2`, call `tx1.read()` / `tx1.write()` inside it   | Same test: inside `tx2` callback, `tx1.read`, `tx1.write` insert, `tx1.write` update → `DB_LEASE_EXPIRED`; `tx2` data stays `"original"`                                                                                                                                                                                                                                                                                                                                                                                           | PASS   |
+| Old requests rejected                                       | Same test + raw protocol test                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | PASS   |
+| `tx2` data unchanged by stale handle                        | Same test: final rows `tx1-row=from-tx1`, `tx2-row=original`; no `tx1-injected`, no `tx1-late`                                                                                                                                                                                                                                                                                                                                                                                                                                     | PASS   |
+| Stale token directly via DB actor protocol                  | "DB actor rejects stale and foreign lease tokens directly on its protocol": tokens from raw `txBegin`; after commit/rollback/no-lease → `DB_LEASE_EXPIRED` (`no_active_lease`); while lease B active → stale token A read/insert/update/commit/rollback all `DB_LEASE_EXPIRED` (`token_mismatch`); legacy `tx:true` without token → `DB_LEASE_EXPIRED` (`missing_lease_token`); bogus UUID → `token_mismatch`; standalone write during lease → `DB_LEASE_HELD`; nested `txBegin` → `NESTED_TRANSACTION_LEASE`; rows A and B intact | PASS   |
+| `tx2` regular ops commit successfully                       | Same tests: `txCommit {leaseToken: B}` → `{committed:true}` exactly once; `tx2` commit works after stale attempts; normal `db.transaction` works afterwards                                                                                                                                                                                                                                                                                                                                                                        | PASS   |
+| Rollback and FIFO with parallel RPC                         | "parallel RPC FIFO with a failing transaction and stale token rejection through test.actorCall": order `hold → submit-fail (NOT_FOUND, rollback) → draft-a → draft-b → list`; ledger committed once; only `fifo-a`/`fifo-b` persisted; health `txActive=false`; plus existing FIFO/pause/resume/shutdown tests                                                                                                                                                                                                                     | PASS   |
+| Token invalidation on commit / rollback / failed commit     | `lease.test.mjs` raw protocol (commit & rollback) and `commit-hook.test.mjs` "commit-hook failure via raw actor protocol invalidates the lease token…" (failed COMMIT → `test_commit_probe_no_fail`, stale `execService`/`txCommit`/`txRollback` → `DB_LEASE_EXPIRED`, no probe/ledger rows, next `guides.createDraft` succeeds, `integrity_check` = `ok`)                                                                                                                                                                         | PASS   |
+| FIFO, `AsyncLocalStorage`, nested-transaction ban preserved | Existing `lease.test.mjs` "DbClient lease: nested transaction and plain db.read/db.write inside callback are rejected" + RPC FIFO test still pass unchanged                                                                                                                                                                                                                                                                                                                                                                        | PASS   |
+
+### Audit finding 2 — RPC timeout and actual concurrency
+
+`REQUEST_TIMEOUT` is a response deadline only: the handler keeps running and
+keeps its `inflight` slot, active id and `running` entry until its promise
+really settles; late results are suppressed; there are no automatic retries and
+no cancellation. New `timeout-concurrency.test.mjs` (7 tests):
+
+| Check required by the brief                                                                              | Test                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Result |
+| -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| `maxInflight=1`, first handler never settles: second handler must not start after timeout                | "maxInflight=1: a timed-out handler keeps its slot…": after timeout + 80 ms `started.second === 0`, `queued=1`, `inflight=1`, `activeIds=1`, `running=1`, `timedOutPending=1`; only after resolving the first gate does second start and complete                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | PASS   |
+| `maxInflight=2`, two long handlers: after timeout send 20 more; new ops must not start before old finish | "maxInflight=2: 20 requests after repeated timeouts never exceed real concurrency 2…": both timeout responses received, 20 requests queued, 150 ms later `startedQuick === 0`, `queued=20`, `inflight=2`, lines=2; settling `h1` starts only `q0` (`inflight=2`: `h2`+`q0`), `h2` still pending; all 20 quick handlers then start and complete strictly in FIFO order; observed `maxActive === 2`                                                                                                                                                                                                                                                                                                                                              | PASS   |
+| Excess requests get `OVERLOADED`                                                                         | "queue overflow while slots are held by timed-out handlers…": `maxInflight=2`, `maxQueue=3`, 2 stuck timed-out handlers, 5 quick requests → q1..q3 queued, q4/q5 `OVERLOADED` immediately, `quickStarted=0`; after releasing s1 only q1..q3 run in order, `quickStarted=3` (overloaded never start later)                                                                                                                                                                                                                                                                                                                                                                                                                                      | PASS   |
+| Late completion releases the slot exactly once                                                           | `maxInflight=1` test and `maxInflight=2` test: after late settlement stats `inflight/activeIds/running/timedOutPending/queued` all 0; "late completion releases the slot exactly once…" runs three sequential echo requests afterwards, each with `inflight=0` (no negative/double release)                                                                                                                                                                                                                                                                                                                                                                                                                                                    | PASS   |
+| Delayed write after timeout is not re-executed automatically                                             | "late completion releases the slot exactly once and a timed-out delayed write is never retried automatically": handler invoked once, waits 180 ms past timeout → still `invocations=1`, `commit=0`, one response; resolving the write gate late → `commit=1`, `invocations=1`, still exactly one response (`REQUEST_TIMEOUT`), `cancelled:false`, slot released; three echo requests succeed afterwards                                                                                                                                                                                                                                                                                                                                        | PASS   |
+| No double responses                                                                                      | All timeout tests assert exactly one response for timed-out ids (`responsesFor(id).length === 1`), total line counts exact (`lines.length === 22` / `7` / `4`), late settlements add no response                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | PASS   |
+| FIFO, queue, pause/resume and graceful shutdown re-checked                                               | Router unit pause/resume test + process-level queue overflow test (`limits-backpressure.test.mjs`) still pass; "graceful router drain waits for timed-out handlers to settle; stop() rejects queued work and ignores new input" (`drain()` stays pending until the timed-out handler resolves; input after `stop()` is not processed); `shutdown.test.mjs` idle + in-flight transaction drain still pass                                                                                                                                                                                                                                                                                                                                       | PASS   |
+| Audit id reservation                                                                                     | "an active id stays reserved after timeout: duplicate ids are rejected…": duplicate while running and after timeout → `DUPLICATE_REQUEST_ID` (answered with `id:null`), original gets only its timeout response, id reusable only after real settlement                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | PASS   |
+| Process-level chain `timeout → late write → slot release → next transaction`                             | "process-level chain: timeout response → late write commits once → slot released → next transaction succeeds" (sidecar with `D0A_RPC_TIMEOUT_MS=400`, `test.holdTransaction {ms:650}`): `REQUEST_TIMEOUT` arrives before commit (`cancelled:false`, `timeoutMs:400`, `NOT cancelled`), health reports `txActive:true` while the handler is still running, a follow-up `guides.createDraft` waits behind the lease and then succeeds (`>= 100 ms`), ledger row `committed` exists exactly once, one stdout response for the timed-out call, stderr has `rpc_timeout_pending` then `rpc_late_settle` (`responseSent:false`, `action:"slot_released_without_retry"`), and no payload markers (`ledger-payload-marker`, slug, note) appear in logs | PASS   |
+
+Updated existing `limits-backpressure.test.mjs` router unit test: timeout error
+carries `details.cancelled === false` and a `NOT cancelled` message; immediately
+after timeout the `never` handler still occupies `inflight=1`, `activeIds=1`,
+`running=1`, `timedOutPending=1`; stats include `timedOutPending: 0` when idle.
+
+### Audit finding 3 — `content_hash` verification
+
+Shared algorithm `sidecar/src/content-hash.mjs`:
+`"sha256:" + SHA-256(UTF-8 bytes of the exact content_snapshot string)` (64
+lowercase hex). `guides-service.mjs` writes versions with
+`computeContentHash(snapshot)`; the DB actor runs
+`assertGuideContentHashes(db)` in `runBeforeCommitChecks` for **all**
+`guide_versions` rows (drafts included) before COMMIT, with constraint name
+`guide_version_content_hash_match`, `CONSTRAINT_VIOLATION`, `deferred: true`,
+`pgCode: "23514"`, and `details.expected`/`details.actual` on mismatch.
+Existing snapshot/pinned-items check (`guide_version_snapshot_items_match_trg`)
+is preserved and still runs afterwards.
+
+| Check required by the brief                             | Test                                                                                                                                                                                                                                                                                                                                                                                                           | Result |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| Correct SHA-256 passes                                  | `sqlite-invariants.test.mjs` "content_hash deferred check: real SHA-256 passes…": direct draft insert with real digest commits; `guides.submit` → `in_review`; `guides.publish` → `published` with same hash; vertical slice also verifies stored `content_hash === computeContentHash(stored content_snapshot)`                                                                                               | PASS   |
+| `sha256:x` rejected                                     | Same test: `sha256:x` (plus uppercase hex, missing prefix, empty, digest of another snapshot) → `CONSTRAINT_VIOLATION` / `guide_version_content_hash_match` / `deferred:true` / `pgCode:23514`; `sha256:x` triggers the `malformed content_hash` message; row not persisted                                                                                                                                    | PASS   |
+| Hash from a different snapshot rejected                 | Same test (`wrongSnapshotHash = computeContentHash(JSON.stringify({items: []}))` for the real snapshot) → rejected with the same constraint; no row persisted                                                                                                                                                                                                                                                  | PASS   |
+| Direct SQL cannot move a wrong hash into `in_review`    | "content_hash check blocks direct-SQL in_review/publish transactions…" Case A: raw actor transaction inserts guide + draft with `sha256:x` + matching pinned item + `UPDATE status='in_review'`; `txCommit` fails with `guide_version_content_hash_match` (`malformed content_hash`), whole transaction rolled back, token stale (`DB_LEASE_EXPIRED` on read/commit/rollback), no guide/version/item persisted | PASS   |
+| Publishing a wrong-hash version fully rolls back        | Case B: pre-existing published v1; raw transaction inserts v2 draft (digest of a different snapshot), pinned item, `in_review`, `published` with metadata, and marks v1 `outdated`; `txCommit` fails with `guide_version_content_hash_match`; v2 and its item are absent, v1 is still `published` with original `published_at`/`published_by`, `guides.list` reports v1 published, `versionCount === 1`        | PASS   |
+| After a failed commit the next correct operation passes | Case B continues: stale token rejected (`DB_LEASE_EXPIRED`), `guides.createDraft` v2 (real digest) → `submit` → `publish` succeeds, v1 becomes `outdated`, v2 published with `content_hash === computeContentHash(stored snapshot)`                                                                                                                                                                            | PASS   |
+| `PRAGMA integrity_check` returns `ok`                   | Both content-hash tests: `test.integrityCheck` → `{ok:true,result:["ok"]}` after failed raw commits and after the successful v2 publish                                                                                                                                                                                                                                                                        | PASS   |
+| Existing SQL fixtures corrected                         | `sqlite-invariants.test.mjs`: the direct valid draft insert in "guide_versions insert guard…" now uses a real digest; the snapshot-mismatch test (count/ref/note) now inserts real digests (`computeContentHash(snapshot)`) so it still fails on `guide_version_snapshot_items_match_trg`, not on the hash check; negative hash cases use intentionally bad values                                             | PASS   |
+
+### Existing D0a guarantees (regression pass)
+
+All original safety tests still pass without weakening: guard/tokenizer (7),
+SQLite authorizer and PRAGMA/ATTACH/DETACH/DDL/tx-control/`load_extension`
+denials (4), multi-statement and `OR REPLACE` bans (`recursive_triggers=ON` +
+`trusted_schema=OFF` + builtin-only triggers, sqlite-invariants 10), single
+SQLite connection in the DB actor, FIFO lease + `BEGIN IMMEDIATE`, deferred
+checks in the open transaction before COMMIT, payload-free logs (1), JSONL RPC
+limits/queue/backpressure/oversize (4), crash-kill SIGKILL recovery +
+`integrity_check` (1), config failures (1), heartbeat during busy actor (1),
+graceful shutdown (2).
 
 ### Frontend build (local)
 
-`pnpm install --frozen-lockfile` → exit 0 (lockfile accepted, `esbuild` build
-approved via `allowBuilds` in `pnpm-workspace.yaml`).
-`pnpm build` (`tsc --noEmit && vite build`) → exit 0:
+`pnpm build` (`tsc --noEmit && vite build`) → exit 0: Vite 6.4.6, 32 modules
+transformed, `dist/index.html` 0.41 kB, `dist/assets/index-*.css` 4.91 kB,
+`dist/assets/index-*.js` 233.48 kB, built in ~1.07 s. No frontend source files
+changed in this follow-up.
 
-```
-dist/index.html                0.41 kB │ gzip: 0.29 kB
-dist/assets/index-*.css        4.91 kB │ gzip: 1.64 kB
-dist/assets/index-*.js       233.41 kB │ gzip: 72.86 kB
-✓ built in ~2s
-```
+### Rust / Cargo
 
-### Cargo.lock
+Rust sources, `Cargo.toml`, `Cargo.lock` and `.github/workflows/d0a-desktop-poc.yml`
+are unchanged by this follow-up. As before, the authoring host cannot compile
+Rust (no C linker for `x86_64-pc-windows-gnu`); `windows-latest` CI is the
+authoritative environment for `cargo test --locked` (4 tests) and
+`pnpm tauri build --no-bundle`.
 
-`cargo generate-lockfile` succeeded locally (resolved 383 packages; committed
-`src-tauri/Cargo.lock`). Compiling/linking was **not** possible locally because
-the authoring host has no C linker (`gcc`/`cl` absent); Rust compilation and
-tests are executed on CI (`windows-latest`, MSVC).
+## CI results (`windows-latest`) — final verified HEAD
 
-## CI results (`windows-latest`)
+FINAL_CI_PLACEHOLDER
 
-Workflow: `.github/workflows/d0a-desktop-poc.yml` (`D0a Desktop PoC`).
+## Residual notes and limitations
 
-### Run `D0a Desktop PoC` #2 — pull_request, PR #51, run ID `52553271343`, head `cb5114d` — **success**
-
-| Job                                                           | Steps passed | Result  |
-| ------------------------------------------------------------- | ------------ | ------- |
-| Sidecar tests + frontend build (Node 26.15.0, windows-latest) | 15/15        | success |
-| Tauri Rust tests + Windows build (windows-latest)             | 19/19        | success |
-
-Evidence from the uploaded artifacts (downloaded 2026-12-29):
-
-- **`d0a-sidecar-logs`** (artifact id `18156484360`, 3,203 bytes):
-  - `versions.txt`: `v26.15.0`, `12.29.0`, `Microsoft Windows NT 10.0.26100.0`.
-  - `sidecar-tests.log`: `node --test --test-reporter=spec "sidecar/test"` →
-    `tests 32`, `pass 32`, `fail 0`, `cancelled 0`, `skipped 0`,
-    `duration_ms 4639.0859`.
-  - `frontend-build.log`: `tsc --noEmit && vite build` exit 0 — Vite 6.4.6,
-    32 modules transformed, `dist/index.html` 0.43 kB, `dist/assets/index-*.css`
-    4.91 kB, `dist/assets/index-*.js` 233.48 kB, built in 669 ms.
-  - `frontend-dist.txt`: `index.html` 426 B, css 4,912 B, js 233,483 B.
-- **`d0a-desktop-windows`** (artifact id `18159720178`, 2,789,970 bytes):
-  - `versions.txt`: `v26.15.0`, `12.29.0`, `rustc 1.101.0 (4fe83d837 2026-12-22)`,
-    `cargo 1.101.0 (6b5fa4792 2026-12-16)`.
-  - `rust-tests.log`: `cargo test --locked` → `tests/sidecar_tests.rs`:
-    `running 4 tests` … `test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s`
-    (test profile compile 2m 44s). Tests: `fake_sidecar_rpc_roundtrip_and_error_shapes`,
-    `fake_sidecar_missing_entry_and_missing_node_fail_cleanly`,
-    `fake_sidecar_crash_fails_pending_and_restarts_with_backoff`,
-    `real_sidecar_roundtrip_health_and_guides` — all `ok` (the real sidecar
-    test ran against `node` v26.15.0 on the runner, not skipped).
-  - `tauri-build.log`: `pnpm tauri build --no-bundle` →
-    `Finished release profile [optimized] target(s) in 3m 42s`;
-    `Built application at: …\experiments\d0-desktop-poc\src-tauri\target\release\stalcraft-d0a-poc.exe`.
-  - Built exe included in the artifact: `stalcraft-d0a-poc.exe`, 8,849,408 bytes.
-- **Push run** `D0a Desktop PoC` #1 — run ID `52553123982`, same head `cb5114d`,
-  event `push` — also **success** (both jobs: 15/15 and 19/19 steps).
-- **Repository `CI` run #429** — run ID `52553271352`, head `cb5114d`, PR #51 —
-  **success**, all 11 jobs: Unit tests (no database), Migrations check
-  (PostgreSQL 18), Typecheck and build, Integration tests (PostgreSQL 18),
-  Data-quality checks (PostgreSQL 18), Commitlint (PR commits), Prettier format
-  check, Docker Compose smoke test, ESLint, E2E tests (Playwright + PostgreSQL 18),
-  Performance smoke (PostgreSQL 18).
-
-Follow-up note: in run #2 the informational "Build artifacts" step printed
-`expected exe not found` because its relative path was checked from the
-experiment directory (the job-level `working-directory`), while the exe itself
-was built and uploaded correctly (confirmed inside `d0a-desktop-windows`). The
-follow-up commit fixes that inventory path to
-`src-tauri/target/release/stalcraft-d0a-poc.exe` and records these results; the
-workflow run for that commit re-verifies the inventory step (`build-artifacts.txt`
-in `d0a-desktop-windows` then lists the exe size).
-
-## Notes and residual risks
-
-- **Migration v1 only**; the PoC intentionally implements just the guides slice
-  and one static migration.
-- **Deferred checks are a DB-actor responsibility**: they cover all
-  service-mode paths, but SQLite has no native deferred constraint triggers, so
-  any future internal-mode writer must invoke `runBeforeCommitChecks`.
-- **UDF scope**: `casefold()` is top-level only by design (`trusted_schema=OFF`);
-  a CHECK constraint referencing it fails at DDL/DML time, which is verified.
-- **`OR REPLACE`** is blocked twice (guard + `recursive_triggers=ON` trigger);
-  the engine-level test intentionally bypasses the guard.
-- **Node runtime discovery**: the Rust shell resolves `node` from `PATH`
-  (`D0A_NODE_BIN` override); bundling a Node runtime or producing a standalone
-  sidecar binary, code signing, and installers are later milestones.
-- **Root CI**: the Draft PR to `main` also triggers the repository's 11-job
-  `CI` workflow because the experiment lives in the same repo. Those jobs do
-  not depend on the experiment; the experiment's own workflow is the one that
-  validates the PoC.
+- **Timeout is not cancellation**: a timed-out handler keeps its slot and may
+  still commit its writes after the caller received `REQUEST_TIMEOUT`; there
+  are no automatic retries and no idempotency keys, so callers must not blindly
+  retry non-idempotent operations.
+- **Deferred checks are DB-actor JS checks** (SQLite lacks deferred constraint
+  triggers): they cover every service-mode path, but future internal-mode
+  writers must call `runBeforeCommitChecks` (probe → content hash → snapshot
+  refs).
+- **`content_hash` is an integrity digest of the exact stored snapshot UTF-8
+  string**, not a signature/MAC, and does not canonicalize JSON. It is checked
+  for every version including drafts; databases containing legacy malformed
+  hashes would reject commits until fixed (the PoC DB is per-user temp).
+- **Lease tokens are actor-generated random UUIDs** validated inside the DB
+  actor; they are in-process capabilities on trusted local stdio, not user
+  authentication.
+- **Test-only RPCs** (`test.actorCall`, `test.execSql`, `test.probeAuthorizer`,
+  `test.holdTransaction`, `test.busyDb`, etc.) remain compiled in for the PoC
+  and must be removed/gated before any product build.
+- **Shared resources**: the D0a workflow and repository CI must both be green on
+  the final SHA; the follow-up RESULTS update is a docs-only commit and its
+  runs are recorded in the PR checks and the final report.
