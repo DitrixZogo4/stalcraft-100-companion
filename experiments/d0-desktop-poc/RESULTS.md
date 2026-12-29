@@ -297,10 +297,40 @@ Final D0a artifacts (present and not expired at verification):
 ### PR #51 after the independent follow-up
 
 PR #51 remains **Open / Draft / Unmerged**. No force push or merge was
-performed. The branch contains 23 commits and 52 changed files; all changed
+performed. The branch contains 24 commits and 52 changed files; all changed
 paths remain within `experiments/d0-desktop-poc/**` and the dedicated
 `.github/workflows/d0a-desktop-poc.yml`. The `main` SHA is unchanged.
 ADR-0035 remains `proposed`; Gate B has not been granted.
+
+## Final documentation-only verification — final PR HEAD
+
+**Final PR HEAD:** `71dd9d58f7fd86ff60eff65d396003c27b5d1f55`. This final
+commit only refreshes the PR inventory in this document; the D0a implementation
+is unchanged from the code HEAD `3dba2b0231319e7b7e57112cbe900cdd3e26353a`.
+
+- **D0a Desktop PoC #45** — PR run ID `52569488607`, final PR HEAD
+  `71dd9d5` — completed / success. Sidecar/frontend job: 15/15 steps;
+  Rust/Tauri Windows job: 19/19 steps.
+- **D0a Desktop PoC #44** — push run ID `52569478369`, same final HEAD —
+  completed / success.
+- **Repository CI #450** — run ID `52569488587`, same final HEAD —
+  completed / success, all 11/11 jobs, including Prettier format check,
+  Integration tests and Docker Compose smoke test.
+- Artifacts from PR run #45 (present and not expired at verification):
+  - `d0a-sidecar-logs` — artifact id `18165447439`, 3,854 bytes.
+  - `d0a-desktop-windows` — artifact id `18164622292`, 2,784,916 bytes.
+
+Downloaded final-head artifacts independently confirm:
+- Node `v26.15.0`, pnpm `12.29.0`, Windows Server `10.0.26100.0`.
+- Sidecar tests: **47/47 pass**, 0 failures.
+- Rust tests: **4/4 pass**, including the real sidecar roundtrip.
+- `pnpm tauri build --no-bundle`: success.
+- `stalcraft-d0a-poc.exe`: **8,849,408 bytes**, present in the Windows artifact.
+
+PR #51 at this final HEAD remains Open / Draft / Unmerged, with 24 commits and
+52 changed files. Base `main` remains `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`.
+No application modules were moved, no merge was performed, ADR-0035 remains
+`proposed`, and Gate B has not been granted.
 
 ## Residual notes and limitations
 
