@@ -228,6 +228,7 @@ The independent review found that `maxQueuedBytes` was defined and
 exceed the configured byte budget.
 
 The correction in `sidecar/src/rpc-router.mjs` now:
+
 - computes request size using UTF-8 byte length;
 - enforces the cumulative hard byte budget before reserving the request ID or
   adding a waiting request to the FIFO queue;
@@ -237,6 +238,7 @@ The correction in `sidecar/src/rpc-router.mjs` now:
 - preserves the independent `maxQueue` item limit and pause/resume thresholds.
 
 Two regression tests were added to `timeout-concurrency.test.mjs`:
+
 1. A queued request that individually fits but would exceed the remaining
    cumulative byte budget is rejected; the rejected ID is reusable after
    capacity is freed. An immediate-start request larger than the queue budget
@@ -259,6 +261,7 @@ plus 2 queue-budget tests).
   - Tauri Rust tests + Windows build (`windows-latest`) — 19/19 steps.
 
 Evidence downloaded from the final PR run #34:
+
 - `versions.txt`: Node `v26.15.0`, pnpm `12.29.0`, Windows Server
   `10.0.26100.0`.
 - `sidecar-tests.log`: **47 tests, 47 pass, 0 fail**, duration
@@ -270,6 +273,7 @@ Evidence downloaded from the final PR run #34:
   `stalcraft-d0a-poc.exe`, **8,849,408 bytes**.
 
 Final D0a artifacts (present and not expired at verification):
+
 - `d0a-sidecar-logs` — artifact id `18164232913`, 3,850 bytes.
 - `d0a-desktop-windows` — artifact id `18163623265`, 2,784,918 bytes.
 
@@ -277,6 +281,7 @@ Final D0a artifacts (present and not expired at verification):
 
 **Run #444** — `pull_request`, PR #51, run ID `52567385893`, code HEAD
 `3dba2b0` — **completed / success, 11/11 jobs**:
+
 - Unit tests (no database)
 - Migrations check (PostgreSQL 18)
 - Typecheck and build
