@@ -10,6 +10,7 @@ import {
 } from "@stalcraft/core";
 import { getCsrfToken, getDb, validateOwnerSessionToken } from "@/lib/auth";
 import { CharacterDetailActions } from "./character-detail-actions";
+import { isCharacterUuid } from "@/lib/characters/api";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
@@ -23,6 +24,7 @@ interface PageProps {
 
 export default async function CharacterDetailPage({ params }: PageProps): Promise<JSX.Element> {
   const { characterId } = await params;
+  if (!isCharacterUuid(characterId)) notFound();
   const cookieStore = await cookies();
   const session = await validateOwnerSessionToken(cookieStore.get(SESSION_COOKIE_NAME)?.value);
   if (!session) redirect("/login?next=" + encodeURIComponent("/characters/" + characterId));
