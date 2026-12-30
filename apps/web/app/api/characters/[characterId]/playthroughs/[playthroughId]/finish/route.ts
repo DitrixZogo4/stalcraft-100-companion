@@ -11,6 +11,7 @@ import {
   readJsonObjectBody,
   sourcesErrorResponse,
   sourcesJsonResponse,
+  withoutCsrfField,
 } from "@/lib/sources/api";
 
 export const dynamic = "force-dynamic";
@@ -28,9 +29,10 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
   }
   const body = await readJsonObjectBody(request);
   if (!body.ok) return body.response;
-  if (Object.keys(body.body).length !== 1 || !isCsrfValid(request, body.csrfToken)) {
-    return sourcesErrorResponse(403, "csrf");
+  if (Object.keys(withoutCsrfField(body.body)).length > 0) {
+    return sourcesErrorResponse(400, "invalid_body");
   }
+  if (!isCsrfValid(request, body.csrfToken)) return sourcesErrorResponse(403, "csrf");
   try {
     const result = await finishPlaythrough(
       getDb(),
