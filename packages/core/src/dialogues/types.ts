@@ -21,24 +21,17 @@ export const CHOICE_CONSEQUENCE_TYPES = [
 ] as const;
 export type ChoiceConsequenceType = (typeof CHOICE_CONSEQUENCE_TYPES)[number];
 
-/** The direct object a consequence may affect. Step targets stay unsupported until a concrete domain need is established. */
-export type ChoiceConsequenceTargetKind = "none" | "quest" | "item";
+import { CHOICE_CONSEQUENCE_TARGET_KIND } from "@stalcraft/shared";
+export { CHOICE_CONSEQUENCE_TARGET_KIND } from "@stalcraft/shared";
+export type ChoiceConsequenceTargetKind =
+  (typeof CHOICE_CONSEQUENCE_TARGET_KIND)[ChoiceConsequenceType];
 
-export const CHOICE_CONSEQUENCE_TARGET_KIND: Readonly<Record<ChoiceConsequenceType, ChoiceConsequenceTargetKind>> = {
-  reward: "none",
-  reputation: "none",
-  quest_unlock: "quest",
-  quest_block: "quest",
-  dialogue_change: "none",
-  item: "item",
-  other: "none",
-};
 
 export function isChoiceConsequenceTargetValid(value: {
   readonly consequenceType: ChoiceConsequenceType;
-  readonly targetQuestRevisionId?: string | null;
-  readonly targetStepRevisionId?: string | null;
-  readonly targetItemRevisionId?: string | null;
+  readonly targetQuestRevisionId?: string | null | undefined;
+  readonly targetStepRevisionId?: string | null | undefined;
+  readonly targetItemRevisionId?: string | null | undefined;
 }): boolean {
   const hasQuest = value.targetQuestRevisionId !== null && value.targetQuestRevisionId !== undefined;
   const hasStep = value.targetStepRevisionId !== null && value.targetStepRevisionId !== undefined;
