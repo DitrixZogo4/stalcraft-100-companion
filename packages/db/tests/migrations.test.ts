@@ -166,8 +166,9 @@ describe("migrations against real PostgreSQL 18", () => {
         migrationError = error;
       }
       expect(migrationError).toMatchObject({ code: "23514" });
-      expect((migrationError as Error).message).toContain("item=1, quest_unlock=1, reward=1");
-      expect((migrationError as Error).message).toMatch(/No data was changed/i);
+      const migrationDiagnostics = migrationError as { message?: string; hint?: string };
+      expect(migrationDiagnostics.message).toContain("item=1, quest_unlock=1, reward=1");
+      expect(migrationDiagnostics.hint).toMatch(/No data was changed/i);
 
       const preservedRows = await connection.query<{
         consequence_type: string;
