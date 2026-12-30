@@ -64,14 +64,19 @@ export default async function GuideDetailPage({
   searchParams,
 }: PageProps): Promise<JSX.Element> {
   const { slug } = await params;
+  if (!isGuideSlug(slug)) notFound();
   const cookieStore = await cookies();
   const session = await validateOwnerSessionToken(cookieStore.get(SESSION_COOKIE_NAME)?.value);
   if (!session) redirect("/login?next=" + encodeURIComponent("/guides/" + slug));
-  if (!isGuideSlug(slug)) notFound();
   const raw = await searchParams;
-  const rawVersion = typeof raw.version === "string" ? raw.version : null;
-  if (rawVersion !== null && !/^[1-9]\d{0,7}$/.test(rawVersion)) notFound();
-  const versionNo = rawVersion === null ? undefined : Number(rawVersion);
+  const rawVersion = raw.version;
+  if (
+    rawVersion !== undefined &&
+    (typeof rawVersion !== "string" || !/^[1-9]\d{0,7}$/.test(rawVersion))
+  ) {
+    notFound();
+  }
+  const versionNo = rawVersion === undefined ? undefined : Number(rawVersion);
   const client = getDb();
   const history = await listGuideVersions(client, slug);
   if (!history) notFound();
