@@ -60,7 +60,7 @@
 - [x] T-303 — диалоговые деревья, варианты, последствия и evidence-gated рекомендации; PR #39 объединён в `main` (merge `0fec445441ef3d1c967173d9048af0b5de354cb3`), CI 11/11 success.
 - [x] T-304 — immutable guide versions, canonical snapshot/hash, pinned revision rows и publication guards; PR #40 объединён (merge `18cfa5fb4785734f1b580d176fd79a3d2545a611`), CI 11/11 success.
 - [x] T-305 — PostgreSQL 18 regression для изменений графа/условий/наград и исторических guide snapshots; PR #42 объединён (merge `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`), CI 11/11 success.
-- [ ] T-306 — приватные SSR-страницы гайдов, переключатель версий, freshness banner и поиск (in progress).
+- [ ] T-306 — приватные SSR-страницы гайдов, переключатель версий, freshness banner и поиск (PR #46 открыт, Draft, не объединён; реализация и тесты добавлены, подтверждённый CI run `52525836835` на `affc577` — 11/11 jobs success; post-merge CI — только после отдельного разрешения на merge).
 
 **Выход:** сквозной сценарий «гайд → задание → шаг → диалог → последствие» работает и покрыт тестами; immutability-тест подтверждает неизменность старой версии после изменения контента (включая связи и условия).
 

@@ -4,13 +4,13 @@
 
 **Дата:** 2026-12-29. T-303, T-304 и T-305 завершены и объединены в `main`.
 
-**Этап:** 3 — T-301…T-305 `done`; T-306 `in_progress` (реализация и тесты добавлены в PR #46; CI для текущего head ещё не создан). Следующая задача после закрытия T-306 — T-307, но она остаётся `todo`, потому что матрица типов последствий и целевых ревизий требует явного архитектурного решения.
+**Этап:** 3 — T-301…T-305 `done`; T-306 `in_progress` (PR #46 открыт, Draft, не объединён; реализация и тесты добавлены; подтверждённый PR CI run `52525836835` на `affc577` — 11/11 jobs success; review fixes и docs-sync проверяются на актуальном HEAD в PR #46). Следующая задача после закрытия T-306 — T-307, но она остаётся `todo`, потому что матрица типов последствий и целевых ревизий требует явного архитектурного решения.
 
 **Состояние `main`:** `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`.
 
 **Последние merge:** PR #39 / T-303 — `0fec445441ef3d1c967173d9048af0b5de354cb3`; PR #40 / T-304 — `18cfa5fb4785734f1b580d176fd79a3d2545a611`; PR #42 / T-305 — `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`. Все три PR CI — 11/11 jobs success. Post-merge CI run `52409583372` для `main` — `completed/success`, 10 применимых jobs success; Commitlint штатно skipped.
 
-**Текущая задача:** T-306, PR [#46](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/46), ветка `feat/t306-guide-pages-search`, актуальные head и base сверять непосредственно в PR #46; SHA намеренно не дублируются в handoff, чтобы не оставлять устаревающие указатели. Реализованы SSR owner-only guide pages, поиск по сохранённому snapshot, exact version selector, freshness banner, фильтрация draft-version count и E2E-проверки доступа. На текущем head пока нет workflow run/check/status; PR не объединять до полного 11-job CI и post-merge CI.
+**Текущая задача:** T-306, PR [#46](https://github.com/DitrixZogo4/stalcraft-100-companion/pull/46), ветка `feat/t306-guide-pages-search`, актуальные head и base сверять непосредственно в PR #46; SHA намеренно не дублируются в handoff, чтобы не оставлять устаревающие указатели. Реализованы SSR owner-only guide pages, поиск по сохранённому snapshot, exact version selector, freshness banner, фильтрация draft-version count и E2E-проверки доступа. Подтверждённый PR CI run `52525836835` на `affc57704ccffb87d4f564b9d7d90d204c4d4f72` — 11/11 jobs success; после review-исправлений и docs-sync актуальный HEAD и его CI проверяются непосредственно в PR #46. PR не объединять до согласованного review/merge workflow; post-merge CI — только после отдельного разрешения на merge.
 
 **Ограничения:** только owner-only доступ; не показывать неопубликованные версии в каталоге и селекторе; не изменять snapshot/hash; не создавать игровые факты; не повышать confidence автоматически; не включать source polling или auto-publication; `manual_owner_observation` никогда не опрашивать.
 
