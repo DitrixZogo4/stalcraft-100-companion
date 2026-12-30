@@ -1,0 +1,8 @@
+{
+  "main": "minimal-sidecar.cjs",
+  "output": "minimal-sea.exe",
+  "disableExperimentalSEAWarning": true,
+  "assets": {
+    "minimal-worker.cjs": "minimal-worker.cjs"
+  }
+}
