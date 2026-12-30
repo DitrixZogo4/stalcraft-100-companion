@@ -423,6 +423,39 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
         contentSnapshot: snapshot,
       },
     });
+
+    // Once a replacement is published, the older needs_review snapshot becomes historical.
+    expect(
+      await submitGuideVersionForReview(client, guide.value.id, unpublished.value.id),
+    ).toMatchObject({ ok: true, value: { status: "in_review" } });
+    expect(
+      await publishGuideVersion(client, guide.value.id, unpublished.value.id, null),
+    ).toMatchObject({ ok: true, value: { status: "published" } });
+
+    const historyAfterReplacement = await listGuideVersions(client, guide.value.slug);
+    expect(historyAfterReplacement?.versions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ versionNo: 1, status: "outdated" }),
+        expect.objectContaining({ versionNo: 2, status: "published" }),
+      ]),
+    );
+    expect(await getGuideVersionSnapshot(client, guide.value.slug, 1)).toMatchObject({
+      version: {
+        versionNo: 1,
+        status: "outdated",
+        contentSnapshot: snapshot,
+      },
+    });
+    expect(await listGuides(client, "secret draft phrase")).toEqual([
+      expect.objectContaining({
+        id: guide.value.id,
+        latestPublishedVersionNo: 2,
+        latestVersionStatus: "published",
+        versionCount: 2,
+      }),
+    ]);
+    // The catalogue searches the current published snapshot, not superseded v1.
+    expect(await listGuides(client, "ключ находится")).toEqual([]);
   });
 
   it("rejects a bad source without creating a guide version", async () => {
