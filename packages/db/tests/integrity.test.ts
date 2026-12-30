@@ -1322,6 +1322,51 @@ describe("database integrity on real PostgreSQL 18", () => {
       ).rejects.toMatchObject(CHECK_VIOLATION);
     });
 
+    it("enforces all 28 consequence type/target pairs and preserves historical revision targets", async () => {
+      const allowedTarget = {
+        reward: "none",
+        reputation: "none",
+        quest_unlock: "quest",
+        quest_block: "quest",
+        dialogue_change: "none",
+        item: "item",
+        other: "none",
+      } as const;
+      const targets = {
+        none: [null, null, null] as const,
+        quest: [questRev1Id, null, null] as const,
+        step: [null, stepRevId, null] as const,
+        item: [null, null, itemRev1Id] as const,
+      } as const;
+      let revisionNo = 100;
+
+      for (const [consequenceType, allowed] of Object.entries(allowedTarget) as Array<
+        [keyof typeof allowedTarget, (typeof allowedTarget)[keyof typeof allowedTarget]]
+      >) {
+        for (const [targetKind, targetIds] of Object.entries(targets) as Array<
+          [keyof typeof targets, (typeof targets)[keyof typeof targets]]
+        >) {
+          const insert = q(
+            `insert into choice_consequence_revisions
+               (choice_consequence_id, revision_no, source_id, created_at, consequence_type,
+                target_quest_revision_id, target_step_revision_id, target_item_revision_id,
+                description, is_current)
+             values ($1, $2, $3, now(), $4::consequence_type, $5, $6, $7, 'Matrix test', false)
+             returning id`,
+            [consequenceId, revisionNo++, seedSourceId, consequenceType, ...targetIds],
+          );
+          if (targetKind === allowed) {
+            await expect(insert).resolves.toHaveLength(1);
+          } else {
+            await expect(insert).rejects.toMatchObject({
+              ...CHECK_VIOLATION,
+              constraint: "choice_consequence_revisions_target_matrix_chk",
+            });
+          }
+        }
+      }
+    });
+
     it("historical references remain unchanged after the item gets a newer revision", async () => {
       // itemRev2 already exists and is current; old references must still point to itemRev1.
       const stepReward = await q1<{ item_revision_id: string }>(

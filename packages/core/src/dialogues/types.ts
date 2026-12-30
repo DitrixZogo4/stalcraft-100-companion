@@ -21,6 +21,35 @@ export const CHOICE_CONSEQUENCE_TYPES = [
 ] as const;
 export type ChoiceConsequenceType = (typeof CHOICE_CONSEQUENCE_TYPES)[number];
 
+import { CHOICE_CONSEQUENCE_TARGET_KIND } from "@stalcraft/shared";
+export { CHOICE_CONSEQUENCE_TARGET_KIND } from "@stalcraft/shared";
+export type ChoiceConsequenceTargetKind =
+  (typeof CHOICE_CONSEQUENCE_TARGET_KIND)[ChoiceConsequenceType];
+
+export function isChoiceConsequenceTargetValid(value: {
+  readonly consequenceType: ChoiceConsequenceType;
+  readonly targetQuestRevisionId?: string | null | undefined;
+  readonly targetStepRevisionId?: string | null | undefined;
+  readonly targetItemRevisionId?: string | null | undefined;
+}): boolean {
+  const hasQuest =
+    value.targetQuestRevisionId !== null && value.targetQuestRevisionId !== undefined;
+  const hasStep = value.targetStepRevisionId !== null && value.targetStepRevisionId !== undefined;
+  const hasItem = value.targetItemRevisionId !== null && value.targetItemRevisionId !== undefined;
+  const targetKind = CHOICE_CONSEQUENCE_TARGET_KIND[value.consequenceType];
+
+  if (targetKind === "none") return !hasQuest && !hasStep && !hasItem;
+  if (targetKind === "quest") return hasQuest && !hasStep && !hasItem;
+  return !hasQuest && !hasStep && hasItem;
+}
+
+export function choiceConsequenceTargetRuleDescription(type: ChoiceConsequenceType): string {
+  const targetKind = CHOICE_CONSEQUENCE_TARGET_KIND[type];
+  if (targetKind === "quest") return "This consequence requires exactly one quest revision target.";
+  if (targetKind === "item") return "This consequence requires exactly one item revision target.";
+  return "This consequence must not have a target revision; describe its details in params and description.";
+}
+
 export interface DialogueNodeRevisionInput {
   readonly speaker: DialogueSpeaker;
   readonly npcName: string | null;
@@ -189,6 +218,7 @@ export type DialogueValidationResult<T> =
   | { readonly success: false; readonly issues: readonly DialogueValidationIssue[] };
 
 export type DialogueErrorCode =
+  | "invalid_consequence_target"
   | "not_found"
   | "source_not_found"
   | "quest_not_found"

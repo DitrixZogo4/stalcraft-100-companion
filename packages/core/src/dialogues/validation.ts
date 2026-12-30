@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   CHOICE_CONSEQUENCE_TYPES,
+  isChoiceConsequenceTargetValid,
   DIALOGUE_LIST_DEFAULT_PAGE_SIZE,
   DIALOGUE_LIST_MAX_PAGE,
   DIALOGUE_LIST_MAX_PAGE_SIZE,
@@ -150,23 +151,27 @@ const consequenceRevisionShape = {
   isPositive: z.boolean().nullable().optional().default(null),
   ...source,
 };
+function validateConsequenceTargetMatrix(
+  value: z.infer<z.ZodObject<typeof consequenceRevisionShape>>,
+  ctx: z.RefinementCtx,
+): void {
+  if (isChoiceConsequenceTargetValid(value)) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["targetQuestRevisionId"],
+    message:
+      value.consequenceType === "quest_unlock" || value.consequenceType === "quest_block"
+        ? "This consequence requires exactly one quest revision target and no step/item target."
+        : value.consequenceType === "item"
+          ? "An item consequence requires exactly one item revision target and no quest/step target."
+          : "This consequence type does not accept a target revision; describe its effect in params and description.",
+  });
+}
+
 const consequenceRevisionSchema = z
   .object(consequenceRevisionShape)
   .strict()
-  .superRefine((value, ctx) => {
-    const targets = [
-      value.targetQuestRevisionId,
-      value.targetStepRevisionId,
-      value.targetItemRevisionId,
-    ].filter((item) => item !== null);
-    if (targets.length > 1) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["targetQuestRevisionId"],
-        message: "At most one exact revision target is allowed.",
-      });
-    }
-  });
+  .superRefine(validateConsequenceTargetMatrix);
 
 const consequenceCreateSchema = z
   .object({
@@ -174,20 +179,7 @@ const consequenceCreateSchema = z
     ...consequenceRevisionShape,
   })
   .strict()
-  .superRefine((value, ctx) => {
-    const targets = [
-      value.targetQuestRevisionId,
-      value.targetStepRevisionId,
-      value.targetItemRevisionId,
-    ].filter((item) => item !== null);
-    if (targets.length > 1) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["targetQuestRevisionId"],
-        message: "At most one exact revision target is allowed.",
-      });
-    }
-  });
+  .superRefine(validateConsequenceTargetMatrix);
 
 function parse<T>(schema: z.ZodType<T>, raw: unknown): DialogueValidationResult<T> {
   return toResult(schema.safeParse(raw));

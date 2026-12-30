@@ -170,6 +170,21 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
     expect(consequence.ok).toBe(true);
     if (!consequence.ok) return;
 
+    expect(
+      await createChoiceConsequence(client, firstOption.value.id, {
+        consequenceKey: "invalid-unlock-without-target",
+        consequenceType: "quest_unlock",
+        targetQuestRevisionId: null,
+        targetStepRevisionId: null,
+        targetItemRevisionId: null,
+        params: {},
+        description: "This unlock has no target and must be rejected.",
+        isPositive: true,
+        sourceId: SOURCE_ID,
+        changeSummary: "T-307 service validation test",
+      }),
+    ).toEqual({ ok: false, error: "invalid_consequence_target" });
+
     const consequenceRevision = await createChoiceConsequenceRevision(
       client,
       consequence.value.id,
@@ -186,7 +201,22 @@ describe("T-303 dialogue services on PostgreSQL 18", () => {
       },
     );
     expect(consequenceRevision.ok).toBe(true);
-    if (consequenceRevision.ok) expect(consequenceRevision.value.revisionNo).toBe(2);
+    if (!consequenceRevision.ok) return;
+    expect(consequenceRevision.value.revisionNo).toBe(2);
+
+    expect(
+      await createChoiceConsequenceRevision(client, consequence.value.id, {
+        consequenceType: "item",
+        targetQuestRevisionId: null,
+        targetStepRevisionId: null,
+        targetItemRevisionId: null,
+        params: {},
+        description: "An item consequence without an item target must be rejected.",
+        isPositive: true,
+        sourceId: SOURCE_ID,
+        changeSummary: "T-307 service revision validation test",
+      }),
+    ).toEqual({ ok: false, error: "invalid_consequence_target" });
 
     const detail = await getDialogue(client, created.value.dialogueId);
     expect(detail?.nodes).toHaveLength(2);

@@ -129,6 +129,71 @@ describe("migrations against real PostgreSQL 18", () => {
     ]);
   });
 
+  it("blocks T-307 migration before adding the CHECK when immutable legacy rows violate the matrix", async () => {
+    const migrationSql = readFileSync(
+      join(migrationsFolder, "0029_choice_consequence_target_matrix.sql"),
+      "utf8",
+    );
+    const statementBreakpoint = migrationSql.indexOf("--> statement-breakpoint");
+    expect(statementBreakpoint).toBeGreaterThan(0);
+    const preflightSql = migrationSql.slice(0, statementBreakpoint);
+    const connection = await client.pool.connect();
+
+    try {
+      // A temp table with the same relation name shadows the real table for this
+      // connection. This exercises the exact migration preflight without touching
+      // application rows or requiring fixture dialogue/quest/item records.
+      await connection.query(
+        `create temporary table choice_consequence_revisions (
+          consequence_type text not null,
+          target_quest_revision_id uuid,
+          target_step_revision_id uuid,
+          target_item_revision_id uuid
+        )`,
+      );
+      await connection.query(
+        `insert into choice_consequence_revisions
+           (consequence_type, target_item_revision_id)
+         values ('reward', '00000000-0000-7000-8000-000000000029'),
+                ('item', null),
+                ('quest_unlock', null)`,
+      );
+
+      let migrationError: unknown;
+      try {
+        await connection.query(preflightSql);
+      } catch (error) {
+        migrationError = error;
+      }
+      expect(migrationError).toMatchObject({ code: "23514" });
+      const migrationDiagnostics = migrationError as { message?: string; hint?: string };
+      expect(migrationDiagnostics.message).toContain("item=1, quest_unlock=1, reward=1");
+      expect(migrationDiagnostics.hint).toMatch(/No data was changed/i);
+
+      const preservedRows = await connection.query<{
+        consequence_type: string;
+        target_item_revision_id: string | null;
+      }>(
+        `select consequence_type, target_item_revision_id
+           from choice_consequence_revisions
+          order by consequence_type`,
+      );
+      expect(preservedRows.rows).toEqual([
+        { consequence_type: "item", target_item_revision_id: null },
+        { consequence_type: "quest_unlock", target_item_revision_id: null },
+        {
+          consequence_type: "reward",
+          target_item_revision_id: "00000000-0000-7000-8000-000000000029",
+        },
+      ]);
+    } finally {
+      await connection
+        .query("drop table if exists choice_consequence_revisions")
+        .catch(() => undefined);
+      connection.release();
+    }
+  });
+
   it("creates review_items with typed FKs, exactly-one CHECK, partial unique indexes and the change_events snapshot unique index", async () => {
     const columns = await client.pool.query<{
       column_name: string;
@@ -976,6 +1041,7 @@ describe("migrations against real PostgreSQL 18", () => {
   it("rolls back the last eight migrations and re-applies them", async () => {
     const partial = await rollbackMigrations(client, { steps: 8 });
     expect(partial.rolledBack).toEqual([
+      "0029_choice_consequence_target_matrix",
       "0028_guide_version_publish_transition",
       "0027_dialogue_recommendation_evidence_guard",
       "0026_quest_dependency_cycle_guard",
@@ -983,17 +1049,16 @@ describe("migrations against real PostgreSQL 18", () => {
       "0024_exbo_item_revision_source_metadata",
       "0023_item_import_runs",
       "0022_seed_stalzone_item_database",
-      "0021_claim_import_operations",
     ]);
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 8);
     expect(await countRows(client, "sources")).toBe(1);
     // 0009/0010 (manual seed), 0013 (idempotency_key), 0015 (impact tables),
-    // 0016 (reward_items CHECK) and 0020 (audit_log) remain applied. T-206 migrations
-    // 0022–0025, T-302 migration 0026, T-303 migration 0027, claim-import migration 0021
-    // and T-304 migration 0028 were rolled back.
+    // 0016 (reward_items CHECK) and 0020 (audit_log) remain applied. Migrations
+    // 0022–0025 (T-206), 0026 (T-302), 0027 (T-303),
+    // T-304 migration 0028 and T-307 migration 0029 were rolled back; migration 0021 remains.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
     expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(1);
-    // Migration 0020 is not part of this eight-step rollback (0021–0028),
+    // Migration 0021+ is not part of this eight-step rollback (0022–0029),
     // so its source immutability triggers and functions must remain installed.
     expect(await countTriggers(client, "sources_no_delete_trg")).toBe(1);
     expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
@@ -1030,9 +1095,9 @@ describe("migrations against real PostgreSQL 18", () => {
       client.pool.query("delete from sources where code = 'manual_owner_observation'"),
     ).rejects.toMatchObject({ code: "23514" });
     const tablesAfterPartial = await getPublicTableNames(client);
-    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 3);
-    expect(tablesAfterPartial).not.toContain("claim_import_operations");
-    expect(tablesAfterPartial).not.toContain("claim_import_operation_rows");
+    expect(tablesAfterPartial).toHaveLength(EXPECTED_TABLE_COUNT - 1);
+    expect(tablesAfterPartial).toContain("claim_import_operations");
+    expect(tablesAfterPartial).toContain("claim_import_operation_rows");
     expect(tablesAfterPartial).not.toContain("item_import_runs");
     expect(tablesAfterPartial).toContain("audit_log");
     expect(tablesAfterPartial).toContain("auth_login_attempts");
@@ -1042,7 +1107,7 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tablesAfterPartial).toContain("impact_analyses");
     expect(tablesAfterPartial).toContain("impact_items");
     expect(tablesAfterPartial).toContain("impact_item_review_items");
-    // Migration 0017 is older than the eight rolled-back migrations (0021–0028),
+    // Migration 0017 is older than the eight rolled-back migrations (0022–0029),
     // so the backup table and its enum types must remain installed.
     expect(tablesAfterPartial).toContain("backup_runs");
     const indexAfterPartial = await client.pool.query<{ indexname: string }>(
@@ -1205,35 +1270,36 @@ describe("migrations against real PostgreSQL 18", () => {
   it("fully rolls back all migrations, removes all objects, and re-applies cleanly", async () => {
     const full = await rollbackMigrations(client);
     expect(full.rolledBack).toHaveLength(EXPECTED_MIGRATION_COUNT);
-    expect(full.rolledBack[0]).toBe("0028_guide_version_publish_transition");
-    expect(full.rolledBack[1]).toBe("0027_dialogue_recommendation_evidence_guard");
-    expect(full.rolledBack[2]).toBe("0026_quest_dependency_cycle_guard");
-    expect(full.rolledBack[3]).toBe("0025_protect_exbo_item_source");
-    expect(full.rolledBack[4]).toBe("0024_exbo_item_revision_source_metadata");
-    expect(full.rolledBack[5]).toBe("0023_item_import_runs");
-    expect(full.rolledBack[6]).toBe("0022_seed_stalzone_item_database");
-    expect(full.rolledBack[7]).toBe("0021_claim_import_operations");
-    expect(full.rolledBack[8]).toBe("0020_audit_log");
-    expect(full.rolledBack[9]).toBe("0019_sources_no_physical_delete");
-    expect(full.rolledBack[10]).toBe("0018_job_runs_started_at_id_index");
-    expect(full.rolledBack[11]).toBe("0017_backup_runs");
-    expect(full.rolledBack[12]).toBe("0016_reward_items_type_revision_check");
-    expect(full.rolledBack[13]).toBe("0015_impact_analysis");
-    expect(full.rolledBack[14]).toBe("0014_review_items");
-    expect(full.rolledBack[15]).toBe("0013_source_snapshot_idempotency");
-    expect(full.rolledBack[16]).toBe("0012_job_runs_monitor_jobs");
-    expect(full.rolledBack[17]).toBe("0011_auth_rate_limits");
-    expect(full.rolledBack[18]).toBe("0010_seed_manual_owner_observation");
-    expect(full.rolledBack[19]).toBe("0009_integrity_checks_triggers");
-    expect(full.rolledBack[20]).toBe("0008_claims_evidence");
-    expect(full.rolledBack[21]).toBe("0007_character_rewards");
-    expect(full.rolledBack[22]).toBe("0006_characters_progress");
-    expect(full.rolledBack[23]).toBe("0005_guides");
-    expect(full.rolledBack[24]).toBe("0004_reward_campaigns");
-    expect(full.rolledBack[25]).toBe("0003_map_collectibles");
-    expect(full.rolledBack[26]).toBe("0002_content_entities");
-    expect(full.rolledBack[27]).toBe("0001_core_base");
-    expect(full.rolledBack[28]).toBe("0000_extensions_and_enums");
+    expect(full.rolledBack[0]).toBe("0029_choice_consequence_target_matrix");
+    expect(full.rolledBack[1]).toBe("0028_guide_version_publish_transition");
+    expect(full.rolledBack[2]).toBe("0027_dialogue_recommendation_evidence_guard");
+    expect(full.rolledBack[3]).toBe("0026_quest_dependency_cycle_guard");
+    expect(full.rolledBack[4]).toBe("0025_protect_exbo_item_source");
+    expect(full.rolledBack[5]).toBe("0024_exbo_item_revision_source_metadata");
+    expect(full.rolledBack[6]).toBe("0023_item_import_runs");
+    expect(full.rolledBack[7]).toBe("0022_seed_stalzone_item_database");
+    expect(full.rolledBack[8]).toBe("0021_claim_import_operations");
+    expect(full.rolledBack[9]).toBe("0020_audit_log");
+    expect(full.rolledBack[10]).toBe("0019_sources_no_physical_delete");
+    expect(full.rolledBack[11]).toBe("0018_job_runs_started_at_id_index");
+    expect(full.rolledBack[12]).toBe("0017_backup_runs");
+    expect(full.rolledBack[13]).toBe("0016_reward_items_type_revision_check");
+    expect(full.rolledBack[14]).toBe("0015_impact_analysis");
+    expect(full.rolledBack[15]).toBe("0014_review_items");
+    expect(full.rolledBack[16]).toBe("0013_source_snapshot_idempotency");
+    expect(full.rolledBack[17]).toBe("0012_job_runs_monitor_jobs");
+    expect(full.rolledBack[18]).toBe("0011_auth_rate_limits");
+    expect(full.rolledBack[19]).toBe("0010_seed_manual_owner_observation");
+    expect(full.rolledBack[20]).toBe("0009_integrity_checks_triggers");
+    expect(full.rolledBack[21]).toBe("0008_claims_evidence");
+    expect(full.rolledBack[22]).toBe("0007_character_rewards");
+    expect(full.rolledBack[23]).toBe("0006_characters_progress");
+    expect(full.rolledBack[24]).toBe("0005_guides");
+    expect(full.rolledBack[25]).toBe("0004_reward_campaigns");
+    expect(full.rolledBack[26]).toBe("0003_map_collectibles");
+    expect(full.rolledBack[27]).toBe("0002_content_entities");
+    expect(full.rolledBack[28]).toBe("0001_core_base");
+    expect(full.rolledBack[29]).toBe("0000_extensions_and_enums");
 
     expect(full.remainingApplied).toBe(0);
     expect(await countAppliedMigrations(client)).toBe(0);
@@ -1318,7 +1384,7 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(result.rolledBack).toEqual([latestTag]);
         expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
 
-        // 0028 only removes T-304 guide guards; 0027/0026 and source protections remain.
+        // 0029 only removes the T-307 consequence target matrix CHECK; all previous migrations remain.
         // Earlier item-import tables and source seed remain; the probe is an
         // additional public table while the down migration is still applied.
         const tablesAfterSingleRollback = await getPublicTableNames(client);
@@ -1354,7 +1420,7 @@ describe("migrations against real PostgreSQL 18", () => {
           "select proname from pg_proc where proname = 'prevent_quest_dependency_cycle'",
         );
         expect(cycleGuardFunctionAfterSingleRollback.rows).toHaveLength(1);
-        // Migrations 0027 and 0026 remain installed because only 0028 was rolled back.
+        // Migration 0029 was rolled back in this eight-step batch; no earlier migration is partially applied.
         expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(1);
         const exboFunctionAfterSingleRollback = await client.pool.query<{ proname: string }>(
           "select proname from pg_proc where proname = 'protect_exbo_item_source'",
@@ -1406,6 +1472,16 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(nonItemCheckAfterSingleRollback.rows).toEqual([
           { conname: "reward_items_reward_type_non_item_chk" },
         ]);
+        const consequenceTargetCheckAfterRollback = await client.pool.query<{ conname: string }>(
+          `select con.conname
+             from pg_constraint con
+             join pg_class rel on rel.oid = con.conrelid
+             join pg_namespace n on n.oid = rel.relnamespace
+            where n.nspname = 'public' and rel.relname = 'choice_consequence_revisions'
+              and con.conname = 'choice_consequence_revisions_target_matrix_chk'`,
+        );
+        // 0029 is the only migration rolled back, so its target matrix CHECK is absent.
+        expect(consequenceTargetCheckAfterRollback.rows).toEqual([]);
         const backupEnumsAfterSingleRollback = await client.pool.query<{ typname: string }>(
           "select typname from pg_type where typname in ('backup_type', 'backup_run_status') order by typname",
         );
@@ -1419,7 +1495,7 @@ describe("migrations against real PostgreSQL 18", () => {
             where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
         );
         expect(columnsAfterSingleRollback.rows).toEqual([{ column_name: "idempotency_key" }]);
-        // The two protected source seeds both remain after rolling back 0025.
+        // The protected source seeds remain; migration 0029 does not change source rows.
         expect(await countRows(client, "sources")).toBe(2);
         expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 1);
         const probeAfter = await client.pool.query<{ pid: number }>(
@@ -1449,6 +1525,17 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(tablesAfterReapply).toContain("job_runs");
         expect(tablesAfterReapply).toContain("monitor_jobs");
         expect(tablesAfterReapply).toContain("auth_login_attempts");
+        const consequenceTargetCheckAfterReapply = await client.pool.query<{ conname: string }>(
+          `select con.conname
+             from pg_constraint con
+             join pg_class rel on rel.oid = con.conrelid
+             join pg_namespace n on n.oid = rel.relnamespace
+            where n.nspname = 'public' and rel.relname = 'choice_consequence_revisions'
+              and con.conname = 'choice_consequence_revisions_target_matrix_chk'`,
+        );
+        expect(consequenceTargetCheckAfterReapply.rows).toEqual([
+          { conname: "choice_consequence_revisions_target_matrix_chk" },
+        ]);
         expect(await countTriggers(client, "sources_no_delete_trg")).toBe(1);
         expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
         expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);

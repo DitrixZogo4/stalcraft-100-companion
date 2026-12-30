@@ -1,4 +1,5 @@
 import type { DbClient, PgPoolClient } from "@stalcraft/db/client";
+import { isChoiceConsequenceTargetValid } from "./types.ts";
 import type {
   ChoiceConsequenceCreateInput,
   DialogueConsequenceCreatedRecord,
@@ -93,6 +94,12 @@ function mapPgError(error: unknown): DialogueErrorCode | null {
     if (c.includes("option_id_dialogue_options_id_fk")) return "option_not_found";
     if (c.includes("choice_consequence_id_choice_consequences_id_fk"))
       return "consequence_not_found";
+  }
+  if (
+    info.code === "23514" &&
+    info.constraint === "choice_consequence_revisions_target_matrix_chk"
+  ) {
+    return "invalid_consequence_target";
   }
   if (info.code === "23514" && info.constraint === "dialogue_option_recommendation_evidence_trg") {
     return "recommendation_evidence_required";
@@ -853,12 +860,9 @@ export async function createChoiceConsequence(
   input: ChoiceConsequenceCreateInput,
   createdBy: string | null = null,
 ): Promise<DialogueMutationResult<DialogueConsequenceCreatedRecord>> {
-  const targets = [
-    input.targetQuestRevisionId,
-    input.targetStepRevisionId,
-    input.targetItemRevisionId,
-  ].filter((value) => value !== null);
-  if (targets.length > 1) return { ok: false, error: "invalid_reference" };
+  if (!isChoiceConsequenceTargetValid(input)) {
+    return { ok: false, error: "invalid_consequence_target" };
+  }
   try {
     return await transaction(client, async (connection) => {
       const option = await connection.query<{ id: string }>(
@@ -915,12 +919,9 @@ export async function createChoiceConsequenceRevision(
   input: ChoiceConsequenceRevisionInput,
   createdBy: string | null = null,
 ): Promise<DialogueMutationResult<DialogueRevisionCreatedRecord>> {
-  const targets = [
-    input.targetQuestRevisionId,
-    input.targetStepRevisionId,
-    input.targetItemRevisionId,
-  ].filter((value) => value !== null);
-  if (targets.length > 1) return { ok: false, error: "invalid_reference" };
+  if (!isChoiceConsequenceTargetValid(input)) {
+    return { ok: false, error: "invalid_consequence_target" };
+  }
   try {
     return await transaction(client, async (connection) => {
       await revisionLock(connection, "choice-consequence:" + consequenceId);

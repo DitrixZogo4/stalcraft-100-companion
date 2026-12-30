@@ -22,6 +22,7 @@ const STATUS: Readonly<Record<DialogueErrorCode, number>> = {
   option_key_conflict: 409,
   consequence_key_conflict: 409,
   recommendation_evidence_required: 409,
+  invalid_consequence_target: 422,
   invalid_reference: 422,
 };
 

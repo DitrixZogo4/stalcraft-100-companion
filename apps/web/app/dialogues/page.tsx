@@ -167,8 +167,9 @@ export default async function DialoguesPage({ searchParams }: PageProps): Promis
             редакцию.
           </li>
           <li>
-            Матрица consequence_type ↔ target остаётся открытой задачей T-307; сейчас действует
-            только ограничение «не более одной точной цели».
+            Для последствий действует типизированная матрица T-307 (ADR-0036):
+            quest_unlock/quest_block требуют квест, item требует предмет, остальные типы не имеют
+            target. Дополнительно БД запрещает более одной точной цели.
           </li>
         </ul>
       </section>

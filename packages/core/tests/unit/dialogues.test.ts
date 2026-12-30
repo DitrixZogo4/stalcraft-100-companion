@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   parseChoiceConsequenceCreateInput,
+  parseChoiceConsequenceRevisionInput,
   parseDialogueCreateInput,
   parseDialogueListQuery,
   parseDialogueNodeCreateInput,
@@ -91,34 +92,61 @@ describe("T-303 dialogue validation", () => {
     ).toBe(false);
   });
 
-  it("keeps the existing open consequence target matrix but rejects multiple targets", () => {
-    expect(
-      parseChoiceConsequenceCreateInput({
-        consequenceKey: "unlock-quest",
-        consequenceType: "quest_unlock",
+  it("enforces all 28 consequence type/target combinations for create and revision inputs", () => {
+    const targets = {
+      none: {
+        targetQuestRevisionId: null,
+        targetStepRevisionId: null,
+        targetItemRevisionId: null,
+      },
+      quest: {
         targetQuestRevisionId: QUEST_REVISION,
-        sourceId: SOURCE_ID,
-        description: "Unlocks the next quest.",
-      }).success,
-    ).toBe(true);
-    expect(
-      parseChoiceConsequenceCreateInput({
-        consequenceKey: "invalid-two-targets",
-        consequenceType: "other",
-        targetQuestRevisionId: QUEST_REVISION,
+        targetStepRevisionId: null,
+        targetItemRevisionId: null,
+      },
+      step: {
+        targetQuestRevisionId: null,
+        targetStepRevisionId: STEP_ID,
+        targetItemRevisionId: null,
+      },
+      item: {
+        targetQuestRevisionId: null,
+        targetStepRevisionId: null,
         targetItemRevisionId: ITEM_REVISION,
-        sourceId: SOURCE_ID,
-        description: "Two targets are not allowed.",
-      }).success,
-    ).toBe(false);
-    expect(
-      parseChoiceConsequenceCreateInput({
-        consequenceKey: "no-target",
-        consequenceType: "other",
-        sourceId: SOURCE_ID,
-        description: "T-307 matrix is not decided.",
-      }).success,
-    ).toBe(true);
+      },
+    } as const;
+    const allowedTarget = {
+      reward: "none",
+      reputation: "none",
+      quest_unlock: "quest",
+      quest_block: "quest",
+      dialogue_change: "none",
+      item: "item",
+      other: "none",
+    } as const;
+
+    for (const [consequenceType, allowed] of Object.entries(allowedTarget) as Array<
+      [keyof typeof allowedTarget, (typeof allowedTarget)[keyof typeof allowedTarget]]
+    >) {
+      for (const [targetKind, targetFields] of Object.entries(targets) as Array<
+        [keyof typeof targets, (typeof targets)[keyof typeof targets]]
+      >) {
+        const expected = targetKind === allowed;
+        const revisionInput = {
+          consequenceType,
+          ...targetFields,
+          sourceId: SOURCE_ID,
+          description: "Matrix test consequence.",
+        };
+        expect(parseChoiceConsequenceRevisionInput(revisionInput).success).toBe(expected);
+        expect(
+          parseChoiceConsequenceCreateInput({
+            consequenceKey: "matrix-case",
+            ...revisionInput,
+          }).success,
+        ).toBe(expected);
+      }
+    }
   });
 
   it("bounds search pagination and JSON objects", () => {
