@@ -26,14 +26,14 @@ export { CHOICE_CONSEQUENCE_TARGET_KIND } from "@stalcraft/shared";
 export type ChoiceConsequenceTargetKind =
   (typeof CHOICE_CONSEQUENCE_TARGET_KIND)[ChoiceConsequenceType];
 
-
 export function isChoiceConsequenceTargetValid(value: {
   readonly consequenceType: ChoiceConsequenceType;
   readonly targetQuestRevisionId?: string | null | undefined;
   readonly targetStepRevisionId?: string | null | undefined;
   readonly targetItemRevisionId?: string | null | undefined;
 }): boolean {
-  const hasQuest = value.targetQuestRevisionId !== null && value.targetQuestRevisionId !== undefined;
+  const hasQuest =
+    value.targetQuestRevisionId !== null && value.targetQuestRevisionId !== undefined;
   const hasStep = value.targetStepRevisionId !== null && value.targetStepRevisionId !== undefined;
   const hasItem = value.targetItemRevisionId !== null && value.targetItemRevisionId !== undefined;
   const targetKind = CHOICE_CONSEQUENCE_TARGET_KIND[value.consequenceType];

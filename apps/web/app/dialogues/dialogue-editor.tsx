@@ -737,11 +737,7 @@ export function DialogueEditor({ csrfToken, dialogue, sources, quests, steps, it
                   maxLength={80}
                 />
               </div>
-              <ConsequenceFields
-                quests={quests}
-                items={items}
-                sourceSelect={selectSource}
-              />
+              <ConsequenceFields quests={quests} items={items} sourceSelect={selectSource} />
               <div className="form-actions">
                 <button type="submit" disabled={optionPending !== null || sources.length === 0}>
                   Добавить последствие

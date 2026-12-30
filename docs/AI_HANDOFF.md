@@ -1,15 +1,15 @@
 # AI_HANDOFF — передача контекста
 
 > Обновляется после каждого этапа. Предназначен для независимой проверки ChatGPT через GitHub и для продолжения работы следующим исполнителем.
-**Дата:** 2026-12-30. База актуальных PR — `main` `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`, не изменён.
-**Этап:** 3 — T-301…T-305 `done`; T-306 PR #46 `review`, HEAD `b3dc54bd62ae1b1e7400fd616391bfa63c92321e`, CI #464 11/11 success; T-307 PR #54 `review`, реализована матрица target, migration `0029` и проверка в core/service/worker/UI.
-**Состояние `main`:** `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`; PR #46 и #54 открыты Draft/Unmerged. Текущий implementation PR #54 основан на ветке `docs/t307-consequence-target-matrix-investigation`; до merge и post-merge CI считать T-307 в review, не done.
-**Исторический snapshot `main` на 2026-12-27:** `4cdc1d75e67ef58dd2142368ee4722d8c4a4ff96`; репозиторий Public; последние merge PR #37 (T-302), #36 (T-301), #35 (docs sync). Актуальный SHA `main` указан в начале handoff.
-**Текущая задача:** T-307 implementation/review в PR #54. Решение ADR-0036: `reward/reputation/dialogue_change/other` — без target; `quest_unlock/quest_block` — ровно quest revision; `item` — ровно item revision; step target запрещён. Исторические ревизии разрешены. Migrate `0029` содержит fail-closed legacy preflight; она ничего не переписывает и останавливается при несовместимых строках. Не менять main и не сливать PR без отдельного разрешения.
-**Схема диалогов:** таблицы `dialogue_nodes`, `dialogue_node_revisions`, `dialogue_options`, `dialogue_option_revisions`, `choice_consequences`, `choice_consequence_revisions` уже существуют; не создавать дублирующие таблицы. Рекомендации допускаются только при `confidence IN ('verified_official','verified_multi')` и наличии evidence в `claim_sources`. Текущая работа с consequence target matrix описана выше и в ADR-0036.
-**Ограничения:** новые игровые факты остаются `unconfirmed` и ссылаются на source; `manual_owner_observation` — единственный ручной источник и никогда не опрашивается; EXBO source protected/inactive; не включать автоматический polling, auto-publish или confidence elevation.
-**Команды:** `pnpm test:unit`, `pnpm test:integration`, `pnpm test:e2e`, `pnpm db:check`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm data-quality:check`.
-**Открытый PR документации:** PR #38 синхронизирует README, TASKS, PROJECT_STATUS, ROADMAP и AI_HANDOFF после T-302; приложения и база данных в нём не изменяются.
+> **Дата:** 2026-12-30. База актуальных PR — `main` `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`, не изменён.
+> **Этап:** 3 — T-301…T-305 `done`; T-306 PR #46 `review`, HEAD `b3dc54bd62ae1b1e7400fd616391bfa63c92321e`, CI #464 11/11 success; T-307 PR #54 `review`, реализована матрица target, migration `0029` и проверка в core/service/worker/UI.
+> **Состояние `main`:** `d3922f51d262af8c3a24c662dcdf9e5b4a0758a4`; PR #46 и #54 открыты Draft/Unmerged. Текущий implementation PR #54 основан на ветке `docs/t307-consequence-target-matrix-investigation`; до merge и post-merge CI считать T-307 в review, не done.
+> **Исторический snapshot `main` на 2026-12-27:** `4cdc1d75e67ef58dd2142368ee4722d8c4a4ff96`; репозиторий Public; последние merge PR #37 (T-302), #36 (T-301), #35 (docs sync). Актуальный SHA `main` указан в начале handoff.
+> **Текущая задача:** T-307 implementation/review в PR #54. Решение ADR-0036: `reward/reputation/dialogue_change/other` — без target; `quest_unlock/quest_block` — ровно quest revision; `item` — ровно item revision; step target запрещён. Исторические ревизии разрешены. Migrate `0029` содержит fail-closed legacy preflight; она ничего не переписывает и останавливается при несовместимых строках. Не менять main и не сливать PR без отдельного разрешения.
+> **Схема диалогов:** таблицы `dialogue_nodes`, `dialogue_node_revisions`, `dialogue_options`, `dialogue_option_revisions`, `choice_consequences`, `choice_consequence_revisions` уже существуют; не создавать дублирующие таблицы. Рекомендации допускаются только при `confidence IN ('verified_official','verified_multi')` и наличии evidence в `claim_sources`. Текущая работа с consequence target matrix описана выше и в ADR-0036.
+> **Ограничения:** новые игровые факты остаются `unconfirmed` и ссылаются на source; `manual_owner_observation` — единственный ручной источник и никогда не опрашивается; EXBO source protected/inactive; не включать автоматический polling, auto-publish или confidence elevation.
+> **Команды:** `pnpm test:unit`, `pnpm test:integration`, `pnpm test:e2e`, `pnpm db:check`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm data-quality:check`.
+> **Открытый PR документации:** PR #38 синхронизирует README, TASKS, PROJECT_STATUS, ROADMAP и AI_HANDOFF после T-302; приложения и база данных в нём не изменяются.
 
 ## 1. Историческая цепочка `main` (snapshot 2026-12-27)
 

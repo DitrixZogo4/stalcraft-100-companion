@@ -95,7 +95,10 @@ function mapPgError(error: unknown): DialogueErrorCode | null {
     if (c.includes("choice_consequence_id_choice_consequences_id_fk"))
       return "consequence_not_found";
   }
-  if (info.code === "23514" && info.constraint === "choice_consequence_revisions_target_matrix_chk") {
+  if (
+    info.code === "23514" &&
+    info.constraint === "choice_consequence_revisions_target_matrix_chk"
+  ) {
     return "invalid_consequence_target";
   }
   if (info.code === "23514" && info.constraint === "dialogue_option_recommendation_evidence_trg") {
