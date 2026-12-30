@@ -117,11 +117,7 @@ function mapCharacter(row: CharacterRow): CharacterSummary {
         : {
             id: row.current_faction_id,
             name: row.current_faction_name ?? "Неизвестная фракция",
-            side: (row.current_faction_side as CharacterSummary["currentFaction"] extends infer T
-              ? T extends { side: infer S }
-                ? S
-                : never
-              : never) ?? null,
+            side: (row.current_faction_side as "stalker" | "bandit" | "neutral" | null) ?? null,
           },
     activePlaythrough:
       row.active_playthrough_id === null || row.active_playthrough_started_at === null
