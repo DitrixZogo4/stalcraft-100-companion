@@ -129,6 +129,68 @@ describe("migrations against real PostgreSQL 18", () => {
     ]);
   });
 
+  it("blocks T-307 migration before adding the CHECK when immutable legacy rows violate the matrix", async () => {
+    const migrationSql = readFileSync(
+      join(migrationsFolder, "0029_choice_consequence_target_matrix.sql"),
+      "utf8",
+    );
+    const statementBreakpoint = migrationSql.indexOf("--> statement-breakpoint");
+    expect(statementBreakpoint).toBeGreaterThan(0);
+    const preflightSql = migrationSql.slice(0, statementBreakpoint);
+    const connection = await client.pool.connect();
+
+    try {
+      // A temp table with the same relation name shadows the real table for this
+      // connection. This exercises the exact migration preflight without touching
+      // application rows or requiring fixture dialogue/quest/item records.
+      await connection.query(
+        `create temporary table choice_consequence_revisions (
+          consequence_type text not null,
+          target_quest_revision_id uuid,
+          target_step_revision_id uuid,
+          target_item_revision_id uuid
+        )`,
+      );
+      await connection.query(
+        `insert into choice_consequence_revisions
+           (consequence_type, target_item_revision_id)
+         values ('reward', '00000000-0000-7000-8000-000000000029'),
+                ('item', null),
+                ('quest_unlock', null)`,
+      );
+
+      let migrationError: unknown;
+      try {
+        await connection.query(preflightSql);
+      } catch (error) {
+        migrationError = error;
+      }
+      expect(migrationError).toMatchObject({ code: "23514" });
+      expect((migrationError as Error).message).toContain("item=1, quest_unlock=1, reward=1");
+      expect((migrationError as Error).message).toMatch(/No data was changed/i);
+
+      const preservedRows = await connection.query<{
+        consequence_type: string;
+        target_item_revision_id: string | null;
+      }>(
+        `select consequence_type, target_item_revision_id
+           from choice_consequence_revisions
+          order by consequence_type`,
+      );
+      expect(preservedRows.rows).toEqual([
+        { consequence_type: "item", target_item_revision_id: null },
+        { consequence_type: "quest_unlock", target_item_revision_id: null },
+        {
+          consequence_type: "reward",
+          target_item_revision_id: "00000000-0000-7000-8000-000000000029",
+        },
+      ]);
+    } finally {
+      await connection.query("drop table if exists choice_consequence_revisions").catch(() => undefined);
+      connection.release();
+    }
+  });
+
   it("creates review_items with typed FKs, exactly-one CHECK, partial unique indexes and the change_events snapshot unique index", async () => {
     const columns = await client.pool.query<{
       column_name: string;
@@ -988,8 +1050,8 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 8);
     expect(await countRows(client, "sources")).toBe(1);
     // 0009/0010 (manual seed), 0013 (idempotency_key), 0015 (impact tables),
-    // 0016 (reward_items CHECK) and 0020 (audit_log) remain applied. T-206 migrations
-    // T-206 migrations 0022–0025, T-302 migration 0026, T-303 migration 0027,
+    // 0016 (reward_items CHECK) and 0020 (audit_log) remain applied. Migrations
+    // 0022–0025 (T-206), 0026 (T-302), 0027 (T-303),
     // T-304 migration 0028 and T-307 migration 0029 were rolled back; migration 0021 remains.
     expect(await countTriggers(client, "sources_protect_seed_trg")).toBe(1);
     expect(await countTriggers(client, "audit_log_append_only_trg")).toBe(1);
@@ -1042,7 +1104,7 @@ describe("migrations against real PostgreSQL 18", () => {
     expect(tablesAfterPartial).toContain("impact_analyses");
     expect(tablesAfterPartial).toContain("impact_items");
     expect(tablesAfterPartial).toContain("impact_item_review_items");
-    // Migration 0017 is older than the eight rolled-back migrations (0021–0028),
+    // Migration 0017 is older than the eight rolled-back migrations (0022–0029),
     // so the backup table and its enum types must remain installed.
     expect(tablesAfterPartial).toContain("backup_runs");
     const indexAfterPartial = await client.pool.query<{ indexname: string }>(
