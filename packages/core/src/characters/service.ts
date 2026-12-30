@@ -441,6 +441,19 @@ export async function createPlaythrough(
       );
       if (!character.rows[0]) return { ok: false, error: "character_not_found" };
 
+      if (input.guideVersionId !== null) {
+        const guideVersion = await connection.query<{ id: string }>(
+          `select gv.id
+             from guide_versions gv
+             join guides g on g.id = gv.guide_id
+            where gv.id = $1
+              and g.archived_at is null
+              and gv.status in ('published', 'needs_review', 'outdated')`,
+          [input.guideVersionId],
+        );
+        if (!guideVersion.rows[0]) return { ok: false, error: "invalid_reference" };
+      }
+
       const inserted = await connection.query<{ id: string }>(
         `insert into playthroughs
            (character_id, guide_version_id, title, started_at, finished_at, is_active)
