@@ -418,6 +418,25 @@ export const choiceConsequenceRevisions = pgTable(
     isPositive: boolean("is_positive"),
   },
   (t) => [
+    check(
+      "choice_consequence_revisions_target_matrix_chk",
+      sql`(
+        (${t.consequenceType} in ('reward', 'reputation', 'dialogue_change', 'other')
+          and ${t.targetQuestRevisionId} is null
+          and ${t.targetStepRevisionId} is null
+          and ${t.targetItemRevisionId} is null)
+        or
+        (${t.consequenceType} in ('quest_unlock', 'quest_block')
+          and ${t.targetQuestRevisionId} is not null
+          and ${t.targetStepRevisionId} is null
+          and ${t.targetItemRevisionId} is null)
+        or
+        (${t.consequenceType} = 'item'
+          and ${t.targetQuestRevisionId} is null
+          and ${t.targetStepRevisionId} is null
+          and ${t.targetItemRevisionId} is not null)
+      )`,
+    ),
     unique("choice_consequence_revisions_consequence_revision_uq").on(
       t.choiceConsequenceId,
       t.revisionNo,
