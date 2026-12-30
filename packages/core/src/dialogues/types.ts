@@ -225,6 +225,7 @@ export type DialogueValidationResult<T> =
   | { readonly success: false; readonly issues: readonly DialogueValidationIssue[] };
 
 export type DialogueErrorCode =
+  | "invalid_consequence_target"
   | "not_found"
   | "source_not_found"
   | "quest_not_found"
