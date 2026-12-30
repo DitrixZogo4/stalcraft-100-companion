@@ -187,7 +187,9 @@ describe("migrations against real PostgreSQL 18", () => {
         },
       ]);
     } finally {
-      await connection.query("drop table if exists choice_consequence_revisions").catch(() => undefined);
+      await connection
+        .query("drop table if exists choice_consequence_revisions")
+        .catch(() => undefined);
       connection.release();
     }
   });
