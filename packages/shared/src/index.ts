@@ -20,4 +20,3 @@ export const CHOICE_CONSEQUENCE_TARGET_KIND = {
 export type ChoiceConsequenceType = keyof typeof CHOICE_CONSEQUENCE_TARGET_KIND;
 export type ChoiceConsequenceTargetKind =
   (typeof CHOICE_CONSEQUENCE_TARGET_KIND)[ChoiceConsequenceType];
-
