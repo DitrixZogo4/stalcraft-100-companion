@@ -5,7 +5,13 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { CSRF_HEADER_NAME } from "@stalcraft/shared";
-import type { DialogueDetail, DialogueNodeSummary, DialogueOptionSummary } from "@stalcraft/core";
+import {
+  CHOICE_CONSEQUENCE_TARGET_KIND,
+  type ChoiceConsequenceType,
+  type DialogueDetail,
+  type DialogueNodeSummary,
+  type DialogueOptionSummary,
+} from "@stalcraft/core";
 
 interface SourceOption {
   readonly id: string;
@@ -681,7 +687,6 @@ export function DialogueEditor({ csrfToken, dialogue, sources, quests, steps, it
                 >
                   <ConsequenceFields
                     quests={quests}
-                    steps={steps}
                     items={items}
                     sourceSelect={selectSource}
                     revision={consequence.revision}
@@ -719,7 +724,7 @@ export function DialogueEditor({ csrfToken, dialogue, sources, quests, steps, it
                     changeSummary:
                       String(values.get("changeSummary") ?? "") || "Первичная запись последствия",
                   }),
-                  "Последствие сохранено как unconfirmed. Матрица допустимых типов целей пока остаётся открытой (T-307); более одной цели запрещено.",
+                  "Последствие сохранено как unconfirmed. Тип последствия определяет обязательную целевую ревизию; шаги не используются как прямые цели.",
                 )
               }
             >
@@ -734,7 +739,6 @@ export function DialogueEditor({ csrfToken, dialogue, sources, quests, steps, it
               </div>
               <ConsequenceFields
                 quests={quests}
-                steps={steps}
                 items={items}
                 sourceSelect={selectSource}
               />
@@ -856,10 +860,146 @@ export function DialogueEditor({ csrfToken, dialogue, sources, quests, steps, it
 
 function ConsequenceFields({
   quests,
-  steps,
   items,
   sourceSelect,
   revision,
+}: {
+  readonly quests: readonly QuestOption[];
+  readonly items: readonly ItemOption[];
+  readonly sourceSelect: (name?: string) => JSX.Element;
+  readonly revision?: DialogueOptionSummary["consequences"][number]["revision"];
+}) {
+  const [selectedType, setSelectedType] = useState<ChoiceConsequenceType>(
+    revision?.consequenceType ?? "other",
+  );
+  const targetKind = CHOICE_CONSEQUENCE_TARGET_KIND[selectedType];
+  const paramsPlaceholder =
+    selectedType === "reputation"
+      ? '{"faction":"bar","amount":120}'
+      : selectedType === "reward"
+        ? '{"currency":10000,"items":["..."],"details":"..."}'
+        : selectedType === "dialogue_change"
+          ? '{"npc":"...","change":"..."}'
+          : "{}";
+
+  return (
+    <div className="form-grid">
+      <div className="form-field">
+        <label>Тип последствия</label>
+        <select
+          name="consequenceType"
+          value={selectedType}
+          onChange={(event) => setSelectedType(event.target.value as ChoiceConsequenceType)}
+        >
+          {CONSEQUENCE_TYPES.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </div>
+      {targetKind === "quest" ? (
+        <div className="form-field">
+          <label>Целевая ревизия задания</label>
+          <select
+            name="targetQuestRevisionId"
+            required
+            defaultValue={revision?.targetQuestRevisionId ?? ""}
+          >
+            <option value="" disabled>
+              Выберите задание
+            </option>
+            {quests.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+      {targetKind === "item" ? (
+        <div className="form-field">
+          <label>Целевая ревизия предмета</label>
+          <select
+            name="targetItemRevisionId"
+            required
+            defaultValue={revision?.targetItemRevisionId ?? ""}
+          >
+            <option value="" disabled>
+              Выберите предмет
+            </option>
+            {items.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+      <p className="form-hint form-field-wide">
+        {targetKind === "quest"
+          ? "Для открытия или блокировки необходимо указать ровно одну целевую ревизию задания."
+          : targetKind === "item"
+            ? "Для последствия типа «Предмет» необходимо указать ровно одну целевую ревизию предмета."
+            : selectedType === "reputation"
+              ? "Целевой ссылки нет. Укажите фракцию и величину изменения репутации в params."
+              : selectedType === "reward"
+                ? "Целевой ссылки нет. Общие и составные награды описывайте в params; конкретный предмет фиксируйте отдельным последствием типа «Предмет»."
+                : selectedType === "dialogue_change"
+                  ? "Целевой ссылки нет: изменение реплики или реакции описывается в params и описании."
+                  : "Для этого типа целевая ревизия не задаётся; опишите эффект в params и описании."}
+      </p>
+      <div className="form-field form-field-wide">
+        <label>Описание последствия</label>
+        <textarea
+          name="description"
+          rows={2}
+          required
+          maxLength={4000}
+          defaultValue={revision?.description ?? ""}
+        />
+      </div>
+      <div className="form-field form-field-wide">
+        <label>Параметры JSON</label>
+        <textarea
+          name="params"
+          rows={2}
+          className="code-input"
+          placeholder={paramsPlaceholder}
+          defaultValue={JSON.stringify(revision?.params ?? {}, null, 2)}
+        />
+      </div>
+      <div className="form-field">
+        <label>Влияние</label>
+        <select
+          name="isPositive"
+          defaultValue={
+            revision?.isPositive === null || revision?.isPositive === undefined
+              ? ""
+              : revision.isPositive
+                ? "true"
+                : "false"
+          }
+        >
+          <option value="">Не определено</option>
+          <option value="true">Положительное</option>
+          <option value="false">Отрицательное</option>
+        </select>
+      </div>
+      <div className="form-field">
+        <label>Источник</label>
+        {sourceSelect()}
+      </div>
+      <div className="form-field">
+        <label>Причина изменения</label>
+        <input
+          name="changeSummary"
+          maxLength={2000}
+          defaultValue={revision ? "" : "Первичная запись последствия"}
+        />
+      </div>
+    </div>
+  );
 }: {
   readonly quests: readonly QuestOption[];
   readonly steps: readonly StepOption[];
