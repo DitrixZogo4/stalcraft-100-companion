@@ -1633,3 +1633,59 @@ body {
     padding: 0.65rem;
   }
 }
+
+
+.character-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 0.9rem;
+}
+.character-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin: 0;
+}
+.character-card h3 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+.character-card h3 a {
+  color: #bfdbfe;
+}
+.character-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 0;
+  padding-left: 1.25rem;
+}
+.character-history-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid #263241;
+}
+.character-history-list li:last-child {
+  border-bottom: 0;
+}
+.character-actions .monitoring-section + .monitoring-section {
+  margin-top: 1.25rem;
+}
+.character-detail-page .source-form {
+  margin-top: 0.75rem;
+}
+.character-actions button {
+  cursor: pointer;
+}
+@media (max-width: 640px) {
+  .character-card-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .character-history-list li {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
