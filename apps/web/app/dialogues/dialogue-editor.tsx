@@ -5,13 +5,13 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { CSRF_HEADER_NAME } from "@stalcraft/shared";
-import {
-  CHOICE_CONSEQUENCE_TARGET_KIND,
-  type ChoiceConsequenceType,
-  type DialogueDetail,
-  type DialogueNodeSummary,
-  type DialogueOptionSummary,
+import type {
+  ChoiceConsequenceType,
+  DialogueDetail,
+  DialogueNodeSummary,
+  DialogueOptionSummary,
 } from "@stalcraft/core";
+import { CHOICE_CONSEQUENCE_TARGET_KIND } from "@stalcraft/shared";
 
 interface SourceOption {
   readonly id: string;
