@@ -15,8 +15,6 @@ test.describe("published guide pages and search (E2E)", () => {
     await expect(page).toHaveURL(/\/login\?next=%2Fguides$/);
     await page.goto("/guides/private-guide");
     await expect(page).toHaveURL(/\/login\?next=%2Fguides%2Fprivate-guide$/);
-    const invalidSlug = await request.get("/guides/not_a_valid_slug");
-    expect(invalidSlug.status()).toBe(404);
 
     const list = await request.get("/api/guides");
     expect(list.status()).toBe(401);
