@@ -8,17 +8,32 @@ import {
   createQuestRevision,
   getGuideVersionSnapshot,
   listGuideVersions,
+  listGuides,
   parseGuideCreateInput,
   parseGuideDraftVersionInput,
   publishGuideVersion,
   submitGuideVersionForReview,
   verifyGuideVersionHash,
+  type GuideVersionItemInput,
 } from "../../src/index.ts";
 import { hashGuideContentSnapshot } from "../../src/guides/snapshot.ts";
 import { createTestClient, resetTestDatabase } from "../helpers.ts";
 
 let client: DbClient;
 let sourceId: string;
+
+function noteItem(note: string): GuideVersionItemInput {
+  return {
+    itemType: "note",
+    questRevisionId: null,
+    questStepRevisionId: null,
+    dialogueOptionRevisionId: null,
+    mapMarkerRevisionId: null,
+    collectibleRevisionId: null,
+    rewardCampaignRevisionId: null,
+    note,
+  };
+}
 
 beforeAll(async () => {
   client = await createTestClient();
@@ -313,6 +328,135 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
     expect(
       (await getGuideVersionSnapshot(client, guide.value.slug, 2))?.version.contentSnapshot,
     ).toEqual(snapshotV2);
+  });
+
+  it("searches only published snapshots and keeps needs_review guides visible", async () => {
+    const guide = await createGuide(client, {
+      slug: "t306-searchable-guide",
+      title: "Путь к забытому тайнику",
+      guideType: "walkthrough",
+      factionId: null,
+      sideScope: "stalker",
+    });
+    expect(guide.ok).toBe(true);
+    if (!guide.ok) return;
+
+    const snapshot = {
+      schemaVersion: 1,
+      title: "Путь к забытому тайнику",
+      summary: "Маршрут через старый мост.",
+      gameVersion: "1.0",
+      items: [
+        {
+          position: 0,
+          itemType: "note",
+          note: "Ключ находится у старого моста.",
+        },
+      ],
+    };
+    const draft = await createGuideDraftVersion(client, guide.value.id, {
+      sourceId,
+      gameVersionId: null,
+      changeEventId: null,
+      changeSummary: "T-306 search fixture",
+      contentSnapshot: snapshot,
+      items: [noteItem("Ключ находится у старого моста.")],
+    });
+    expect(draft.ok).toBe(true);
+    if (!draft.ok) return;
+    expect(await submitGuideVersionForReview(client, guide.value.id, draft.value.id)).toMatchObject(
+      {
+        ok: true,
+        value: { status: "in_review" },
+      },
+    );
+    expect(await publishGuideVersion(client, guide.value.id, draft.value.id, null)).toMatchObject({
+      ok: true,
+      value: { status: "published" },
+    });
+
+    // An unpublished draft must neither appear in search nor inflate the
+    // version count exposed by the user-facing catalogue.
+    const unpublished = await createGuideDraftVersion(client, guide.value.id, {
+      sourceId,
+      gameVersionId: null,
+      changeEventId: null,
+      changeSummary: "Private draft fixture",
+      contentSnapshot: {
+        schemaVersion: 1,
+        title: "Private draft only",
+        items: [{ position: 0, itemType: "note", note: "secret draft phrase" }],
+      },
+      items: [noteItem("secret draft phrase")],
+    });
+    expect(unpublished).toMatchObject({ ok: true, value: { versionNo: 2, status: "draft" } });
+    if (!unpublished.ok) return;
+    expect(await listGuides(client, "secret draft phrase")).toEqual([]);
+
+    const byContent = await listGuides(client, "старого моста");
+    expect(byContent).toEqual([
+      expect.objectContaining({
+        id: guide.value.id,
+        slug: guide.value.slug,
+        latestPublishedVersionNo: 1,
+        latestVersionStatus: "published",
+        versionCount: 1,
+      }),
+    ]);
+    expect(await listGuides(client, "not-present-in-guide")).toEqual([]);
+
+    await client.pool.query(
+      "update guide_versions set status = 'needs_review' where guide_id = $1 and status = 'published'",
+      [guide.value.id],
+    );
+    const staleMatches = await listGuides(client, "ключ находится");
+    expect(staleMatches).toEqual([
+      expect.objectContaining({
+        id: guide.value.id,
+        latestPublishedVersionNo: 1,
+        latestVersionStatus: "needs_review",
+      }),
+    ]);
+    expect(await getGuideVersionSnapshot(client, guide.value.slug)).toMatchObject({
+      version: {
+        versionNo: 1,
+        status: "needs_review",
+        contentSnapshot: snapshot,
+      },
+    });
+
+    // Once a replacement is published, the older needs_review snapshot becomes historical.
+    expect(
+      await submitGuideVersionForReview(client, guide.value.id, unpublished.value.id),
+    ).toMatchObject({ ok: true, value: { status: "in_review" } });
+    expect(
+      await publishGuideVersion(client, guide.value.id, unpublished.value.id, null),
+    ).toMatchObject({ ok: true, value: { status: "published" } });
+
+    const historyAfterReplacement = await listGuideVersions(client, guide.value.slug);
+    expect(historyAfterReplacement?.versions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ versionNo: 1, status: "outdated" }),
+        expect.objectContaining({ versionNo: 2, status: "published" }),
+      ]),
+    );
+    expect(await getGuideVersionSnapshot(client, guide.value.slug, 1)).toMatchObject({
+      version: {
+        versionNo: 1,
+        status: "outdated",
+        contentSnapshot: snapshot,
+      },
+    });
+    expect(await listGuides(client, "secret draft phrase")).toEqual([
+      expect.objectContaining({
+        id: guide.value.id,
+        latestPublishedVersionNo: 2,
+        latestVersionStatus: "published",
+        versionCount: 2,
+      }),
+    ]);
+    // The catalogue searches the current published snapshot, not superseded v1.
+    expect(await listGuides(client, "ключ находится")).toEqual([]);
   });
 
   it("rejects a bad source without creating a guide version", async () => {

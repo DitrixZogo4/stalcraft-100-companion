@@ -80,6 +80,7 @@ export interface GuideSummary {
   readonly sideScope: GuideSideScope;
   readonly latestPublishedVersionNo: number | null;
   readonly latestPublishedAt: string | null;
+  readonly latestVersionStatus: "published" | "needs_review" | null;
   readonly versionCount: number;
 }
 
