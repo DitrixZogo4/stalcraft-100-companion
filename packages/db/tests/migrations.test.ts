@@ -1429,7 +1429,7 @@ describe("migrations against real PostgreSQL 18", () => {
             where table_schema = 'public' and table_name = 'source_snapshots' and column_name = 'idempotency_key'`,
         );
         expect(columnsAfterSingleRollback.rows).toEqual([{ column_name: "idempotency_key" }]);
-        // The two protected source seeds both remain after rolling back 0025.
+        // The protected source seeds remain; migration 0029 does not change source rows.
         expect(await countRows(client, "sources")).toBe(2);
         expect(await countAppliedMigrations(client)).toBe(EXPECTED_MIGRATION_COUNT - 1);
         const probeAfter = await client.pool.query<{ pid: number }>(
