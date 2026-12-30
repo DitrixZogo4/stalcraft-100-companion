@@ -65,7 +65,8 @@ export function CharacterDetailActions({ csrfToken, character, factions, guides 
     setPending("faction");
     setError("");
     setNotice("");
-    const values = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const values = new FormData(form);
     const response = await fetch("/api/characters/" + character.id + "/factions", {
       method: "POST",
       headers: { "Content-Type": "application/json", [CSRF_HEADER_NAME]: csrfToken },
@@ -80,7 +81,7 @@ export function CharacterDetailActions({ csrfToken, character, factions, guides 
       setError(await readError(response, "Не удалось изменить фракцию."));
     } else {
       setNotice("Фракция изменена. Предыдущий выбор сохранён в истории.");
-      (event.currentTarget as HTMLFormElement).reset();
+      form.reset();
       router.refresh();
     }
     setPending("");
@@ -92,7 +93,8 @@ export function CharacterDetailActions({ csrfToken, character, factions, guides 
     setPending("playthrough");
     setError("");
     setNotice("");
-    const values = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const values = new FormData(form);
     const response = await fetch("/api/characters/" + character.id + "/playthroughs", {
       method: "POST",
       headers: { "Content-Type": "application/json", [CSRF_HEADER_NAME]: csrfToken },
@@ -107,7 +109,7 @@ export function CharacterDetailActions({ csrfToken, character, factions, guides 
       setError(await readError(response, "Не удалось создать прохождение."));
     } else {
       setNotice("Прохождение начато.");
-      (event.currentTarget as HTMLFormElement).reset();
+      form.reset();
       router.refresh();
     }
     setPending("");
