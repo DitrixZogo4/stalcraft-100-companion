@@ -21,6 +21,42 @@ export const CHOICE_CONSEQUENCE_TYPES = [
 ] as const;
 export type ChoiceConsequenceType = (typeof CHOICE_CONSEQUENCE_TYPES)[number];
 
+/** The direct object a consequence may affect. Step targets stay unsupported until a concrete domain need is established. */
+export type ChoiceConsequenceTargetKind = "none" | "quest" | "item";
+
+export const CHOICE_CONSEQUENCE_TARGET_KIND: Readonly<Record<ChoiceConsequenceType, ChoiceConsequenceTargetKind>> = {
+  reward: "none",
+  reputation: "none",
+  quest_unlock: "quest",
+  quest_block: "quest",
+  dialogue_change: "none",
+  item: "item",
+  other: "none",
+};
+
+export function isChoiceConsequenceTargetValid(value: {
+  readonly consequenceType: ChoiceConsequenceType;
+  readonly targetQuestRevisionId?: string | null;
+  readonly targetStepRevisionId?: string | null;
+  readonly targetItemRevisionId?: string | null;
+}): boolean {
+  const hasQuest = value.targetQuestRevisionId !== null && value.targetQuestRevisionId !== undefined;
+  const hasStep = value.targetStepRevisionId !== null && value.targetStepRevisionId !== undefined;
+  const hasItem = value.targetItemRevisionId !== null && value.targetItemRevisionId !== undefined;
+  const targetKind = CHOICE_CONSEQUENCE_TARGET_KIND[value.consequenceType];
+
+  if (targetKind === "none") return !hasQuest && !hasStep && !hasItem;
+  if (targetKind === "quest") return hasQuest && !hasStep && !hasItem;
+  return !hasQuest && !hasStep && hasItem;
+}
+
+export function choiceConsequenceTargetRuleDescription(type: ChoiceConsequenceType): string {
+  const targetKind = CHOICE_CONSEQUENCE_TARGET_KIND[type];
+  if (targetKind === "quest") return "This consequence requires exactly one quest revision target.";
+  if (targetKind === "item") return "This consequence requires exactly one item revision target.";
+  return "This consequence must not have a target revision; describe its details in params and description.";
+}
+
 export interface DialogueNodeRevisionInput {
   readonly speaker: DialogueSpeaker;
   readonly npcName: string | null;
