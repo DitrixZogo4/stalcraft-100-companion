@@ -390,6 +390,7 @@ describe("T-304 immutable guide version services on PostgreSQL 18", () => {
       items: [noteItem("secret draft phrase")],
     });
     expect(unpublished).toMatchObject({ ok: true, value: { versionNo: 2, status: "draft" } });
+    if (!unpublished.ok) return;
     expect(await listGuides(client, "secret draft phrase")).toEqual([]);
 
     const byContent = await listGuides(client, "старого моста");
