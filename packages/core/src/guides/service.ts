@@ -320,7 +320,7 @@ export async function publishGuideVersion(
       // Older versions remain addressable from the version selector, but only
       // one version is labelled published/current for a guide at a time.
       await connection.query(
-        "update guide_versions set status = 'outdated' where guide_id = $1 and status = 'published'",
+        "update guide_versions set status = 'outdated' where guide_id = $1 and status in ('published', 'needs_review')",
         [guideId],
       );
       const published = await connection.query(
