@@ -1318,7 +1318,7 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(result.rolledBack).toEqual([latestTag]);
         expect(result.remainingApplied).toBe(EXPECTED_MIGRATION_COUNT - 1);
 
-        // 0028 only removes T-304 guide guards; 0027/0026 and source protections remain.
+        // 0029 only removes the T-307 consequence target matrix CHECK; all previous migrations remain.
         // Earlier item-import tables and source seed remain; the probe is an
         // additional public table while the down migration is still applied.
         const tablesAfterSingleRollback = await getPublicTableNames(client);
@@ -1354,7 +1354,7 @@ describe("migrations against real PostgreSQL 18", () => {
           "select proname from pg_proc where proname = 'prevent_quest_dependency_cycle'",
         );
         expect(cycleGuardFunctionAfterSingleRollback.rows).toHaveLength(1);
-        // Migrations 0027 and 0026 remain installed because only 0028 was rolled back.
+        // Migrations 0028, 0027 and 0026 remain installed because only 0029 was rolled back.
         expect(await countTriggers(client, "sources_protect_exbo_item_source_trg")).toBe(1);
         const exboFunctionAfterSingleRollback = await client.pool.query<{ proname: string }>(
           "select proname from pg_proc where proname = 'protect_exbo_item_source'",
@@ -1406,6 +1406,16 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(nonItemCheckAfterSingleRollback.rows).toEqual([
           { conname: "reward_items_reward_type_non_item_chk" },
         ]);
+        const consequenceTargetCheckAfterRollback = await client.pool.query<{ conname: string }>(
+          `select con.conname
+             from pg_constraint con
+             join pg_class rel on rel.oid = con.conrelid
+             join pg_namespace n on n.oid = rel.relnamespace
+            where n.nspname = 'public' and rel.relname = 'choice_consequence_revisions'
+              and con.conname = 'choice_consequence_revisions_target_matrix_chk'`,
+        );
+        // 0029 is the only migration rolled back, so its target matrix CHECK is absent.
+        expect(consequenceTargetCheckAfterRollback.rows).toEqual([]);
         const backupEnumsAfterSingleRollback = await client.pool.query<{ typname: string }>(
           "select typname from pg_type where typname in ('backup_type', 'backup_run_status') order by typname",
         );
@@ -1449,6 +1459,17 @@ describe("migrations against real PostgreSQL 18", () => {
         expect(tablesAfterReapply).toContain("job_runs");
         expect(tablesAfterReapply).toContain("monitor_jobs");
         expect(tablesAfterReapply).toContain("auth_login_attempts");
+        const consequenceTargetCheckAfterReapply = await client.pool.query<{ conname: string }>(
+          `select con.conname
+             from pg_constraint con
+             join pg_class rel on rel.oid = con.conrelid
+             join pg_namespace n on n.oid = rel.relnamespace
+            where n.nspname = 'public' and rel.relname = 'choice_consequence_revisions'
+              and con.conname = 'choice_consequence_revisions_target_matrix_chk'`,
+        );
+        expect(consequenceTargetCheckAfterReapply.rows).toEqual([
+          { conname: "choice_consequence_revisions_target_matrix_chk" },
+        ]);
         expect(await countTriggers(client, "sources_no_delete_trg")).toBe(1);
         expect(await countTriggers(client, "sources_no_truncate_trg")).toBe(1);
         expect(await countTriggers(client, "sources_protect_seed_config_trg")).toBe(1);
