@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isChoiceConsequenceTargetValid } from "@stalcraft/core";
 import type { DbClient } from "@stalcraft/db/client";
 import * as schema from "@stalcraft/db/schema";
 import { sql } from "drizzle-orm";
@@ -327,6 +328,15 @@ export async function createRevision(
     );
   }
   assertConfirmedRevisionContent(request.content);
+  if (
+    request.entityType === "choice_consequence" &&
+    !isChoiceConsequenceTargetValid(request.content)
+  ) {
+    throw new RevisionValidationError(
+      "invalid_consequence_target",
+      "Choice consequence target fields do not match the consequence type.",
+    );
+  }
   const now = request.now ?? new Date();
   const descriptor = REVISION_DESCRIPTORS[request.entityType];
 
